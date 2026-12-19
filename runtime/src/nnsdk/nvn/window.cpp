@@ -5,6 +5,10 @@
 #include <android/native_window.h>
 #include <pthread.h>
 
+#if defined(MHRISE_OHOS)
+#include "ohos/surface/ohos_surface.h"   // OHOS Vulkan surface (from ohos/, added by OHOS build)
+#endif
+
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -135,12 +139,20 @@ bool init_presenter(nvn::VkContext& c) {
 bool build_swapchain(nvn::Window& w) {
     nvn::VkContext* c = nvn::vk();
     if (!c || !init_presenter(*c)) return false;
+#if defined(MHRISE_OHOS)
+    // OHOS: ANativeWindow* is replaced by OHNativeWindow* from the XComponent/NAPI bridge.
+    if (VkResult r = mhrise_ohos::create_surface(c->instance, w.native_window, &w.surface); r != VK_SUCCESS) {
+        NVN_LOG("vkCreateSurfaceOHOS: %s\n", nvn::vk_result_name(r));
+        return false;
+    }
+#else
     VkAndroidSurfaceCreateInfoKHR sci{VK_STRUCTURE_TYPE_ANDROID_SURFACE_CREATE_INFO_KHR};
     sci.window = static_cast<ANativeWindow*>(w.native_window);
     if (VkResult r = vkCreateAndroidSurfaceKHR(c->instance, &sci, nullptr, &w.surface); r != VK_SUCCESS) {
         NVN_LOG("vkCreateAndroidSurfaceKHR: %s\n", nvn::vk_result_name(r));
         return false;
     }
+#endif
     VkSurfaceCapabilitiesKHR caps;
     if (vkGetPhysicalDeviceSurfaceCapabilitiesKHR(c->gpu, w.surface, &caps) != VK_SUCCESS) return false;
     uint32_t count = 0;

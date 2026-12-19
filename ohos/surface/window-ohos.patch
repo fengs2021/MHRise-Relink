@@ -1,0 +1,45 @@
+--- a/runtime/src/nnsdk/nvn/window.cpp
++++ b/runtime/src/nnsdk/nvn/window.cpp
+@@ -5,6 +5,10 @@
+ #include <android/native_window.h>
+ #include <pthread.h>
+ 
++#if defined(MHRISE_OHOS)
++#include "ohos/surface/ohos_surface.h"   // from ohos/ (added to include path by OHOS build)
++#endif
++
+ #include <algorithm>
+@@ -135,6 +139,17 @@ bool build_swapchain(nvn::Window& w) {
+     nvn::VkContext* c = nvn::vk();
+     if (!c || !init_presenter(*c)) return false;
++#if defined(MHRISE_OHOS)
++    // OHOS: ANativeWindow* is replaced by OHNativeWindow* from the XComponent/NAPI bridge.
++    if (VkResult r = mhrise_ohos::create_surface(c->instance, w.native_window, &w.surface); r != VK_SUCCESS) {
++        NVN_LOG("vkCreateSurfaceOHOS: %s\n", nvn::vk_result_name(r));
++        return false;
++    }
++#else
+     VkAndroidSurfaceCreateInfoKHR sci{VK_STRUCTURE_TYPE_ANDROID_SURFACE_CREATE_INFO_KHR};
+     sci.window = static_cast<ANativeWindow*>(w.native_window);
+     if (VkResult r = vkCreateAndroidSurfaceKHR(c->instance, &sci, nullptr, &w.surface); r != VK_SUCCESS) {
+         NVN_LOG("vkCreateAndroidSurfaceKHR: %s\n", nvn::vk_result_name(r));
+         return false;
+     }
++#endif
+     VkSurfaceCapabilitiesKHR caps;
+
+--- a/runtime/src/nnsdk/nvn/vk.cpp
++++ b/runtime/src/nnsdk/nvn/vk.cpp
+@@ -1,4 +1,8 @@
+ #include "nnsdk/nvn/vk.h"
++#if defined(MHRISE_OHOS)
++#include <vulkan/vulkan_ohos.h>   // VK_OHOS_SURFACE_EXTENSION_NAME
++#endif
+ #include <unistd.h>
+
+@@ -131,7 +135,11 @@ bool create(VkContext& c, bool system_driver) {
++#if defined(MHRISE_OHOS)
++    std::vector<const char*> instance_ext = {VK_KHR_SURFACE_EXTENSION_NAME, VK_OHOS_SURFACE_EXTENSION_NAME};
++#else
+     std::vector<const char*> instance_ext = {VK_KHR_SURFACE_EXTENSION_NAME, VK_KHR_ANDROID_SURFACE_EXTENSION_NAME};
++#endif

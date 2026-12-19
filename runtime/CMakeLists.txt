@@ -14,6 +14,8 @@ endif()
 
 option(MHRISE_LUA_DEBUG "Build the read-only Lua/TDB startup debugger" OFF)
 option(MHRISE_LOADER_ONLY "Build the loader with a matching prebuilt renderer" OFF)
+# OHOS port: override with ohos/audio/ohos_audio.cpp to swap AAudio -> OHAudio (no Android build change).
+set(MHRISE_OS_AUDIO_SRC "${CMAKE_CURRENT_LIST_DIR}/src/nnsdk/audio.cpp" CACHE FILEPATH "nn audio backend source")
 set(EXTERNAL ${CMAKE_CURRENT_LIST_DIR}/external)
 if(NOT CMAKE_ANDROID_ARCH_ABI)
   set(CMAKE_ANDROID_ARCH_ABI ${ANDROID_ABI})
@@ -26,7 +28,7 @@ if(NOT MHRISE_LOADER_ONLY)
 add_library(nnsdk SHARED
   src/nnsdk/account.cpp
   src/nnsdk/cheats.cpp
-  src/nnsdk/audio.cpp
+  ${MHRISE_OS_AUDIO_SRC}
   src/nnsdk/codec.cpp
   src/nnsdk/cxx.cpp
   src/nnsdk/diag.cpp
@@ -144,7 +146,12 @@ target_include_directories(astcenc PUBLIC ${EXTERNAL}/astcenc)
 target_link_libraries(nnsdk PRIVATE astcenc)
 target_include_directories(nnsdk PRIVATE ${EXTERNAL}/volk)
 target_compile_definitions(nnsdk PRIVATE VK_NO_PROTOTYPES VK_USE_PLATFORM_ANDROID_KHR)
-target_link_libraries(nnsdk PRIVATE adrenotools android mediandk aaudio z dl)
+if(MHRISE_OHOS_AUDIO)
+  # OHAudio replaces AAudio; media decoder (movie.cpp) still needs mediandk for now.
+  target_link_libraries(nnsdk PRIVATE adrenotools android mediandk ohaudio z dl)
+else()
+  target_link_libraries(nnsdk PRIVATE adrenotools android mediandk aaudio z dl)
+endif()
 # FFmpeg (LGPL, solo el demuxer MP4; tools/build_ffmpeg.sh): respaldo cuando AMediaExtractor no encuentra pistas en un
 # vídeo. Required for playable APKs on devices whose platform extractor returns no tracks.
 set(FFMPEG_DIR ${CMAKE_CURRENT_LIST_DIR}/../third_party/ffmpeg-android)

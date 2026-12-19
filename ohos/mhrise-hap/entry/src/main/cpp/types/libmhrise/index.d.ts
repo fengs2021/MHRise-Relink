@@ -1,0 +1,26 @@
+// NAPI contract implemented by libmhrise.so (napi_init.cpp + ohos/loader/ohos_entry.cpp).
+export const setSurface: (surfaceId: string) => void;
+export const getNativeWindow: () => string;
+export const startRuntime: (exefsPath: string, surfaceId?: string, internalDir?: string) => Promise<number>;
+export const stopRuntime: () => void;
+export const appEvent: (state: number) => number;
+
+// Input bridge — writes directly to the NnsdkInput mirror consumed by libnnsdk.so.
+// bit: nn::hid::NpadButton index (A=0, B=1, X=2, Y=3, StickL=4, StickR=5, L=6, R=7,
+//      ZL=8, ZR=9, Plus=10, Minus=11, Left=12, Up=13, Right=14, Down=15).
+export const setInputEnabled: (enabled: boolean) => void; // false -> cfg.input = nullptr
+export const setButton: (bit: number, down: boolean) => void; // latch ~60ms on down
+export const setStick: (pair: 0 | 1, x: number, y: number) => void; // x,y in [-1,1], y up positive; pair 0=left, 1=right (writes sticks[pair*2], sticks[pair*2+1])
+export const setTouch: (x: number, y: number, state: 0 | 1 | 2) => void; // x,y in window pixels; 1=down, 0=move/up, 2=cancel
+
+// Text input bridge — hidden ArkTS TextInput <-> NnsdkText (nn::swkbd).
+export const isTextInput: () => number; // 1 while nnsdk awaits text (show hidden TextInput), else 0
+export const textHeader: () => string;  // prompt header (UTF-8)
+export const textGuide: () => string;   // prompt guide/hint (UTF-8)
+export const currentText: () => string; // current editing buffer (UTF-8); includes initial text
+export const textInput: (text: string, action: 0 | 1 | 2 | 3) => void;
+// action: 0 insert/append, 1 submit (result=1), 2 backspace one code unit, 3 cancel (result=0)
+
+// GameControllerKit gamepad — dlopen libohgame_controller.z.so, maps to NpadButton bits.
+export const initGamepad: () => void;      // idempotent lazy registration (also called by startRuntime)
+export const gamepadStatus: () => number;  // 0 uninitialized, 1 registered, 2 failed (touch fallback)

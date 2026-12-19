@@ -1,0 +1,840 @@
+// HAP NAPI shell: ArkTS -> libmhrise.so -> nier_run(RunConfig).
+// Loader bridge is inlined here (one implementation only) because build-hap.sh
+// stages this HAP tree into a temp dir, so ../../../loader is not available.
+#include <napi/native_api.h>
+#include <hilog/log.h>
+#include <native_window/external_window.h>
+
+#include <dlfcn.h>
+#include <unistd.h>
+
+#include <atomic>
+#include <cmath>
+#include <cstdint>
+#include <cstdlib>
+#include <cstring>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <time.h>
+
+// 必须与 runtime/src/nnsdk/host.h 同步 — local mirror of NnsdkInput ABI.
+// build-hap.sh stages only the HAP tree, so runtime headers are not visible here.
+struct NnsdkInput {
+    std::atomic<uint64_t> buttons{0};          // nn::hid::NpadButton bits (A 0, B 1, X 2, Y 3 ...)
+    std::atomic<int32_t> sticks[4] = {};       // left x,y; right x,y; -32767..32767, y positive up
+    std::atomic<uint64_t> latched{0};
+    std::atomic<int64_t> latched_until_ns{0};  // CLOCK_MONOTONIC
+    std::atomic<uint64_t> touch_start{0}, touch_last{0};  // x low32 | y<<32, window pixels
+    std::atomic<uint32_t> touch_state{0}, touch_serial{0}; // state: 1 down, 0 up, 2 cancel
+    std::atomic<uint64_t> hud_gesture{0};
+};
+
+// 必须与 runtime/src/nnsdk/host.h:41-50 同步 — local mirror of NnsdkText ABI.
+// nnsdk/swkbd.cpp fills the request, bumps serial, calls ask_text, then polls
+// answered==serial before reading result/text/length. One request at a time.
+struct NnsdkText {
+    uint32_t serial = 0;
+    char16_t header[65] = {}, guide[257] = {}, initial[501] = {}, error[513] = {};
+    int32_t min_length = 0, max_length = 0;  // characters; 0: no limit
+    bool password = false, multiline = false;
+    std::atomic<uint32_t> answered{0};
+    int32_t result = 0;  // 1 accepted, 0 cancelled, -1 no input box
+    char16_t text[501] = {};
+    int32_t length = 0;
+};
+
+// Mirror of runtime/src/nnsdk/host.h NnsdkWindow: lets the loader follow
+// XComponent surface re-creation (destroy/recreate swapchain+surface). Without
+// it, after background the game keeps presenting to a dead VkSurfaceKHR
+// (VK_ERROR_SURFACE_LOST_KHR loop), the same problem Xth solved by handing the
+// new OHNativeWindow over on every surface change.
+struct NnsdkWindow {
+    std::atomic<void*> window{nullptr};
+    std::atomic<uint32_t> serial{0}, done{0};
+};
+
+// Local mirror of runtime/src/loader/run.h ABI for the HAP NAPI module.
+// build-hap.sh stages only the HAP tree, so runtime/ headers are not visible.
+// Keep this in sync with runtime/src/loader/run.h.
+struct RunConfig {
+    std::string exefs;
+    std::string nnsdk;
+    bool list_stubs = false;
+    int watchdog_seconds = 15;
+    void* native_window = nullptr;
+    int window_width = 0, window_height = 0;
+    struct NnsdkInput* input = nullptr;
+    struct NnsdkWindow* window_state = nullptr;
+    struct NnsdkText* text_input = nullptr;
+    void (*ask_text)(struct NnsdkText*) = nullptr;
+};
+
+// libnier.so exports the C++ mangled _Z8nier_runRK9RunConfig, not extern "C".
+int nier_run(const RunConfig& cfg);
+
+#define MHRISE_LOG_DOMAIN 0x4D485249
+#define MHRISE_LOG_TAG "MHRiseShell"
+#define LOGI(...) OH_LOG_Print(LOG_APP, LOG_INFO, MHRISE_LOG_DOMAIN, MHRISE_LOG_TAG, __VA_ARGS__)
+#define LOGE(...) OH_LOG_Print(LOG_APP, LOG_ERROR, MHRISE_LOG_DOMAIN, MHRISE_LOG_TAG, __VA_ARGS__)
+
+// File trace so startup progress is readable via hdc even when hilog custom
+// domains are filtered out. Written next to the app files (always writable).
+#include <fcntl.h>
+#include <dirent.h>
+inline void Trace(const char* stage, const std::string& detail = {}) {
+    const char* path = "/data/storage/el2/base/haps/entry/files/mhrise_trace.log";
+    int fd = open(path, O_WRONLY | O_CREAT | O_APPEND, 0666);
+    if (fd >= 0) {
+        char buf[1024];
+        int n = snprintf(buf, sizeof buf, "[mhrise] %s %s\n", stage, detail.c_str());
+        if (n > 0) (void)write(fd, buf, (size_t)n);
+        close(fd);
+    }
+    LOGI("%{public}s %{public}s", stage, detail.c_str());
+}
+
+namespace {
+
+std::mutex g_lock;
+std::string g_surface_id;
+std::atomic<bool> g_running{false};
+NnsdkInput g_input;  // shared with nnsdk via RunConfig::input
+NnsdkWindow g_window; // shared with nnsdk via RunConfig::window_state
+std::atomic<bool> g_input_enabled{true};
+
+// ---- Text input bridge (NnsdkText <-> ArkTS hidden TextInput) ----------------
+NnsdkText g_text;                              // shared with nnsdk via RunConfig::text_input
+std::atomic<bool> g_text_request_pending{false};
+std::mutex g_text_mutex;                       // guards the editing buffer during ArkTS round-trips
+
+// Naive UTF-16 -> UTF-8 (BMP is enough for the game's prompts; surrogate pairs TODO).
+// ponytail: BMP-only conversion, extend with surrogate handling if astral input is needed.
+std::string Utf16ToUtf8(const char16_t* s, size_t max) {
+    std::string out;
+    size_t n = 0;
+    while (n < max && s[n]) {
+        uint32_t cp = s[n++];
+        if (cp < 0x80) {
+            out.push_back(static_cast<char>(cp));
+        } else if (cp < 0x800) {
+            out.push_back(static_cast<char>(0xC0 | (cp >> 6)));
+            out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+        } else {
+            out.push_back(static_cast<char>(0xE0 | (cp >> 12)));
+            out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+            out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+        }
+    }
+    return out;
+}
+
+// UTF-8 -> UTF-16 (BMP; invalid/overlong bytes become U+FFFD placeholder).
+void Utf8ToUtf16(const std::string& in, char16_t* dst, size_t cap) {
+    size_t d = 0;
+    for (size_t i = 0; i < in.size() && d + 1 < cap;) {
+        uint32_t cp = static_cast<unsigned char>(in[i++]);
+        if (cp < 0x80) { /* 1 byte */
+        } else if ((cp & 0xE0) == 0xC0 && i < in.size()) {
+            cp = ((cp & 0x1F) << 6) | (static_cast<unsigned char>(in[i++]) & 0x3F);
+        } else if ((cp & 0xF0) == 0xE0 && i + 1 < in.size()) {
+            uint32_t b1 = static_cast<unsigned char>(in[i++]);
+            uint32_t b2 = static_cast<unsigned char>(in[i++]);
+            cp = ((cp & 0x0F) << 12) | ((b1 & 0x3F) << 6) | (b2 & 0x3F);
+        } else {
+            cp = 0xFFFD;
+        }
+        dst[d++] = static_cast<char16_t>(cp);
+    }
+    dst[d] = 0;
+}
+
+// Called on the nnsdk thread: only publishes the request, never blocks.
+// ArkTS polls isTextInput(), shows a hidden TextInput, then feeds textInput().
+void OhosAskText(NnsdkText* t) {
+    if (!t) return;
+    LOGI("ask_text serial=%{public}u header=%{public}s guide=%{public}s initial=%{public}s "
+         "min=%{public}d max=%{public}d password=%{public}d multiline=%{public}d",
+         t->serial, Utf16ToUtf8(t->header, 65).c_str(), Utf16ToUtf8(t->guide, 257).c_str(),
+         Utf16ToUtf8(t->initial, 501).c_str(), t->min_length, t->max_length,
+         t->password ? 1 : 0, t->multiline ? 1 : 0);
+    {
+        std::lock_guard<std::mutex> guard(g_text_mutex);
+        // start from the initial string offered by nnsdk (ArkTS can rewrite it)
+        size_t n = 0;
+        while (n < 500 && t->initial[n]) { g_text.text[n] = t->initial[n]; ++n; }
+        g_text.text[n] = 0;
+        g_text.length = static_cast<int32_t>(n);
+    }
+    g_text_request_pending.store(true);
+}
+
+// nn::hid::NpadButton bits (matches runtime/src/loader/android_main.cpp).
+enum NpadButton : uint64_t {
+    NPAD_A = 1ull << 0, NPAD_B = 1ull << 1, NPAD_X = 1ull << 2, NPAD_Y = 1ull << 3,
+    NPAD_STICK_L = 1ull << 4, NPAD_STICK_R = 1ull << 5, NPAD_L = 1ull << 6, NPAD_R = 1ull << 7,
+    NPAD_ZL = 1ull << 8, NPAD_ZR = 1ull << 9, NPAD_PLUS = 1ull << 10, NPAD_MINUS = 1ull << 11,
+    NPAD_LEFT = 1ull << 12, NPAD_UP = 1ull << 13, NPAD_RIGHT = 1ull << 14, NPAD_DOWN = 1ull << 15,
+};
+
+void InitGamepad();  // lazy, idempotent (defined below; called by StartRuntime)
+
+struct RunState {
+    std::string exefs;
+    std::string nnsdk;
+    std::string surface_id;
+    std::string internal_dir;
+    int width = 0;
+    int height = 0;
+    int rc = -1;
+    napi_deferred deferred = nullptr;
+    napi_async_work work = nullptr;
+};
+
+napi_status GetStringArg(napi_env env, napi_callback_info info, size_t index, std::string* out) {
+    size_t argc = 4;
+    napi_value argv[4] = {nullptr};
+    if (napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr) != napi_ok || index >= argc)
+        return napi_invalid_arg;
+    napi_valuetype type = napi_undefined;
+    if (napi_typeof(env, argv[index], &type) != napi_ok || type != napi_string) return napi_invalid_arg;
+    size_t len = 0;
+    if (napi_get_value_string_utf8(env, argv[index], nullptr, 0, &len) != napi_ok) return napi_invalid_arg;
+    out->resize(len);
+    if (napi_get_value_string_utf8(env, argv[index], out->data(), len + 1, &len) != napi_ok)
+        return napi_invalid_arg;
+    out->resize(len);
+    return napi_ok;
+}
+
+napi_value ThrowErr(napi_env env, const char* msg) {
+    LOGE("%{public}s", msg);
+    napi_throw_error(env, nullptr, msg);
+    return nullptr;
+}
+
+napi_value SetSurface(napi_env env, napi_callback_info info) {
+    std::string sid;
+    if (GetStringArg(env, info, 0, &sid) != napi_ok) return ThrowErr(env, "setSurface expects surfaceId");
+    {
+        std::lock_guard<std::mutex> guard(g_lock);
+        g_surface_id = sid;
+    }
+    // Publish the (new) native window: the loader's follow_native_window() will
+    // drop the old swapchain/surface and create fresh ones for this window.
+    OHNativeWindow* win = nullptr;
+    if (!sid.empty() && sid != "not-created") {
+        char* end = nullptr;
+        uint64_t s = std::strtoull(sid.c_str(), &end, 10);
+        if (OH_NativeWindow_CreateNativeWindowFromSurfaceId(s, &win) != 0) win = nullptr;
+    }
+    g_window.window.store(win, std::memory_order_release);
+    g_window.serial.fetch_add(1, std::memory_order_release);
+    LOGI("setSurface %{public}s win=%{public}p", sid.c_str(), win);
+    napi_value out = nullptr;
+    napi_get_undefined(env, &out);
+    return out;
+}
+
+napi_value GetNativeWindow(napi_env env, napi_callback_info /*info*/) {
+    std::string sid;
+    {
+        std::lock_guard<std::mutex> guard(g_lock);
+        sid = g_surface_id;
+    }
+    napi_value out = nullptr;
+    napi_create_string_utf8(env, sid.empty() ? "TODO:OH_NativeWindow" : sid.c_str(),
+                            NAPI_AUTO_LENGTH, &out);
+    return out;
+}
+
+bool IsReadableFile(const std::string& path) { return access(path.c_str(), R_OK) == 0; }
+
+// Resolve libnnsdk.so: caller override -> dladdr sibling -> env library dirs -> HAP bundle dir.
+std::string ResolveNnsdkPath(const std::string& requested) {
+    if (!requested.empty()) {
+        LOGI("nnsdk path from caller: %{public}s", requested.c_str());
+        return requested;
+    }
+    Dl_info info{};
+    if (dladdr(reinterpret_cast<void*>(&ResolveNnsdkPath), &info) != 0 && info.dli_fname && *info.dli_fname) {
+        std::string self(info.dli_fname);
+        size_t slash = self.find_last_of('/');
+        std::string candidate = (slash == std::string::npos ? "." : self.substr(0, slash)) + "/libnnsdk.so";
+        LOGI("probe nnsdk via dladdr: %{public}s", candidate.c_str());
+        if (IsReadableFile(candidate)) return candidate;
+    } else {
+        LOGE("dladdr failed for libmhrise.so");
+    }
+    for (const char* name : {"OHOS_NATIVE_LIBRARY_PATH", "LD_LIBRARY_PATH"}) {
+        const char* raw = std::getenv(name);
+        if (!raw || !*raw) continue;
+        std::string paths(raw);
+        size_t begin = 0;
+        while (begin <= paths.size()) {
+            size_t end = paths.find(':', begin);
+            if (end == std::string::npos) end = paths.size();
+            if (end > begin) {
+                std::string candidate = paths.substr(begin, end - begin) + "/libnnsdk.so";
+                LOGI("probe nnsdk via %{public}s: %{public}s", name, candidate.c_str());
+                if (IsReadableFile(candidate)) return candidate;
+            }
+            if (end == paths.size()) break;
+            begin = end + 1;
+        }
+    }
+    const char* fixed = "/data/storage/el1/bundle/libs/arm64-v8a/libnnsdk.so";
+    LOGI("probe nnsdk fixed: %{public}s", fixed);
+    if (IsReadableFile(fixed)) return fixed;
+    LOGE("nnsdk not found; leaving path empty for loader soname fallback");
+    return {};
+}
+
+int MHRiseRunOnce(const std::string& exefs, const std::string& nnsdk,
+                  const std::string& surface_id, int width, int height,
+                  const std::string& internal_dir) {
+    // `exefs` argument is the game ROOT folder picked in ArkTS: it contains
+    // exefs/, romfs/ and aoc/ subfolders. Upstream expects NIER_DATA=<root> and
+    // cfg.exefs=<root>/exefs (loader reads <cfg.exefs>/main; libnnsdk reads
+    // <NIER_DATA>/romfs and <NIER_DATA>/aoc/<index>). Without NIER_DATA the
+    // game looks in /sdcard/NieR and finds no romfs/DLC/saves.
+    const std::string root = exefs;            // read-only game folder: exefs/ romfs/ aoc/
+    const std::string data = internal_dir.empty() ? root : internal_dir;  // writable data dir
+    Trace("enter", "root=" + root + " internal_dir=" + internal_dir);
+    // Android's design: NIER_DATA is the WRITABLE data folder (saves, cache, mods,
+    // pipelines); a rutas.txt inside it points at the read-only game dump. If
+    // NIER_DATA points at the read-only game folder instead, every write fails
+    // (save:, cache:, pipelines_recent.bin...) and the game stalls loading.
+    setenv("NIER_DATA", data.c_str(), 1);
+    setenv("NIER_SETUP", "1", 1);
+    if (!internal_dir.empty()) {
+        setenv("NIER_INTERNO", internal_dir.c_str(), 1);
+        setenv("NIER_HOME", internal_dir.c_str(), 1);
+    }
+    // Write rutas.txt: exefs=..., romfs=..., aoc <index>=...
+    {
+        const std::string rp = data + "/rutas.txt";
+        FILE* f = fopen(rp.c_str(), "w");
+        if (f) {
+            fprintf(f, "exefs=%s/exefs\n", root.c_str());
+            fprintf(f, "romfs=%s/romfs\n", root.c_str());
+            const std::string aocDir = root + "/aoc";
+            DIR* d = opendir(aocDir.c_str());
+            if (d) {
+                struct dirent* e;
+                while ((e = readdir(d)) != nullptr) {
+                    if (e->d_name[0] == '.') continue;
+                    int idx = atoi(e->d_name);
+                    if (idx > 0 && idx < 4096)
+                        fprintf(f, "aoc %d=%s/%s\n", idx, aocDir.c_str(), e->d_name);
+                }
+                closedir(d);
+            }
+            fclose(f);
+            Trace("rutas", "wrote " + rp);
+        } else {
+            Trace("rutas_fail", rp);
+        }
+    }
+    // Debug: if the sandbox holds mhrise_debug.ini, copy it to <data>/mhr.ini
+    // (hdc -b cannot write the user-picked cfg folder; this lets us toggle
+    // verbose_log/fs_trace into the data dir the game actually reads).
+    {
+        const char* dbg = "/data/storage/el2/base/haps/entry/files/mhrise_debug.ini";
+        if (access(dbg, R_OK) == 0) {
+            FILE* in = fopen(dbg, "r");
+            FILE* out = fopen((data + "/mhr.ini").c_str(), "w");
+            if (in && out) {
+                char buf[4096];
+                size_t n;
+                while ((n = fread(buf, 1, sizeof buf, in)) > 0) fwrite(buf, 1, n, out);
+                Trace("debug_ini", "copied to " + data + "/mhr.ini");
+            }
+            if (in) fclose(in);
+            if (out) fclose(out);
+        }
+    }
+    Trace("env", "NIER_DATA=" + data + " (root=" + root + ") NIER_INTERNO=" + internal_dir);
+    RunConfig cfg;
+    cfg.exefs = root + "/exefs";
+    cfg.nnsdk = ResolveNnsdkPath(nnsdk);
+    cfg.window_width = width;
+    cfg.window_height = height;
+    Trace("config", "exefs=" + cfg.exefs + " nnsdk=" + cfg.nnsdk);
+    // Probe that the native process can actually POSIX-open the game files
+    // (File Picker URI grant does not always expose a real POSIX path).
+    {
+        auto probe = [](const std::string& p) -> std::string {
+            int fd = open(p.c_str(), O_RDONLY);
+            if (fd < 0) return "MISS";
+            off_t sz = lseek(fd, 0, SEEK_END);
+            close(fd);
+            return "OK(" + std::to_string((long long)sz) + ")";
+        };
+        Trace("probe", "main=" + probe(cfg.exefs + "/main")
+              + " args=" + probe(root + "/romfs/natives/NSW/runtime.args")
+              + " pak=" + probe(root + "/romfs/re_chunk_000.pak"));
+    }
+
+    if (!surface_id.empty() && surface_id != "not-created") {
+        char* end = nullptr;
+        uint64_t sid = std::strtoull(surface_id.c_str(), &end, 10);
+        OHNativeWindow* window = nullptr;
+        int32_t rc = OH_NativeWindow_CreateNativeWindowFromSurfaceId(sid, &window);
+        if (rc != 0 || !window) {
+            LOGE("CreateNativeWindowFromSurfaceId(%{public}s) = %{public}d", surface_id.c_str(), rc);
+            Trace("surface_fail", "sid=" + surface_id + " rc=" + std::to_string(rc));
+            return -2;
+        }
+        cfg.native_window = window;
+    }
+
+    cfg.window_state = &g_window;
+    g_window.window.store(const_cast<void*>(reinterpret_cast<const void*>(cfg.native_window)), std::memory_order_release);
+    g_window.serial.fetch_add(1, std::memory_order_release);
+    cfg.input = g_input_enabled.load() ? &g_input : nullptr;
+    cfg.text_input = &g_text;
+    cfg.ask_text = &OhosAskText;
+    // Vulkan surface is already OHOS (vkCreateSurfaceOHOS, see ohos/surface/).
+
+    Trace("before_nier_run", "window=" + std::to_string((uintptr_t)cfg.native_window));
+    int rc = nier_run(cfg);
+    Trace("nier_run_done", "rc=" + std::to_string(rc));
+    return rc;
+}
+
+void RunExecute(napi_env /*env*/, void* data) {
+    auto* state = static_cast<RunState*>(data);
+    // Upstream loader/crash handler write diagnostics to stdout/stderr. On OHOS
+    // those go nowhere, so redirect them to a file we can pull with hdc -b.
+    // Always write to the app sandbox (readable via hdc -b), not the user-picked
+    // config folder which may be outside our shell-visible paths.
+    {
+        const std::string log = "/data/storage/el2/base/haps/entry/files/loader_stdout.log";
+        (void)freopen(log.c_str(), "w", stdout);
+        (void)freopen(log.c_str(), "a", stderr);
+        setvbuf(stdout, nullptr, _IOLBF, 0);
+    }
+    state->rc = MHRiseRunOnce(state->exefs, state->nnsdk, state->surface_id,
+                              state->width, state->height, state->internal_dir);
+    fflush(stdout); fflush(stderr);
+}
+
+void RunComplete(napi_env env, napi_status status, void* data) {
+    auto* state = static_cast<RunState*>(data);
+    if (state->work) napi_delete_async_work(env, state->work);
+    g_running.store(false);
+    napi_value out = nullptr;
+    if (status == napi_ok) {
+        napi_create_int32(env, state->rc, &out);
+        napi_resolve_deferred(env, state->deferred, out);
+    } else {
+        napi_value msg = nullptr;
+        napi_create_string_utf8(env, "nier_run failed", NAPI_AUTO_LENGTH, &msg);
+        napi_create_error(env, nullptr, msg, &out);
+        napi_reject_deferred(env, state->deferred, out);
+    }
+    delete state;
+}
+
+napi_value StartRuntime(napi_env env, napi_callback_info info) {
+    InitGamepad();  // lazy, once; failure degrades to touch/virtual buttons
+    auto state = std::make_unique<RunState>();
+    if (GetStringArg(env, info, 0, &state->exefs) != napi_ok || state->exefs.empty())
+        return ThrowErr(env, "startRuntime expects exefsPath");
+    GetStringArg(env, info, 1, &state->surface_id);
+    GetStringArg(env, info, 2, &state->internal_dir);  // app filesDir, for saves/cache
+    {
+        std::lock_guard<std::mutex> guard(g_lock);
+        if (state->surface_id.empty()) state->surface_id = g_surface_id;
+    }
+
+    if (g_running.exchange(true)) return ThrowErr(env, "runtime already running");
+
+    napi_value promise = nullptr;
+    if (napi_create_promise(env, &state->deferred, &promise) != napi_ok) {
+        g_running.store(false);
+        return ThrowErr(env, "cannot create promise");
+    }
+    napi_value name = nullptr;
+    napi_create_string_utf8(env, "MHRiseStartRuntime", NAPI_AUTO_LENGTH, &name);
+    if (napi_create_async_work(env, nullptr, name, RunExecute, RunComplete,
+                               state.get(), &state->work) != napi_ok ||
+        napi_queue_async_work(env, state->work) != napi_ok) {
+        g_running.store(false);
+        napi_value err = nullptr;
+        napi_create_error(env, nullptr, name, &err);
+        napi_reject_deferred(env, state->deferred, err);
+        return ThrowErr(env, "cannot queue runtime work");
+    }
+    state.release();
+    return promise;
+}
+
+napi_value StopRuntime(napi_env env, napi_callback_info /*info*/) {
+    // TODO(OHOS): nier_run has no cancellation API. Native worker returns when
+    // nnMain exits; stopRuntime only marks the stopped state.
+    g_running.store(false);
+    napi_value out = nullptr;
+    napi_get_undefined(env, &out);
+    return out;
+}
+
+napi_value NumArg(napi_env env, napi_value v, double* out) {
+    napi_valuetype t = napi_undefined;
+    if (napi_typeof(env, v, &t) != napi_ok || (t != napi_number && t != napi_boolean)) return nullptr;
+    double result = 0;
+    if (t == napi_boolean) {
+        bool b = false;
+        if (napi_get_value_bool(env, v, &b) != napi_ok) return nullptr;
+        result = b ? 1 : 0;
+    } else if (napi_get_value_double(env, v, &result) != napi_ok) return nullptr;
+    *out = result;
+    return v;
+}
+
+napi_value SetInputEnabled(napi_env env, napi_callback_info info) {
+    size_t argc = 1;
+    napi_value argv[1] = {nullptr};
+    if (napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr) != napi_ok || argc < 1) return ThrowErr(env, "setInputEnabled expects boolean");
+    double enabled = 0;
+    if (!NumArg(env, argv[0], &enabled)) return ThrowErr(env, "setInputEnabled expects boolean");
+    g_input_enabled.store(enabled != 0);
+    napi_value out = nullptr;
+    napi_get_undefined(env, &out);
+    return out;
+}
+
+napi_value SetButton(napi_env env, napi_callback_info info) {
+    size_t argc = 2;
+    napi_value argv[2] = {nullptr};
+    if (napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr) != napi_ok || argc < 2) return ThrowErr(env, "setButton expects (bit, down)");
+    double bit = 0, down = 0;
+    if (!NumArg(env, argv[0], &bit) || !NumArg(env, argv[1], &down)) return ThrowErr(env, "setButton expects (bit, down)");
+    uint64_t mask = bit >= 0 && bit < 64 ? (1ull << static_cast<int>(bit)) : 0;
+    if (!mask) return ThrowErr(env, "setButton bit out of range");
+    if (down != 0) {
+        g_input.buttons.fetch_or(mask);
+        timespec ts{};
+        clock_gettime(CLOCK_MONOTONIC, &ts);
+        g_input.latched.fetch_or(mask);
+        g_input.latched_until_ns.store(static_cast<int64_t>(ts.tv_sec) * 1000000000LL + ts.tv_nsec + 60000000LL); // ~4 frames, matches android_main.cpp latch()
+    } else {
+        g_input.buttons.fetch_and(~mask);
+    }
+    napi_value out = nullptr;
+    napi_get_undefined(env, &out);
+    return out;
+}
+
+napi_value SetStick(napi_env env, napi_callback_info info) {
+    size_t argc = 3;
+    napi_value argv[3] = {nullptr};
+    if (napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr) != napi_ok || argc < 3) return ThrowErr(env, "setStick expects (index, x, y)");
+    double idxd = 0, x = 0, y = 0;
+    if (!NumArg(env, argv[0], &idxd) || !NumArg(env, argv[1], &x) || !NumArg(env, argv[2], &y)) return ThrowErr(env, "setStick expects (index, x, y)");
+    int pair = static_cast<int>(idxd);
+    if (pair < 0 || pair > 1) return ThrowErr(env, "setStick pair out of range (0=left, 1=right)");
+    auto to_stick = [](double v) -> int32_t {
+        v = v < -1.0 ? -1.0 : (v > 1.0 ? 1.0 : v);  // ponytail: std::clamp via comparison, no <algorithm>
+        return static_cast<int32_t>(std::lround(v * 32767.0));
+    };
+    g_input.sticks[pair * 2].store(to_stick(x));
+    g_input.sticks[pair * 2 + 1].store(to_stick(y));
+    napi_value out = nullptr;
+    napi_get_undefined(env, &out);
+    return out;
+}
+
+napi_value SetTouch(napi_env env, napi_callback_info info) {
+    size_t argc = 3;
+    napi_value argv[3] = {nullptr};
+    if (napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr) != napi_ok || argc < 3) return ThrowErr(env, "setTouch expects (x, y, state)");
+    double xd = 0, yd = 0, sd = 0;
+    if (!NumArg(env, argv[0], &xd) || !NumArg(env, argv[1], &yd) || !NumArg(env, argv[2], &sd)) return ThrowErr(env, "setTouch expects (x, y, state)");
+    uint32_t x = static_cast<uint32_t>(std::lround(xd));
+    uint32_t y = static_cast<uint32_t>(std::lround(yd));
+    uint64_t point = (static_cast<uint64_t>(y) << 32) | x;  // x low32, y high32 — matches android_main.cpp touch_point()
+    uint32_t state = static_cast<uint32_t>(sd);
+    if (state == 1) {
+        g_input.touch_start.store(point);
+        g_input.touch_last.store(point);
+        g_input.touch_serial.fetch_add(1);  // last write, as in android_main.cpp
+    } else if (state == 0) {
+        g_input.touch_last.store(point);
+    }
+    g_input.touch_state.store(state > 2 ? 2 : state);
+    napi_value out = nullptr;
+    napi_get_undefined(env, &out);
+    return out;
+}
+
+// ---- GameControllerKit gamepad (dlopen, no hard link) -----------------------
+// Mirrors the C ABI of GameControllerKit/game_pad*.h so this TU builds without
+// the SDK headers and without linking libohgame_controller.z.so. See ohos/hid/.
+using GckError = int32_t;                       // GameController_ErrorCode (0 == success)
+using GckButtonCb = void (*)(const void*);
+using GckAxisCb = void (*)(const void*);
+using GckButtonReg = GckError (*)(GckButtonCb);
+using GckAxisReg = GckError (*)(GckAxisCb);
+using GckActionGet = GckError (*)(const void*, int32_t*);
+using GckSourceGet = GckError (*)(const void*, int32_t*);
+using GckAxisGet = GckError (*)(const void*, double*);
+
+enum class GpadState : int { UNINIT = 0, READY = 1, FAILED = 2 };
+std::atomic<int> g_gamepad_state{static_cast<int>(GpadState::UNINIT)};
+void* g_gamepad_lib = nullptr;
+GckActionGet gp_action = nullptr;   // DOWN=0, UP=1
+GckSourceGet gp_source = nullptr;   // LEFT_THUMBSTICK=1, RIGHT_THUMBSTICK=2
+GckAxisGet gp_axis_x = nullptr, gp_axis_y = nullptr, gp_axis_z = nullptr, gp_axis_rz = nullptr;
+
+void GpButton(const void* e, uint64_t mask) {
+    int32_t act = 1;
+    if (!e || !gp_action || gp_action(e, &act) != 0) return;
+    timespec ts{};
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    int64_t now = static_cast<int64_t>(ts.tv_sec) * 1000000000LL + ts.tv_nsec;
+    if (act == 0) {  // DOWN
+        g_input.buttons.fetch_or(mask);
+        g_input.latched.fetch_or(mask);
+        g_input.latched_until_ns.store(now + 60000000LL);
+    } else {
+        g_input.buttons.fetch_and(~mask);
+    }
+}
+
+// One callback per button; each closure only differs by the NpadButton mask.
+#define GP_BTN(fn, mask) static void fn(const void* e) { GpButton(e, mask); }
+GP_BTN(gp_a, NPAD_A) GP_BTN(gp_b, NPAD_B) GP_BTN(gp_x, NPAD_X) GP_BTN(gp_y, NPAD_Y)
+GP_BTN(gp_l, NPAD_L) GP_BTN(gp_r, NPAD_R) GP_BTN(gp_zl, NPAD_ZL) GP_BTN(gp_zr, NPAD_ZR)
+GP_BTN(gp_plus, NPAD_PLUS) GP_BTN(gp_minus, NPAD_MINUS)
+GP_BTN(gp_left, NPAD_LEFT) GP_BTN(gp_up, NPAD_UP) GP_BTN(gp_right, NPAD_RIGHT) GP_BTN(gp_down, NPAD_DOWN)
+GP_BTN(gp_lstick, NPAD_STICK_L) GP_BTN(gp_rstick, NPAD_STICK_R)
+#undef GP_BTN
+
+double GpAxisValue(GckAxisGet f, const void* e) {
+    double v = 0;
+    if (!f || f(e, &v) != 0 || std::isnan(v) || std::isinf(v)) return 0;
+    if (std::fabs(v) > 1.0001) v /= (std::fabs(v) <= 255.5 ? 255.0 : 32767.0);
+    return v > 1 ? 1 : v < -1 ? -1 : v;
+}
+
+void GpAxis(const void* e) {
+    int32_t src = -1;
+    if (!e || !gp_source || gp_source(e, &src) != 0) return;
+    if (src == 1) {  // LEFT_THUMBSTICK -> sticks[0],[1]
+        g_input.sticks[0].store(static_cast<int32_t>(std::lround(GpAxisValue(gp_axis_x, e) * 32767)));
+        g_input.sticks[1].store(static_cast<int32_t>(std::lround(-GpAxisValue(gp_axis_y, e) * 32767)));
+    } else if (src == 2) {  // RIGHT_THUMBSTICK -> sticks[2],[3]
+        double x = GpAxisValue(gp_axis_x, e), y = GpAxisValue(gp_axis_y, e);
+        double z = GpAxisValue(gp_axis_z, e), rz = GpAxisValue(gp_axis_rz, e);
+        if (z != 0 || rz != 0) { x = z; y = rz; }
+        g_input.sticks[2].store(static_cast<int32_t>(std::lround(x * 32767)));
+        g_input.sticks[3].store(static_cast<int32_t>(std::lround(-y * 32767)));
+    }
+}
+
+void InitGamepad() {
+    if (g_gamepad_state.load() != static_cast<int>(GpadState::UNINIT)) return;
+    void* lib = dlopen("libohgame_controller.z.so", RTLD_NOW);
+    if (!lib) {
+        LOGE("GameControllerKit unavailable (%{public}s); touch controls only", dlerror());
+        g_gamepad_state.store(static_cast<int>(GpadState::FAILED));
+        return;
+    }
+#define GSYM(var, name) (*reinterpret_cast<void**>(&var) = dlsym(lib, name))
+    GSYM(gp_action, "OH_GamePad_ButtonEvent_GetButtonAction");
+    GSYM(gp_source, "OH_GamePad_AxisEvent_GetAxisSourceType");
+    GSYM(gp_axis_x, "OH_GamePad_AxisEvent_GetXAxisValue");
+    GSYM(gp_axis_y, "OH_GamePad_AxisEvent_GetYAxisValue");
+    GSYM(gp_axis_z, "OH_GamePad_AxisEvent_GetZAxisValue");
+    GSYM(gp_axis_rz, "OH_GamePad_AxisEvent_GetRZAxisValue");
+#undef GSYM
+    if (!gp_action || !gp_source) {
+        LOGE("GameControllerKit event accessors missing; touch controls only");
+        dlclose(lib);
+        g_gamepad_state.store(static_cast<int>(GpadState::FAILED));
+        return;
+    }
+    static const struct { const char* name; GckButtonCb cb; } kButtons[] = {
+        {"OH_GamePad_ButtonA_RegisterButtonInputMonitor", gp_a},
+        {"OH_GamePad_ButtonB_RegisterButtonInputMonitor", gp_b},
+        {"OH_GamePad_ButtonX_RegisterButtonInputMonitor", gp_x},
+        {"OH_GamePad_ButtonY_RegisterButtonInputMonitor", gp_y},
+        {"OH_GamePad_LeftShoulder_RegisterButtonInputMonitor", gp_l},
+        {"OH_GamePad_RightShoulder_RegisterButtonInputMonitor", gp_r},
+        {"OH_GamePad_LeftTrigger_RegisterButtonInputMonitor", gp_zl},
+        {"OH_GamePad_RightTrigger_RegisterButtonInputMonitor", gp_zr},
+        {"OH_GamePad_ButtonMenu_RegisterButtonInputMonitor", gp_plus},
+        {"OH_GamePad_ButtonHome_RegisterButtonInputMonitor", gp_minus},
+        {"OH_GamePad_Dpad_LeftButton_RegisterButtonInputMonitor", gp_left},
+        {"OH_GamePad_Dpad_UpButton_RegisterButtonInputMonitor", gp_up},
+        {"OH_GamePad_Dpad_RightButton_RegisterButtonInputMonitor", gp_right},
+        {"OH_GamePad_Dpad_DownButton_RegisterButtonInputMonitor", gp_down},
+        {"OH_GamePad_LeftThumbstick_RegisterButtonInputMonitor", gp_lstick},
+        {"OH_GamePad_RightThumbstick_RegisterButtonInputMonitor", gp_rstick},
+    };
+    static const char* kAxisRegs[] = {
+        "OH_GamePad_LeftThumbstick_RegisterAxisInputMonitor",
+        "OH_GamePad_RightThumbstick_RegisterAxisInputMonitor",
+    };
+    int ok = 0;
+    for (const auto& b : kButtons) {
+        GckButtonReg reg = nullptr;
+        *reinterpret_cast<void**>(&reg) = dlsym(lib, b.name);
+        if (reg && reg(b.cb) == 0) ++ok;
+        else LOGE("gamepad register failed: %{public}s", b.name);
+    }
+    for (const char* name : kAxisRegs) {
+        GckAxisReg reg = nullptr;
+        *reinterpret_cast<void**>(&reg) = dlsym(lib, name);
+        if (reg && reg(GpAxis) == 0) ++ok;
+        else LOGE("gamepad register failed: %{public}s", name);
+    }
+    g_gamepad_lib = lib;  // keep loaded for the process lifetime
+    g_gamepad_state.store(ok ? static_cast<int>(GpadState::READY)
+                             : static_cast<int>(GpadState::FAILED));
+    LOGI("gamepad monitors registered: %{public}d of %{public}zu", ok,
+         sizeof(kButtons) / sizeof(kButtons[0]) + sizeof(kAxisRegs) / sizeof(kAxisRegs[0]));
+}
+
+napi_value GamepadStatus(napi_env env, napi_callback_info /*info*/) {
+    InitGamepad();  // lazy: first call registers (safe to call from startRuntime too)
+    napi_value out = nullptr;
+    napi_create_int32(env, g_gamepad_state.load(), &out);
+    return out;
+}
+
+napi_value InitGamepadNApi(napi_env env, napi_callback_info /*info*/) {
+    InitGamepad();
+    napi_value out = nullptr;
+    napi_get_undefined(env, &out);
+    return out;
+}
+
+// ---- text input NAPI: ArkTS hidden TextInput bridge -------------------------
+// Returns 1 while a text request is pending (ArkTS should show the hidden input).
+napi_value IsTextInput(napi_env env, napi_callback_info /*info*/) {
+    napi_value out = nullptr;
+    napi_create_int32(env, g_text_request_pending.load() ? 1 : 0, &out);
+    return out;
+}
+
+napi_value TextHeader(napi_env env, napi_callback_info /*info*/) {
+    std::string s = Utf16ToUtf8(g_text.header, 65);
+    napi_value out = nullptr;
+    napi_create_string_utf8(env, s.c_str(), NAPI_AUTO_LENGTH, &out);
+    return out;
+}
+
+napi_value TextGuide(napi_env env, napi_callback_info /*info*/) {
+    std::string s = Utf16ToUtf8(g_text.guide, 257);
+    napi_value out = nullptr;
+    napi_create_string_utf8(env, s.c_str(), NAPI_AUTO_LENGTH, &out);
+    return out;
+}
+
+// Current editing buffer (UTF-8). Before submit it is the live text; after submit it is the answer.
+napi_value CurrentText(napi_env env, napi_callback_info /*info*/) {
+    std::lock_guard<std::mutex> guard(g_text_mutex);
+    std::string s = Utf16ToUtf8(g_text.text, 501);
+    napi_value out = nullptr;
+    napi_create_string_utf8(env, s.c_str(), NAPI_AUTO_LENGTH, &out);
+    return out;
+}
+
+// textInput(text, action): 0 insert/append, 1 submit, 2 backspace, 3 cancel.
+napi_value TextInput(napi_env env, napi_callback_info info) {
+    size_t argc = 2;
+    napi_value argv[2] = {nullptr};
+    if (napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr) != napi_ok || argc < 2)
+        return ThrowErr(env, "textInput expects (text, action)");
+    std::string text;
+    if (GetStringArg(env, info, 0, &text) != napi_ok) return ThrowErr(env, "textInput expects a string");
+    double actiond = 0;
+    if (!NumArg(env, argv[1], &actiond)) return ThrowErr(env, "textInput expects an action");
+    const int action = static_cast<int>(actiond);
+    const uint32_t serial = g_text.serial;
+    std::lock_guard<std::mutex> guard(g_text_mutex);
+    if (action == 3) {  // cancel
+        g_text.result = 0;
+        g_text.length = 0;
+        g_text.text[0] = 0;
+        g_text.answered.store(serial, std::memory_order_release);
+        g_text_request_pending.store(false);
+    } else if (action == 1) {  // submit: answer is the accumulated buffer
+        size_t n = 0;
+        while (n < 500 && g_text.text[n]) ++n;
+        g_text.length = static_cast<int32_t>(n);
+        g_text.result = 1;
+        g_text.answered.store(serial, std::memory_order_release);
+        g_text_request_pending.store(false);
+    } else if (action == 2) {  // backspace one UTF-16 code unit
+        size_t n = 0;
+        while (n < 500 && g_text.text[n]) ++n;
+        if (n) g_text.text[--n] = 0;
+        g_text.length = static_cast<int32_t>(n);
+    } else {  // 0 insert/append: ArkTS forwards the delta typed since last change
+        size_t n = 0;
+        while (n < 500 && g_text.text[n]) ++n;
+        char16_t delta[501] = {};
+        Utf8ToUtf16(text, delta, 501);
+        size_t d = 0;
+        while (d < 500 - n && delta[d]) { g_text.text[n + d] = delta[d]; ++d; }
+        g_text.text[n + d] = 0;
+        g_text.length = static_cast<int32_t>(n + d);
+    }
+    napi_value out = nullptr;
+    napi_get_undefined(env, &out);
+    return out;
+}
+
+napi_value AppEvent(napi_env env, napi_callback_info info) {
+    size_t argc = 1;
+    napi_value argv[1] = {nullptr};
+    int32_t state = -1;
+    if (napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr) == napi_ok && argc >= 1)
+        napi_get_value_int32(env, argv[0], &state);
+    napi_value out = nullptr;
+    napi_create_int32(env, state, &out);
+    return out;
+}
+
+napi_value Init(napi_env env, napi_value exports) {
+    napi_property_descriptor desc[] = {
+        {"setSurface", nullptr, SetSurface, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"getNativeWindow", nullptr, GetNativeWindow, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"startRuntime", nullptr, StartRuntime, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"stopRuntime", nullptr, StopRuntime, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"appEvent", nullptr, AppEvent, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"setInputEnabled", nullptr, SetInputEnabled, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"setButton", nullptr, SetButton, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"setStick", nullptr, SetStick, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"setTouch", nullptr, SetTouch, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"isTextInput", nullptr, IsTextInput, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"currentText", nullptr, CurrentText, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"textHeader", nullptr, TextHeader, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"textGuide", nullptr, TextGuide, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"textInput", nullptr, TextInput, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"initGamepad", nullptr, InitGamepadNApi, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"gamepadStatus", nullptr, GamepadStatus, nullptr, nullptr, nullptr, napi_default, nullptr},
+    };
+    napi_define_properties(env, exports, sizeof(desc) / sizeof(desc[0]), desc);
+    return exports;
+}
+
+}  // namespace
+
+__attribute__((used)) napi_module mhriseModule = {
+    .nm_version = 1,
+    .nm_flags = 0,
+    .nm_filename = nullptr,
+    .nm_register_func = Init,
+    .nm_modname = "mhrise",
+    .nm_priv = nullptr,
+    .reserved = {nullptr, nullptr, nullptr, nullptr},
+};
+
+extern "C" __attribute__((constructor)) void RegisterMHRiseModule(void) {
+    napi_module_register(&mhriseModule);
+}

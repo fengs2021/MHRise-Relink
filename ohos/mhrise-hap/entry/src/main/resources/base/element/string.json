@@ -1,0 +1,8 @@
+{
+  "string": [
+    { "name": "module_desc", "value": "MHRise Relink OHOS entry module" },
+    { "name": "entry_name", "value": "MHRise Relink OHOS" },
+    { "name": "ability_desc", "value": "MHRise Relink OHOS ability" },
+    { "name": "perm_file_reason", "value": "选择游戏目录、读取资源与写入配置文件" }
+  ]
+}
