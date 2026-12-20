@@ -29,6 +29,28 @@ const NPAD_ZR: number = 7;
 const NPAD_LSTICK: number = 10;
 const NPAD_RSTICK: number = 11;
 
+interface Opt {
+  tag: string;
+  label: string;
+  flag: string;
+}
+
+const RES_OPTS: Opt[] = [
+  { tag: '240', label: '240p', flag: 'resolution_240' },
+  { tag: '360', label: '360p', flag: 'resolution_360' },
+  { tag: '432', label: '432p', flag: 'resolution_432' },
+  { tag: '480', label: '480p', flag: 'resolution_480' },
+  { tag: '576', label: '576p', flag: 'resolution_576' },
+  { tag: '648', label: '648p', flag: 'resolution_648' },
+  { tag: '720', label: '720p', flag: 'resolution_720' }
+];
+const ASPECT_OPTS: Opt[] = [
+  { tag: '4_3', label: '4:3', flag: 'aspect_4_3' },
+  { tag: '16_10', label: '16:10', flag: 'aspect_16_10' },
+  { tag: '21_9', label: '21:9', flag: 'aspect_21_9' },
+  { tag: 'stretch', label: '拉伸', flag: 'aspect_stretch' }
+];
+
 @Entry
 @Component
 struct Index {
@@ -49,13 +71,31 @@ struct Index {
   @State private textEntry: boolean = false;
   @State private typedName: string = '';
 
+  // ---- 设置面板（对齐安卓版设置菜单：实时写 mhr.ini，runtime 每秒轮询生效）----
+  @State private showSettings: boolean = false;
+  @State private resMode: string = '';      // ''=默认, '240'..'720'
+  @State private aspectMode: string = '';   // ''=默认16:9, '4_3','16_10','21_9','stretch'
+  @State private fgMode: string = '';       // ''=关, 'builtin', 'mako'
+  @State private fgTarget: string = '';     // ''=60, '90','120'
+  @State private fpsCap: string = '';       // ''=默认30, '60','45','40'
+  @State private effectsL: boolean = false;
+  @State private effectsLL: boolean = false;
+  @State private shadowHalf: boolean = false;
+  @State private shadowQuarter: boolean = false;
+  @State private fastTextures: boolean = false;
+  @State private perfStats: boolean = false;
+  @State private showFps: boolean = true;
+
   aboutToAppear(): void {
     this.ctx = getContext(this) as common.UIAbilityContext;
     // Create the game-data tree in our own filesDir so hdc -b can push into it
     // (hdc cannot create intermediate directories). startRuntime uses this as root.
     try {
       const root = this.ctx.filesDir + '/mhrise';
-      for (const sub of ['', '/exefs', '/romfs', '/aoc']) {
+      // The RomFS's own subfolders are listed too: hdc -b (the shell user) may not create folders inside the sandbox,
+      // so the app has to make every folder the game data goes into before a push.
+      for (const sub of ['', '/exefs', '/romfs', '/aoc', '/romfs/natives', '/romfs/natives/NSW',
+                         '/romfs/nsw_sys', '/romfs/nsw_sys/customizedDictionary']) {
         const dir = root + sub;
         if (!fs.accessSync(dir)) fs.mkdirSync(dir, true);
       }
@@ -357,6 +397,82 @@ struct Index {
     try { mhrise.setButton(bit, false); } catch (e) { /* ignore */ }
   }
 
+  private iniOn(v: string): boolean {
+    return v.length > 0 && v != '0';
+  }
+
+  private loadSettings(): void {
+    const g = (name: string): string => {
+      try { return mhrise.getIni(name); } catch (e) { return ''; }
+    };
+    this.resMode = '';
+    for (const r of RES_OPTS) {
+      if (r.flag.length > 0 && this.iniOn(g(r.flag))) { this.resMode = r.tag; break; }
+    }
+    this.aspectMode = '';
+    for (const r of ASPECT_OPTS) {
+      if (r.flag.length > 0 && this.iniOn(g(r.flag))) { this.aspectMode = r.tag; break; }
+    }
+    this.fgMode = this.iniOn(g('fg_builtin')) ? 'builtin' : (this.iniOn(g('fg_mako')) ? 'mako' : '');
+    this.fgTarget = this.iniOn(g('fg_target_120')) ? '120' : (this.iniOn(g('fg_target_90')) ? '90' : (this.iniOn(g('fg_target_60')) ? '60' : ''));
+    this.fpsCap = this.iniOn(g('60fps')) ? '60' : (this.iniOn(g('fps_45')) ? '45' : (this.iniOn(g('fps_40')) ? '40' : ''));
+    this.effectsL = this.iniOn(g('effects_lower'));
+    this.effectsLL = this.iniOn(g('effects_lowest'));
+    this.shadowHalf = this.iniOn(g('shadow_half'));
+    this.shadowQuarter = this.iniOn(g('shadow_quarter'));
+    this.fastTextures = this.iniOn(g('fast_textures'));
+    this.perfStats = this.iniOn(g('perf_stats'));
+    this.showFps = !this.iniOn(g('no_fps'));
+  }
+
+  private openSettings(): void {
+    this.loadSettings();
+    this.showSettings = true;
+  }
+
+  private pickRes(tag: string): void {
+    for (const r of RES_OPTS) {
+      try { mhrise.setIni(r.flag, r.tag === tag && r.flag.length > 0 ? '1' : ''); } catch (e) { /* ignore */ }
+    }
+    this.resMode = tag;
+  }
+
+  private pickAspect(tag: string): void {
+    for (const r of ASPECT_OPTS) {
+      try { mhrise.setIni(r.flag, r.tag === tag && r.flag.length > 0 ? '1' : ''); } catch (e) { /* ignore */ }
+    }
+    this.aspectMode = tag;
+  }
+
+  private pickFg(tag: string): void {
+    try {
+      mhrise.setIni('fg_builtin', tag === 'builtin' ? '1' : '');
+      mhrise.setIni('fg_mako', tag === 'mako' ? '1' : '');
+    } catch (e) { /* ignore */ }
+    this.fgMode = tag;
+  }
+
+  private pickFgTarget(tag: string): void {
+    const fgs: string[] = ['60', '90', '120'];
+    for (const t of fgs) {
+      try { mhrise.setIni('fg_target_' + t, t === tag ? '1' : ''); } catch (e) { /* ignore */ }
+    }
+    this.fgTarget = tag;
+  }
+
+  private pickFpsCap(tag: string): void {
+    const caps: string[] = ['60', '45', '40'];
+    const names: string[] = ['60fps', 'fps_45', 'fps_40'];
+    for (let i = 0; i < caps.length; i++) {
+      try { mhrise.setIni(names[i], caps[i] === tag ? '1' : ''); } catch (e) { /* ignore */ }
+    }
+    this.fpsCap = tag;
+  }
+
+  private setFlag(name: string, on: boolean): void {
+    try { mhrise.setIni(name, on ? '1' : ''); } catch (e) { /* ignore */ }
+  }
+
   // Compact translucent button. `bit` is the NpadButton index.
   @Builder
   PadBtn(label: string, bit: number, x: number, y: number, w: number, h: number, fs: number) {
@@ -478,6 +594,19 @@ struct Index {
       }
       if (this.playing) {
         this.VirtualPad()
+        Button('⚙')
+          .fontSize(20)
+          .width(44)
+          .height(44)
+          .backgroundColor('#7A2A1E1E')
+          .borderRadius(22)
+          .borderWidth(1.5)
+          .borderColor('#C8A560')
+          .position({ x: 12, y: 12 })
+          .onClick(() => { this.openSettings(); })
+      }
+      if (this.showSettings) {
+        this.SettingsPanel()
       }
       if (this.textEntry) {
         // 1x1 near-transparent TextInput outside the visible area: the system
@@ -498,6 +627,154 @@ struct Index {
     }
     .width('100%')
     .height('100%')
+  }
+
+  @Builder
+  IniToggle(label: string, name: string, on: boolean) {
+    Row() {
+      Text(label).fontSize(13).fontColor('#E8D8B0').layoutWeight(1)
+      Toggle({ type: ToggleType.Switch, isOn: on })
+        .selectedColor('#C8A560')
+        .onChange((v: boolean) => { this.setFlag(name, v); })
+    }
+    .width('100%')
+    .height(34)
+  }
+
+  @Builder
+  RadioRow(key: string, opts: Opt[], current: string, showDefault: boolean) {
+    Row({ space: 6 }) {
+      if (showDefault) {
+        Text('默认')
+          .fontSize(12)
+          .fontColor(current === '' ? '#FFDF9F' : '#C8A560')
+          .backgroundColor(current === '' ? '#66C8A560' : '#552A1E1E')
+          .borderRadius(6)
+          .borderWidth(1)
+          .borderColor(current === '' ? '#FFDF9F' : '#C8A560')
+          .padding({ left: 8, right: 8, top: 4, bottom: 4 })
+          .onClick(() => { this.pickBy(key, ''); })
+      }
+      ForEach(opts, (o: Opt) => {
+        Text(o.label)
+          .fontSize(12)
+          .fontColor(current === o.tag ? '#FFDF9F' : '#C8A560')
+          .backgroundColor(current === o.tag ? '#66C8A560' : '#552A1E1E')
+          .borderRadius(6)
+          .borderWidth(1)
+          .borderColor(current === o.tag ? '#FFDF9F' : '#C8A560')
+          .padding({ left: 8, right: 8, top: 4, bottom: 4 })
+          .onClick(() => { this.pickBy(key, o.tag); })
+      }, (o: Opt) => o.tag)
+    }
+    .width('100%')
+  }
+
+  private pickBy(key: string, tag: string): void {
+    if (key === 'res') { this.pickRes(tag); }
+    else if (key === 'aspect') { this.pickAspect(tag); }
+  }
+
+  @Builder
+  SettingsPanel() {
+    Column() {
+      Row() {
+        Text('设置').fontSize(16).fontWeight(FontWeight.Bold).fontColor('#FFDF9F').layoutWeight(1)
+        Text('关闭').fontSize(13).fontColor('#C8A560').onClick(() => { this.showSettings = false; })
+      }
+      .width('100%')
+      .height(36)
+
+      Scroll() {
+        Column({ space: 8 }) {
+          Text('显示 · 基础分辨率').fontSize(12).fontColor('#FFDF9F').width('100%')
+          this.RadioRow('res', RES_OPTS, this.resMode, true)
+          Text('显示 · 宽高比').fontSize(12).fontColor('#FFDF9F').width('100%')
+          this.RadioRow('aspect', ASPECT_OPTS, this.aspectMode, true)
+
+          Text('帧生成').fontSize(12).fontColor('#FFDF9F').width('100%')
+          Row({ space: 6 }) {
+            Text('关')
+              .fontSize(12)
+              .fontColor(this.fgMode === '' ? '#FFDF9F' : '#C8A560')
+              .backgroundColor(this.fgMode === '' ? '#66C8A560' : '#552A1E1E')
+              .borderRadius(6).borderWidth(1)
+              .borderColor(this.fgMode === '' ? '#FFDF9F' : '#C8A560')
+              .padding({ left: 8, right: 8, top: 4, bottom: 4 })
+              .onClick(() => { this.pickFg(''); })
+            Text('内置')
+              .fontSize(12)
+              .fontColor(this.fgMode === 'builtin' ? '#FFDF9F' : '#C8A560')
+              .backgroundColor(this.fgMode === 'builtin' ? '#66C8A560' : '#552A1E1E')
+              .borderRadius(6).borderWidth(1)
+              .borderColor(this.fgMode === 'builtin' ? '#FFDF9F' : '#C8A560')
+              .padding({ left: 8, right: 8, top: 4, bottom: 4 })
+              .onClick(() => { this.pickFg('builtin'); })
+          }.width('100%')
+          Text('帧生成目标').fontSize(11).opacity(0.8).fontColor('#C8A560').width('100%')
+          Row({ space: 6 }) {
+            ForEach(['60', '90', '120'], (t: string) => {
+              Text(t + ' FPS')
+                .fontSize(12)
+                .fontColor(this.fgTarget === t ? '#FFDF9F' : '#C8A560')
+                .backgroundColor(this.fgTarget === t ? '#66C8A560' : '#552A1E1E')
+                .borderRadius(6).borderWidth(1)
+                .borderColor(this.fgTarget === t ? '#FFDF9F' : '#C8A560')
+                .padding({ left: 8, right: 8, top: 4, bottom: 4 })
+                .onClick(() => { this.pickFgTarget(t); })
+            }, (t: string) => t)
+          }.width('100%')
+
+          Text('性能 · 目标帧率').fontSize(12).fontColor('#FFDF9F').width('100%')
+          Row({ space: 6 }) {
+            Text('默认')
+              .fontSize(12)
+              .fontColor(this.fpsCap === '' ? '#FFDF9F' : '#C8A560')
+              .backgroundColor(this.fpsCap === '' ? '#66C8A560' : '#552A1E1E')
+              .borderRadius(6).borderWidth(1)
+              .borderColor(this.fpsCap === '' ? '#FFDF9F' : '#C8A560')
+              .padding({ left: 8, right: 8, top: 4, bottom: 4 })
+              .onClick(() => { this.pickFpsCap(''); })
+            ForEach(['60', '45', '40'], (t: string) => {
+              Text(t)
+                .fontSize(12)
+                .fontColor(this.fpsCap === t ? '#FFDF9F' : '#C8A560')
+                .backgroundColor(this.fpsCap === t ? '#66C8A560' : '#552A1E1E')
+                .borderRadius(6).borderWidth(1)
+                .borderColor(this.fpsCap === t ? '#FFDF9F' : '#C8A560')
+                .padding({ left: 8, right: 8, top: 4, bottom: 4 })
+                .onClick(() => { this.pickFpsCap(t); })
+            }, (t: string) => t)
+          }.width('100%')
+
+          this.IniToggle('降低画质 (effects_lower)', 'effects_lower', this.effectsL)
+          this.IniToggle('最低画质 (effects_lowest)', 'effects_lowest', this.effectsLL)
+          this.IniToggle('阴影减半 (shadow_half)', 'shadow_half', this.shadowHalf)
+          this.IniToggle('阴影 1/4 (shadow_quarter)', 'shadow_quarter', this.shadowQuarter)
+          this.IniToggle('快速贴图上传 (fast_textures)', 'fast_textures', this.fastTextures)
+          this.IniToggle('性能统计 (perf_stats)', 'perf_stats', this.perfStats)
+          Row() {
+            Text('显示 FPS 计数').fontSize(13).fontColor('#E8D8B0').layoutWeight(1)
+            Toggle({ type: ToggleType.Switch, isOn: this.showFps })
+              .selectedColor('#C8A560')
+              .onChange((v: boolean) => { this.setFlag('no_fps', !v); this.showFps = v; })
+          }
+          .width('100%')
+          .height(34)
+
+          Text('改动写入 mhr.ini，runtime 每秒轮询，实时生效。').fontSize(10).opacity(0.6).fontColor('#E8D8B0').width('100%')
+        }
+        .width('100%')
+      }
+      .layoutWeight(1)
+    }
+    .width('86%')
+    .height('70%')
+    .padding(12)
+    .backgroundColor('#E6201410')
+    .borderRadius(12)
+    .borderWidth(1.5)
+    .borderColor('#C8A560')
   }
 
   @Builder

@@ -98,6 +98,7 @@ namespace {
 
 std::mutex g_lock;
 std::string g_surface_id;
+std::string g_data_dir;  // NIER_DATA mirror: <data>/mhr.ini live settings
 std::atomic<bool> g_running{false};
 NnsdkInput g_input;  // shared with nnsdk via RunConfig::input
 NnsdkWindow g_window; // shared with nnsdk via RunConfig::window_state
@@ -307,6 +308,7 @@ int MHRiseRunOnce(const std::string& exefs, const std::string& nnsdk,
     // (save:, cache:, pipelines_recent.bin...) and the game stalls loading.
     setenv("NIER_DATA", data.c_str(), 1);
     setenv("NIER_SETUP", "1", 1);
+    g_data_dir = data;
     if (!internal_dir.empty()) {
         setenv("NIER_INTERNO", internal_dir.c_str(), 1);
         setenv("NIER_HOME", internal_dir.c_str(), 1);
@@ -524,6 +526,92 @@ napi_value SetButton(napi_env env, napi_callback_info info) {
     }
     napi_value out = nullptr;
     napi_get_undefined(env, &out);
+    return out;
+}
+
+// ---- Live settings switches (mirror of runtime/src/nnsdk/ini.h semantics) ----
+// <NIER_DATA>/mhr.ini: one "name = value" per line. The runtime's LiveFlags
+// thread re-reads the file every second, so writes from this panel take effect
+// in-game without a restart — the same channel Android's settings menu uses.
+std::string IniPath() {
+    const char* env = getenv("NIER_DATA");
+    return (g_data_dir.empty() ? (env ? env : ".") : g_data_dir) + "/mhr.ini";
+}
+
+std::string IniTrim(const std::string& s) {
+    const size_t a = s.find_first_not_of(" \t\r\n");
+    if (a == std::string::npos) return {};
+    return s.substr(a, s.find_last_not_of(" \t\r\n") - a + 1);
+}
+
+napi_value SetIni(napi_env env, napi_callback_info info) {
+    size_t argc = 2;
+    napi_value argv[2] = {nullptr};
+    if (napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr) != napi_ok || argc < 2)
+        return ThrowErr(env, "setIni expects (name, value)");
+    std::string name, value;
+    if (GetStringArg(env, info, 0, &name) != napi_ok || GetStringArg(env, info, 1, &value) != napi_ok)
+        return ThrowErr(env, "setIni expects (name, value)");
+    if (name.empty() || name.find('/') != std::string::npos) return ThrowErr(env, "setIni bad name");
+    // value "": remove the line (and the marker file), like nnsdk::ini::set(name, "").
+    std::vector<std::string> lines;
+    bool done = false;
+    if (FILE* f = fopen(IniPath().c_str(), "r")) {
+        char buf[1024];
+        while (fgets(buf, sizeof buf, f)) {
+            std::string line = buf;
+            while (!line.empty() && (line.back() == '\n' || line.back() == '\r')) line.pop_back();
+            const std::string t = IniTrim(line);
+            const size_t eq = t.find('=');
+            if (!t.empty() && t[0] != '#' && t[0] != ';' && t[0] != '[' && eq != std::string::npos &&
+                IniTrim(t.substr(0, eq)) == name) {
+                if (!done && !value.empty()) lines.push_back(name + " = " + value);
+                done = true;
+                continue;
+            }
+            lines.push_back(line);
+        }
+        fclose(f);
+    }
+    if (!done && !value.empty()) lines.push_back(name + " = " + value);
+    const std::string tmp = IniPath() + ".tmp";
+    if (FILE* f = fopen(tmp.c_str(), "w")) {
+        for (const std::string& l : lines) fprintf(f, "%s\n", l.c_str());
+        fclose(f);
+        rename(tmp.c_str(), IniPath().c_str());
+    }
+    const char* d = getenv("NIER_DATA");
+    if (d) unlink((std::string(d) + "/" + name).c_str());
+    napi_value out = nullptr;
+    napi_get_undefined(env, &out);
+    return out;
+}
+
+napi_value GetIni(napi_env env, napi_callback_info info) {
+    size_t argc = 1;
+    napi_value argv[1] = {nullptr};
+    if (napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr) != napi_ok || argc < 1)
+        return ThrowErr(env, "getIni expects (name)");
+    std::string name;
+    if (GetStringArg(env, info, 0, &name) != napi_ok) return ThrowErr(env, "getIni expects (name)");
+    std::string value;
+    if (FILE* f = fopen(IniPath().c_str(), "r")) {
+        char buf[1024];
+        while (fgets(buf, sizeof buf, f)) {
+            std::string line = buf;
+            while (!line.empty() && (line.back() == '\n' || line.back() == '\r')) line.pop_back();
+            const std::string t = IniTrim(line);
+            const size_t eq = t.find('=');
+            if (!t.empty() && t[0] != '#' && t[0] != ';' && t[0] != '[' && eq != std::string::npos &&
+                IniTrim(t.substr(0, eq)) == name) {
+                value = IniTrim(t.substr(eq + 1));
+                break;
+            }
+        }
+        fclose(f);
+    }
+    napi_value out = nullptr;
+    napi_create_string_utf8(env, value.c_str(), value.size(), &out);
     return out;
 }
 
@@ -809,6 +897,8 @@ napi_value Init(napi_env env, napi_value exports) {
         {"appEvent", nullptr, AppEvent, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"setInputEnabled", nullptr, SetInputEnabled, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"setButton", nullptr, SetButton, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"setIni", nullptr, SetIni, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"getIni", nullptr, GetIni, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"setStick", nullptr, SetStick, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"setTouch", nullptr, SetTouch, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"isTextInput", nullptr, IsTextInput, nullptr, nullptr, nullptr, napi_default, nullptr},
