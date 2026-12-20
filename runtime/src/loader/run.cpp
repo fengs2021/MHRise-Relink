@@ -56,85 +56,14 @@ Fn game_fn(const Module& m, const char* name) {
     return s ? reinterpret_cast<Fn>(m.addr(s->value)) : nullptr;
 }
 
-// MONITOREO: vuelca via.Application a <datos>/modules.txt. Los offsets salen del
-// desensamblado del planificador real (main+0x6b0fbd4): el objeto Application está
-// en [main+0x12a033f0] y su tabla de módulos en +0x348f0 (puntero) y +0x348f4
-// (cuenta), con entradas de 0xd0 bytes.
-bool dump_application_entries(const Module& m, const char* data_dir) {
-    const std::string path = std::string(data_dir) + "/modules.txt";
-    FILE* f = fopen(path.c_str(), "w");
-    if (!f) {
-        printf("[mod] no se pudo escribir %s\n", path.c_str());
-        return false;
-    }
-    const uintptr_t app_ptr_off = 0x12a033f0;
-    if (app_ptr_off + 8 > m.size) {
-        fprintf(f, "# offset fuera de main\n");
-        fclose(f);
-        return false;
-    }
-    // El planificador llega al objeto por [x0+0x348f0] con x0 = *[0x12a033f0]; si esa
-    // primera lectura no da un puntero válido se prueban las variantes habituales
-    // (doble desreferencia y la dirección literal).
-    uintptr_t app = *reinterpret_cast<const uintptr_t*>(m.addr(app_ptr_off));
-    if (app < 0x1000 || app > 0x7fffffffffffULL)
-        app = 0;
-    if (!app) {
-        // variante: el objeto ES la dirección literal 0x12a033f0 + base
-        const uintptr_t lit = m.addr(app_ptr_off);
-        const uint32_t c = *reinterpret_cast<const uint32_t*>(lit + 0x348f4);
-        const uintptr_t a = *reinterpret_cast<const uintptr_t*>(lit + 0x348f0);
-        fprintf(f, "# variante literal: count=%u arr=%p\n", c, reinterpret_cast<const void*>(a));
-        if (c > 0 && c < 4096 && a > 0x1000) app = lit;
-    }
-    fprintf(f, "# base=%p app_ptr@0x%lx -> app=%p\n", reinterpret_cast<const void*>(m.base),
-            static_cast<unsigned long>(app_ptr_off), reinterpret_cast<const void*>(app));
-    if (!app) {
-        fprintf(f, "# app nulo: mirando variantes\n");
-        // probar a leer los campos directamente sobre la dirección de la variable
-        const uintptr_t alt = m.addr(app_ptr_off);
-        const auto* w = reinterpret_cast<const uint32_t*>(m.addr(0x12a033f0 - 0x348f0));
-        fprintf(f, "# [0x12a033f0-0x348f0] = %p\n", reinterpret_cast<const void*>(w));
-        fclose(f);
-        printf("[mod] app nulo, ver modules.txt\n");
-        return false;
-    }
-    const uintptr_t cnt_addr = app + 0x348f4, arr_addr = app + 0x348f0;
-    const uint32_t count = *reinterpret_cast<const uint32_t*>(cnt_addr);
-    const uintptr_t arr = *reinterpret_cast<const uintptr_t*>(arr_addr);
-    fprintf(f, "# count@+0x348f4=%u  arr@+0x348f0=%p\n", count, reinterpret_cast<const void*>(arr));
-    int written = 0;
-    const uintptr_t ro = m.addr(m.seg_off[1]), ro_end = ro + m.seg_size[1];
-    for (size_t i = 0; i < 269 && i < count + 8; ++i) {
-        const uintptr_t row = arr + 0xd0 * i;
-        const uintptr_t str = *reinterpret_cast<const uintptr_t*>(row);
-        const auto* slot = reinterpret_cast<void* const*>(row - 16);
-        const void* entry = *slot;
-        if (str < ro || str >= ro_end) continue;
-        fprintf(f, "%zu\t%p\t%.120s\n", i, entry, reinterpret_cast<const char*>(str));
-        ++written;
-    }
-    fclose(f);
-    printf("[mod] %d entradas (count=%u) en %s\n", written, count, path.c_str());
-    fflush(stdout);
-    return false;
-}
-
 // Orden de arranque del SDK: nninitStartup (monta el heap) antes de los constructores, luego nnMain.
 // Al empezar cada hilo del juego (el principal y los de nn::os).
-// Ojo: esto lo llaman TODOS los hilos del juego (host.thread_start), no solo el
-// principal. El nombre se pone en game_thread(), que es el único que lo es.
 void game_thread_start() {
     install_thread_altstack();
     tls::thread_start();
 }
 
 void* game_thread(void*) {
-    // MONITOREO: el hilo principal lo crea el loader, no nn::os, así que no pasa por
-    // set_pthread_name() y hereda el nombre del creador (en OHOS, "OS_FFRT_2_x" del
-    // pool del sistema). Sin nombre propio no se puede separar en los logs ni atar
-    // las esperas a su dueño.
-    pthread_setname_np(pthread_self(), "GameThread");
     game_thread_start();
     using VoidFn = void (*)();
     if (auto startup = game_fn<VoidFn>(g_main, "nninitStartup")) {
@@ -152,27 +81,6 @@ void* game_thread(void*) {
         printf("→ %zu constructores\n", count);
         for (size_t k = 0; k < count; k++)
             if (ctors[k] && ctors[k] != ~uint64_t{0}) reinterpret_cast<VoidFn>(ctors[k])();
-    }
-    // MONITOREO: sonda del inicializador global que arma el evento de arranque
-    // (main+0x6c24ac0 en jp-16.0.2). Si este ctor no corre, el evento 0x12b66958
-    // nunca se inicializa y los 8 subsistemas esperan para siempre. Se llama a mano
-    // para ver si el problema es que .init_array no lo alcanza o que el ctor falla.
-    // DIAGNÓSTICO: estado del evento global de arranque (main+0x12b66958).
-    // Los 8 subsistemas que no arrancan esperan eventos que nunca se señalizan; este
-    // es el del hilo principal. Con <datos>/signal_boot se señaliza a mano para
-    // comprobar si el cuelgue se debe sólo a que falta ese signal.
-    {
-        const uintptr_t ev = 0x12b66958;
-        if (ev + 8 < g_main.size) {
-            const uintptr_t base = g_main.addr(ev);
-            const auto* p32 = reinterpret_cast<const volatile uint32_t*>(base);
-            const auto* p8 = reinterpret_cast<const volatile uint8_t*>(base);
-            printf("→ evento global %p: state=%u auto_clear=%u initialized=%u\n",
-                   reinterpret_cast<const void*>(base), p32[0], p8[4], p8[5]);
-            fflush(stdout);
-            // Ya probado: señalizar aquí a mano tumba el arranque (el evento espera a
-            // que el render esté listo, no a que empiece). Se deja sólo la lectura.
-        }
     }
     printf("→ nnMain\n");
     game_fn<VoidFn>(g_main, "nnMain")();
@@ -234,9 +142,6 @@ int nier_run(const RunConfig& cfg) {
     const auto& routes = rutas::get();
     if (!routes.profile.empty() && routes.profile != profile->id)
         die("rutas.txt profile does not match the main build ID");
-    // MONITOREO: vuelca los 269 modulos de via.Application (nombre + direccion del
-    // entry) a <datos>/modules.txt. Con eso un wait_pc del watchdog se puede atar al
-    // modulo que se quedo esperando, sin simbolos (main viene stripped).
     game_window::configure(g_main, cfg.window_width, cfg.window_height);
 #ifdef MHRISE_LUA_DEBUG
     if (const char* priv = getenv("NIER_INTERNO")) {
@@ -310,7 +215,6 @@ int nier_run(const RunConfig& cfg) {
     // gasta un núcleo entero) y se borra el fichero.
     const char* data = getenv("NIER_DATA");
     const std::string threads_request = std::string(data ? data : ".") + "/hilos";
-    bool dumped_modules = false;
     for (int tenths = 1, snapshots = 0; !g_done; tenths++) {
         usleep(100'000);
 #ifdef MHRISE_LUA_DEBUG
@@ -324,12 +228,6 @@ int nier_run(const RunConfig& cfg) {
                 usleep(50'000);
                 pthread_kill(others[k], SIGUSR2);
             }
-        }
-        // MONITOREO: cada 5 s, volcado de la tabla de LightEvents (esperas/signals por
-        // objeto). Es lo que dice qué evento se quedó sin señalizar cuando el juego se cuelga.
-        if (tenths % 50 == 0) {
-            if (auto dump = reinterpret_cast<void (*)(const char*)>(nnsdk_symbol("nnsdk_dump_light_events")))
-                dump("watchdog");
         }
         if (cfg.watchdog_seconds <= 0 || tenths % (cfg.watchdog_seconds * 10) != 0) continue;
         pthread_kill(thread, SIGUSR2);
