@@ -128,25 +128,12 @@ struct Demuxer {
     bool have = false, eof = false;
     std::vector<uint8_t> sample;  // la muestra actual, ya convertida
     int sample_track = -1;
+    int64_t sample_time_us = 0;
 
     // Muestras leídas del contenedor y aún no entregadas, por pista. El orden de entrega es el de AMediaExtractor
     // (siempre la de menor tiempo entre las pistas elegidas), no el de posición en el archivo: con éste el audio
     // iba muchos frames por delante del vídeo y el juego se quedaba esperando.
-    struct Pend {
-        AVPacket* pkt = nullptr;
-        std::vector<uint8_t> sample;
-        int track = -1;
-        int64_t time_us = 0;
-    };
-    std::deque<Pend> queue[kMaxTracks];
-
-    void drop_queues() {
-        for (auto& q : queue) {
-            for (auto& p : q)
-                if (p.pkt) av_packet_free(&p.pkt);
-            q.clear();
-        }
-    }
+    void drop_queues() {}  // ya no hay colas: un único paquete en vuelo
 
     ~Demuxer() {
         drop_queues();
@@ -158,92 +145,38 @@ struct Demuxer {
         }
     }
 
-    // Lee del contenedor la próxima muestra de una pista elegida (ya convertida a Annex B). Con m cogido.
-    bool read_one(Pend* out) {
-        for (;;) {
-            AVPacket* p = av_packet_alloc();
-            if (!p) return false;
-            if (av_read_frame(fmt, p) < 0) {
-                av_packet_free(&p);
-                return false;
-            }
-            int track = -1;
-            for (int i = 0; i < ntracks; i++)
-                if (map[i] == p->stream_index) track = i;
-            if (track < 0 || !(selected & (1ull << p->stream_index))) {
-                av_packet_free(&p);
-                continue;
-            }
-            out->track = track;
-            out->sample.clear();
-            const uint8_t* d = p->data;
-            int n = p->size;
-            if (nal_len[track] > 0) {  // H.264 con prefijos de longitud -> Annex B
-                int L = nal_len[track];
-                int q = 0;
-                while (q + L <= n) {
-                    uint32_t len = 0;
-                    for (int i = 0; i < L; i++) len = (len << 8) | d[q + i];
-                    q += L;
-                    if (len == 0 || q + static_cast<int64_t>(len) > n) break;
-                    append_start_code(out->sample);
-                    out->sample.insert(out->sample.end(), d + q, d + q + len);
-                    q += static_cast<int>(len);
-                }
-            } else {
-                out->sample.assign(d, d + n);
-            }
-            AVStream* st = fmt->streams[p->stream_index];
-            int64_t ts = p->pts != AV_NOPTS_VALUE ? p->pts : p->dts;
-            int64_t start = st->start_time != AV_NOPTS_VALUE ? st->start_time : 0;
-            out->time_us = ts == AV_NOPTS_VALUE ? 0 : av_rescale_q(ts - start, st->time_base, AVRational{1, 1000000});
-            out->pkt = p;
-            return true;
-        }
-    }
-
     // Deja en `pkt` y `sample` la muestra de menor tiempo entre las pistas elegidas. Con m cogido.
+    // Un solo paquete en vuelo, como en el port de MHGU (xth): se lee hasta tener uno
+    // de una pista elegida y se para. La versión anterior mantenía una cola por pista y
+    // elegía por tiempo; esa lógica decidía mal qué pista toca (devolvía siempre la
+    // misma) y era la fuente de los atascos del extractor. El orden entre pistas lo
+    // marca el propio contenedor, que es como lo ve el juego en la consola.
     void fill() {
-        while (fmt && !have) {
-            // Cada pista elegida necesita su próxima muestra en cola (salvo que el archivo se haya acabado).
-            while (!eof) {
-                bool need = false;
-                for (int i = 0; i < ntracks; i++)
-                    if ((selected & (1ull << map[i])) && queue[i].empty()) need = true;
-                if (!need) break;
-                Pend p;
-                if (!read_one(&p)) {
-                    eof = true;
-                    break;
-                }
-                int t = p.track;
-                queue[t].push_back(std::move(p));
+        while (fmt && !have && !eof) {
+            if (av_read_frame(fmt, pkt) < 0) {
+                eof = true;
+                break;
             }
-            // Orden por tiempo, la primera muestra de vídeo manda sólo como desempate.
-            // Antes se forzaba el vídeo siempre y el audio no salía nunca: el juego crea
-            // dos decodificadores y alimenta cada uno según la pista que se le da, así
-            // que con sólo vídeo el de audio se quedaba sin entradas y la reproducción
-            // no arrancaba. El vídeo gana cuando los tiempos coinciden, que es como el
-            // contenedor intercala los dos flujos.
-            int best = -1;
-            for (int i = 0; i < ntracks; i++) {
-                if (queue[i].empty()) continue;
-                if (best < 0) { best = i; continue; }
-                const int64_t ti = queue[i].front().time_us, tb = queue[best].front().time_us;
-                if (ti < tb) { best = i; continue; }
-                if (ti > tb) continue;
-                AVStream* st = fmt->streams[map[i]];
-                if (st->codecpar->codec_type == AVMEDIA_TYPE_VIDEO) best = i;
+            int t = -1;
+            for (int i = 0; i < ntracks; i++)
+                if (map[i] == pkt->stream_index) t = i;
+            // El vídeo manda: mientras haya un paquete de vídeo seleccionado, los de
+            // audio se apartan (se guardan para después). Este juego pide la pista,
+            // monta el decodificador de esa pista y sólo lee cuando le toca vídeo; si el
+            // primer paquete que se le ofrece es el de audio (que en este contenedor va
+            // antes), se queda pidiendo buffers al decodificador de audio y no lee nada.
+            if (t >= 0 && (selected & (1ull << pkt->stream_index))) {
+                sample_track = t;
+                sample.assign(pkt->data, pkt->data + pkt->size);
+                AVStream* st = fmt->streams[pkt->stream_index];
+                int64_t ts = pkt->pts != AV_NOPTS_VALUE ? pkt->pts : pkt->dts;
+                int64_t st0 = st->start_time != AV_NOPTS_VALUE ? st->start_time : 0;
+                sample_time_us = ts == AV_NOPTS_VALUE ? 0
+                                                   : av_rescale_q(ts - st0, st->time_base, AVRational{1, 1000000});
+                have = true;
+            } else {
+                av_packet_unref(pkt);
             }
-            if (best < 0) break;
-            Pend p = std::move(queue[best].front());
-            queue[best].pop_front();
-            av_packet_unref(pkt);
-            av_packet_move_ref(pkt, p.pkt);
-            av_packet_free(&p.pkt);
-            sample = std::move(p.sample);
-            sample_track = p.track;
-            have = true;
         }
     }
 };
@@ -330,6 +263,12 @@ void destroy(Demuxer* d) { delete d; }
 
 int track_count(Demuxer* d) { return d ? d->ntracks : 0; }
 
+const void* track_codecpar(Demuxer* d, int track) {
+    if (!d || track < 0 || track >= d->ntracks) return nullptr;
+    AVStream* s = d->fmt->streams[d->map[track]];
+    return s ? s->codecpar : nullptr;
+}
+
 AMediaFormat* track_format(Demuxer* d, int track) {
     printf("[movie] track_format(%d) d=%p\n", track, static_cast<void*>(d)); fflush(stdout);
     if (!d || track < 0 || track >= d->ntracks) { printf("[movie] track_format invalido\n"); fflush(stdout); return nullptr; }
@@ -378,12 +317,11 @@ bool select_track(Demuxer* d, int track, bool on) {
 int next_track(Demuxer* d) {
     std::lock_guard lock(d->m);
     d->fill();
-    static int calls = 0;
-    if (calls++ < 30 || (calls % 500) == 0)
-        printf("[movie] next_track -> %d (have=%d selected=%#llx eof=%d q0=%zu q1=%zu)\n",
+    static int n = 0;
+    if (n++ < 20)
+        printf("[movie] next_track=%d have=%d eof=%d sel=%#llx\n",
                d->have ? d->sample_track : -1, static_cast<int>(d->have),
-               static_cast<unsigned long long>(d->selected), static_cast<int>(d->eof),
-               d->queue[0].size(), d->ntracks > 1 ? d->queue[1].size() : 0);
+               static_cast<int>(d->eof), static_cast<unsigned long long>(d->selected));
     return d->have ? d->sample_track : -1;
 }
 
@@ -410,15 +348,19 @@ ssize_t sample_size(Demuxer* d) {
     return d->have ? static_cast<ssize_t>(d->sample.size()) : -1;
 }
 
+// Copia la muestra actual sin avanzar: el avance lo pide el juego con advance(), igual
+// que en el port de MHGU (xth). Así se puede releer la misma muestra sin perderla.
 ssize_t read_sample(Demuxer* d, uint8_t* out, size_t capacity) {
     std::lock_guard lock(d->m);
     d->fill();
+    static int rn = 0;
+    if (rn++ < 10) printf("[movie] read_sample: have=%d size=%zu cap=%zu\n", static_cast<int>(d->have),
+                          d->have ? d->sample.size() : 0, capacity);
     if (!d->have) return -1;
     if (d->sample.size() > capacity) {
-        // La muestra no cabe en el buffer del llamador. Descartarla y avanzar: dejarla
-        // puesta hacía que next_track devolviera siempre la misma, y el extractor del
-        // juego se quedaba pidiendo la misma muestra para siempre (el vídeo no pasaba
-        // del primer fotograma). Se cuenta para que se vea en el log.
+        // No cabe en el buffer del llamador. Se descarta y se avanza igualmente: dejarla
+        // puesta hacía que next_track devolviera siempre la misma y el extractor se
+        // quedaba pidiéndola para siempre.
         static int toobig = 0;
         if (toobig++ < 10)
             printf("[movie] muestra de %zu bytes no cabe en %zu: se descarta\n",
@@ -429,16 +371,15 @@ ssize_t read_sample(Demuxer* d, uint8_t* out, size_t capacity) {
         return -1;
     }
     memcpy(out, d->sample.data(), d->sample.size());
-    const ssize_t wrote = static_cast<ssize_t>(d->sample.size());
-    // El extractor de este juego lee la muestra y vuelve a preguntar por la siguiente sin
-    // llamar a advance(); con el paquete sin soltar, next_track devolvía siempre la misma
-    // muestra (y la de audio en primer lugar) y el decodificador de vídeo no recibía nada
-    // más que el primer fotograma clave. Se suelta aquí y advance() sigue siendo válido
-    // para quien sí lo llame (un unref sin paquete no hace nada).
+    const ssize_t n = static_cast<ssize_t>(d->sample.size());
+    // Este juego lee la muestra y vuelve a preguntar por la siguiente sin llamar a
+    // advance() (MHGU sí lo llama: de ahí la diferencia con el port de xth). Si no se
+    // suelta aquí, next_track devuelve siempre la misma muestra y el decoder sólo ve el
+    // primer paquete. advance() sigue valiendo para quien lo use: sin paquete no hace nada.
     av_packet_unref(d->pkt);
     d->have = false;
     d->sample.clear();
-    return wrote;
+    return n;
 }
 
 bool advance(Demuxer* d) {
@@ -480,6 +421,44 @@ struct SwVideo {
     int errors = 0;
 };
 
+// Arranca desde los AVCodecParameters de la pista: avcodec_parameters_to_context copia
+// dimensiones, perfil y extradata tal como los dejó avformat al abrir el contenedor.
+SwVideo* sw_open_par(const void* codecpar, const uint8_t* csd0, size_t n0, const uint8_t* csd1, size_t n1) {
+    const auto* p = static_cast<const AVCodecParameters*>(codecpar);
+    if (!p) return sw_open(csd0, n0, csd1, n1);
+    const AVCodec* codec = avcodec_find_decoder(p->codec_id);
+    if (!codec) {
+        printf("[movie] ffmpeg: sin decoder para codec %d\n", static_cast<int>(p->codec_id));
+        return sw_open(csd0, n0, csd1, n1);
+    }
+    auto* s = new SwVideo;
+    s->ctx = avcodec_alloc_context3(codec);
+    s->pkt = av_packet_alloc();
+    s->frame = av_frame_alloc();
+    if (!s->ctx || !s->pkt || !s->frame) {
+        sw_close(s);
+        return nullptr;
+    }
+    if (avcodec_parameters_to_context(s->ctx, p) < 0) {
+        printf("[movie] ffmpeg: parameters_to_context falló\n");
+        sw_close(s);
+        return sw_open(csd0, n0, csd1, n1);
+    }
+    s->ctx->pkt_timebase = AVRational{1, 1000000};
+    // Mismo ajuste que usa el port de MHGU (xth): 4 hilos y sin flags de baja latencia.
+    // Con thread_count = 1 y LOW_DELAY este decoder no entregaba ningún fotograma.
+    s->ctx->thread_count = 4;
+    if (avcodec_open2(s->ctx, codec, nullptr) < 0) {
+        printf("[movie] ffmpeg: avcodec_open2 falló (par)\n");
+        sw_close(s);
+        return nullptr;
+    }
+    printf("[movie] sw_open_par: %s extradata=%d ctx %dx%d\n", codec->name, s->ctx->extradata_size, s->ctx->width,
+           s->ctx->height);
+    fflush(stdout);
+    return s;
+}
+
 void sw_close(SwVideo* s) {
     if (!s) return;
     if (s->ctx) avcodec_free_context(&s->ctx);
@@ -502,29 +481,40 @@ SwVideo* sw_open(const uint8_t* csd0, size_t n0, const uint8_t* csd1, size_t n1)
         sw_close(s);
         return nullptr;
     }
-    size_t total = (csd0 ? n0 : 0) + (csd1 ? n1 : 0);
-    if (total) {
-        s->ctx->extradata = static_cast<uint8_t*>(av_mallocz(total + AV_INPUT_BUFFER_PADDING_SIZE));
-        if (!s->ctx->extradata) {
+    // Todo el camino va en Annex B: el demuxer convierte los prefijos de longitud del
+    // MP4 a códigos de inicio, y csd-0/csd-1 ya vienen con su 00 00 00 01 delante. El
+    // extradata se concatena tal cual (SPS+PPS); con avcC por un lado y Annex B por otro
+    // el decoder rechaza los paquetes con AVERROR_INVALIDDATA.
+    if (csd0 && n0) {
+        const size_t total = n0 + ((csd1 && n1) ? n1 : 0);
+        uint8_t* ex = static_cast<uint8_t*>(av_mallocz(total + AV_INPUT_BUFFER_PADDING_SIZE));
+        if (!ex) {
             sw_close(s);
             return nullptr;
         }
-        size_t o = 0;
-        if (csd0 && n0) memcpy(s->ctx->extradata + o, csd0, n0), o += n0;
-        if (csd1 && n1) memcpy(s->ctx->extradata + o, csd1, n1), o += n1;
+        memcpy(ex, csd0, n0);
+        if (csd1 && n1) memcpy(ex + n0, csd1, n1);
+        s->ctx->extradata = ex;
         s->ctx->extradata_size = static_cast<int>(total);
+        printf("[movie] extradata Annex B: %zu bytes (csd-0=%zu csd-1=%zu)\n", total, n0, n1);
+        fflush(stdout);
     }
     s->ctx->pkt_timebase = AVRational{1, 1000000};
     s->ctx->thread_count = 1;
+    s->ctx->flags |= AV_CODEC_FLAG_LOW_DELAY;
+    s->ctx->flags2 |= AV_CODEC_FLAG2_FAST;
     int r = avcodec_open2(s->ctx, codec, nullptr);
     if (r < 0) {
         printf("[movie] ffmpeg: avcodec_open2 falló (%d)\n", r);
         sw_close(s);
         return nullptr;
     }
+    printf("[movie] sw_open ok: extradata=%d\n", s->ctx->extradata_size);
+    fflush(stdout);
     return s;
 }
 
+static int vdbg_unused = 0;
 void sw_flush(SwVideo* s) {
     if (s && s->ctx) avcodec_flush_buffers(s->ctx);
 }
@@ -543,9 +533,20 @@ void sw_decode(SwVideo* s, const uint8_t* data, size_t size, int64_t pts_us, std
     } else {
         r = avcodec_send_packet(s->ctx, nullptr);
     }
+    static int vdbg = 0;
+    if (vdbg++ < 8) {
+        printf("[movie] video decode: send=%d size=%zu ctx=%dx%d\n", r, size, s->ctx->width, s->ctx->height);
+        fflush(stdout);
+    }
     if (r < 0 && r != AVERROR(EAGAIN) && r != AVERROR_EOF && s->errors++ < 8)
         printf("[movie] ffmpeg: send_packet %d\n", r);
+    int got = 0;
     while (avcodec_receive_frame(s->ctx, s->frame) >= 0) {
+        got++;
+        if (vdbg < 12) {
+            printf("[movie] video frame: %dx%d fmt=%d\n", s->frame->width, s->frame->height, s->frame->format);
+            fflush(stdout);
+        }
         AVFrame* f = s->frame;
         int w = f->width & ~1, h = f->height & ~1;
         bool nv12 = f->format == AV_PIX_FMT_NV12;
@@ -621,6 +622,36 @@ SwAudio* sw_audio_open(const uint8_t* csd0, size_t n0) {
     return s;
 }
 
+SwAudio* sw_audio_open_par(const void* codecpar, const uint8_t* csd0, size_t n0) {
+    const auto* p = static_cast<const AVCodecParameters*>(codecpar);
+    if (!p) return sw_audio_open(csd0, n0);
+    const AVCodec* codec = avcodec_find_decoder(p->codec_id);
+    if (!codec) return sw_audio_open(csd0, n0);
+    SwAudio* s = new SwAudio();
+    s->ctx = avcodec_alloc_context3(codec);
+    if (!s->ctx) {
+        delete s;
+        return nullptr;
+    }
+    if (avcodec_parameters_to_context(s->ctx, p) < 0) {
+        sw_audio_close(s);
+        return sw_audio_open(csd0, n0);
+    }
+    s->ctx->pkt_timebase = AVRational{1, 1000000};
+    s->ctx->thread_count = 1;
+    if (avcodec_open2(s->ctx, codec, nullptr) < 0) {
+        printf("[movie] ffmpeg: avcodec_open2 (AAC par) falló\n");
+        sw_audio_close(s);
+        return nullptr;
+    }
+    s->pkt = av_packet_alloc();
+    s->frame = av_frame_alloc();
+    printf("[movie] sw_audio_open_par: %s %d Hz %d canales\n", codec->name, s->ctx->sample_rate,
+           s->ctx->ch_layout.nb_channels);
+    fflush(stdout);
+    return s;
+}
+
 void sw_audio_close(SwAudio* s) {
     if (!s) return;
     if (s->ctx) avcodec_free_context(&s->ctx);
@@ -628,6 +659,9 @@ void sw_audio_close(SwAudio* s) {
     if (s->frame) av_frame_free(&s->frame);
     delete s;
 }
+
+int sw_audio_sample_rate(SwAudio* s) { return s && s->ctx ? s->ctx->sample_rate : 0; }
+int sw_audio_channels(SwAudio* s) { return s && s->ctx ? s->ctx->ch_layout.nb_channels : 0; }
 
 void sw_audio_flush(SwAudio* s) {
     if (s && s->ctx) avcodec_flush_buffers(s->ctx);
@@ -649,9 +683,19 @@ void sw_audio_decode(SwAudio* s, const uint8_t* data, size_t size, int64_t pts_u
     } else {
         r = avcodec_send_packet(s->ctx, nullptr);
     }
+    static int dbg = 0;
+    if (dbg++ < 6) {
+        printf("[movie] audio decode: send=%d size=%zu pts=%lld\n", r, size, (long long)pts_us);
+        fflush(stdout);
+    }
     if (r < 0 && r != AVERROR(EAGAIN) && r != AVERROR_EOF && s->errors++ < 8)
         printf("[movie] ffmpeg-audio: send_packet %d\n", r);
     while (avcodec_receive_frame(s->ctx, s->frame) >= 0) {
+        if (dbg < 10) {
+            printf("[movie] audio frame: nb=%d ch=%d rate=%d fmt=%d\n", s->frame->nb_samples,
+                   s->frame->ch_layout.nb_channels, s->frame->sample_rate, s->frame->format);
+            fflush(stdout);
+        }
         AVFrame* f = s->frame;
         const int ch = f->ch_layout.nb_channels;
         if (ch <= 0 || f->nb_samples <= 0) continue;

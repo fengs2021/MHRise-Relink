@@ -21,6 +21,11 @@ void destroy(Demuxer*);
 
 int track_count(Demuxer*);
 AMediaFormat* track_format(Demuxer*, int track);  // nuevo; lo libera quien llama
+// Parámetros de códec de la pista, tal cual los dejó avformat al abrir el contenedor.
+// El decoder tiene que arrancar de aquí (avcodec_parameters_to_context) y no de lo que
+// se pueda reconstruir a mano desde el AMediaFormat: es lo que lleva el extradata que
+// avformat ya normalizó. Devuelve nullptr si la pista no existe.
+const void* track_codecpar(Demuxer*, int track);
 bool select_track(Demuxer*, int track, bool on);
 int next_track(Demuxer*);        // pista de la próxima muestra; -1 al acabarse
 int64_t sample_time(Demuxer*);   // µs; -1 si no hay muestra
@@ -42,6 +47,10 @@ struct SwAudioFrame {
     std::vector<uint8_t> pcm;  // entrelazado, entero con signo (S16 o el que dé el decoder)
 };
 SwAudio* sw_audio_open(const uint8_t* csd0, size_t n0);
+// Muestreo y canales del decoder de audio ya abierto (0 si no lo está).
+int sw_audio_sample_rate(SwAudio*);
+int sw_audio_channels(SwAudio*);
+SwAudio* sw_audio_open_par(const void* codecpar, const uint8_t* csd0, size_t n0);
 void sw_audio_close(SwAudio*);
 void sw_audio_flush(SwAudio*);
 void sw_audio_decode(SwAudio*, const uint8_t* data, size_t size, int64_t pts_us, std::vector<SwAudioFrame>* out);
@@ -57,6 +66,10 @@ struct SwFrame {
     std::vector<uint8_t> nv12;
 };
 SwVideo* sw_open(const uint8_t* csd0, size_t n0, const uint8_t* csd1, size_t n1);
+// Como sw_open, pero partiendo de los AVCodecParameters de la pista (extradata incluido,
+// ya normalizado por avformat). Es el camino bueno: reconstruir el extradata a mano
+// desde csd-0/csd-1 es frágil y con este contenedor no bastaba.
+SwVideo* sw_open_par(const void* codecpar, const uint8_t* csd0, size_t n0, const uint8_t* csd1, size_t n1);
 void sw_close(SwVideo*);
 void sw_flush(SwVideo*);
 // data == nullptr: vacía el decoder. Añade a `out` los frames que salgan.
