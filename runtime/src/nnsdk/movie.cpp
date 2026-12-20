@@ -562,6 +562,11 @@ Decoder::~Decoder() {
 
 Status Decoder::RegisterClientEvents(DecoderEvents* events) {
     impl_->events = *events;
+    printf("[movie] RegisterClientEvents: in=%p out=%p fmt=%p err=%p self=%p\n",
+           static_cast<void*>(events->input_available), static_cast<void*>(events->output_available),
+           static_cast<void*>(events->format_changed), static_cast<void*>(events->error),
+           static_cast<void*>(this));
+    fflush(stdout);
     return kOk;
 }
 
@@ -616,14 +621,6 @@ Status Decoder::Configure(MediaData* format) {
         void* c0 = nullptr;
         size_t n0 = 0;
         AMediaFormat_getBuffer(fa, "csd-0", &c0, &n0);
-        printf("[movie] audio config: csd-0=%p len=%zu\n", c0, n0);
-        if (c0 && n0) {
-            printf("[movie] audio csd-0 bytes:");
-            for (size_t i = 0; i < (n0 < 8 ? n0 : 8); i++)
-                printf(" %02x", static_cast<unsigned char*>(c0)[i]);
-            printf("\n");
-        }
-        fflush(stdout);
         movie_ff::SwAudio* sa = movie_ff::sw_audio_open_par(codecpar, static_cast<const uint8_t*>(c0), n0);
         AMediaFormat_delete(fa);
         if (sa) {
@@ -682,11 +679,19 @@ Status Decoder::GetOutputFormat(MediaData* out) {
             h = impl_->sw_h;
         }
         AMediaFormat* sf = AMediaFormat_new();
+        // Mismo conjunto de claves que dec_output_format del port de MHGU (xth). Sin
+        // el mime y los offsets NV12 el juego no acepta el formato de salida y nunca
+        // pasa a pedir buffers de salida (AcquireOutput).
+        AMediaFormat_setString(sf, "mime", "video/raw");
         AMediaFormat_setInt32(sf, "width", w);
         AMediaFormat_setInt32(sf, "height", h);
         AMediaFormat_setInt32(sf, "stride", w);
         AMediaFormat_setInt32(sf, "slice-height", h);
         AMediaFormat_setInt32(sf, "color-format", kColorYuv420SemiPlanar);
+        AMediaFormat_setInt32(sf, "nv12-y-stride", w);
+        AMediaFormat_setInt32(sf, "nv12-y-offset", 0);
+        AMediaFormat_setInt32(sf, "nv12-uv-offset", w * h);
+        AMediaFormat_setInt32(sf, "nv12-colorspace", 0);
         fill_from(out, sf);
         AMediaFormat_delete(sf);
         return kOk;
@@ -816,14 +821,13 @@ Status Decoder::SendInputBufferForDecode(int index, int offset, int size, long t
         }
         for (auto& f : frames) impl_->sw_audio_pending.push_back(std::move(f));
         impl_->sw_audio_pump();
-        // Tras el fin de stream no se devuelve el índice: si se devuelve, el juego ve
-        // siempre un hueco libre y reenvía el EOS sin parar (se contaron más de 100.000
-        // envíos). Sin hueco, AcquireInputBufferIndex contesta kTryAgain y la
-        // reproducción cierra.
-        if (!impl_->sw_eos_done) {
-            impl_->inputs.push_back(index);
-            impl_->signal(impl_->events.input_available);
-        }
+        // Se devuelve el hueco SIEMPRE, también tras el EOS: es lo que hace el port
+        // de MHGU (xth). Al no devolverlo, los 4 huecos se agotaban con los EOS y el
+        // juego se quedaba en un bucle de AcquireInput vacío sin consumir nunca los
+        // frames ya decodificados. Las decenas de miles de EOS que se veían antes eran
+        // un SÍNTOMA de ese bloqueo, no la causa.
+        impl_->inputs.push_back(index);
+        impl_->signal(impl_->events.input_available);
         return kOk;
     }
     if (impl_->sw) {
@@ -867,14 +871,13 @@ Status Decoder::SendInputBufferForDecode(int index, int offset, int size, long t
         }
         for (auto& f : frames) impl_->sw_pending.push_back(std::move(f));
         impl_->sw_pump();
-        // Tras el fin de stream no se devuelve el índice: si se devuelve, el juego ve
-        // siempre un hueco libre y reenvía el EOS sin parar (se contaron más de 100.000
-        // envíos). Sin hueco, AcquireInputBufferIndex contesta kTryAgain y la
-        // reproducción cierra.
-        if (!impl_->sw_eos_done) {
-            impl_->inputs.push_back(index);
-            impl_->signal(impl_->events.input_available);
-        }
+        // Se devuelve el hueco SIEMPRE, también tras el EOS: es lo que hace el port
+        // de MHGU (xth). Al no devolverlo, los 4 huecos se agotaban con los EOS y el
+        // juego se quedaba en un bucle de AcquireInput vacío sin consumir nunca los
+        // frames ya decodificados. Las decenas de miles de EOS que se veían antes eran
+        // un SÍNTOMA de ese bloqueo, no la causa.
+        impl_->inputs.push_back(index);
+        impl_->signal(impl_->events.input_available);
         return kOk;
     }
     if (!impl_->codec) return kError;

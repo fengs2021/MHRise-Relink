@@ -533,20 +533,11 @@ void sw_decode(SwVideo* s, const uint8_t* data, size_t size, int64_t pts_us, std
     } else {
         r = avcodec_send_packet(s->ctx, nullptr);
     }
-    static int vdbg = 0;
-    if (vdbg++ < 8) {
-        printf("[movie] video decode: send=%d size=%zu ctx=%dx%d\n", r, size, s->ctx->width, s->ctx->height);
-        fflush(stdout);
-    }
+
     if (r < 0 && r != AVERROR(EAGAIN) && r != AVERROR_EOF && s->errors++ < 8)
         printf("[movie] ffmpeg: send_packet %d\n", r);
-    int got = 0;
     while (avcodec_receive_frame(s->ctx, s->frame) >= 0) {
-        got++;
-        if (vdbg < 12) {
-            printf("[movie] video frame: %dx%d fmt=%d\n", s->frame->width, s->frame->height, s->frame->format);
-            fflush(stdout);
-        }
+
         AVFrame* f = s->frame;
         int w = f->width & ~1, h = f->height & ~1;
         bool nv12 = f->format == AV_PIX_FMT_NV12;
