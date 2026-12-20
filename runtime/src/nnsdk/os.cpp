@@ -1090,6 +1090,8 @@ void InitializeEvent(EventType* e, bool signaled, EventClearMode mode) {
     ev.auto_clear = mode == EventClearMode_AutoClear;
 }
 void FinalizeEvent(EventType* e) { g_events.erase(e); }
+
+
 void SignalEvent(EventType* e) { g_events.get(e).signal(); }
 void WaitEvent(EventType* e) {
     const int64_t start = nnsdk::wait_clock_ns();

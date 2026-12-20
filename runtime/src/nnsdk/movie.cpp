@@ -326,6 +326,7 @@ struct Decoder::Impl {
     movie_ff::SwVideo* sw = nullptr;
     int sw_w = 0, sw_h = 0;
     bool sw_format_sent = false;
+    bool sw_audio_format_sent = false;
     std::vector<uint8_t> sw_in[kSwIn];
     std::vector<uint8_t> sw_out[kSwOut];
     bool sw_busy[kSwOut] = {};
@@ -398,6 +399,11 @@ struct Decoder::Impl {
             } else {
                 info.size = static_cast<int32_t>(sw_audio_out[slot].size());
                 info.presentationTimeUs = f.pts_us;
+                if (!sw_audio_format_sent) {
+                    sw_audio_format_sent = true;
+                    printf("[movie] salida de audio por software\n");
+                    signal(events.format_changed);  // el juego la sondea con TryWaitEvent igual que la del vídeo
+                }
             }
             sw_audio_busy[slot] = true;
             outputs.emplace_back(slot, info);
@@ -431,6 +437,7 @@ struct Decoder::Impl {
         sw_pending.clear();
         for (bool& b : sw_busy) b = false;
         sw_format_sent = false;
+        sw_audio_format_sent = false;
         clear(events.input_available);
         clear(events.output_available);
     }
