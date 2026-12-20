@@ -47,16 +47,27 @@ void free_block(void* p) {
         std::lock_guard lock(g_m);
         g_blocks.erase(std::remove(g_blocks.begin(), g_blocks.end(), block), g_blocks.end());
     }
+#if defined(MHRISE_OHOS)
     // OHOS uses musl, not bionic: TP+16 is not a free slot, so the block pointer
     // lives in a pthread key only (pthread_getspecific). No TP write here.
+#else
+    // Si otro destructor del hilo vuelve a leer el TLS del juego, el stub le da un bloque nuevo.
+    if (bionic_tp()[kSlot] == reinterpret_cast<uintptr_t>(block)) bionic_tp()[kSlot] = 0;
+#endif
     free(block);
 }
 
 uintptr_t ensure() {
+#if defined(MHRISE_OHOS)
     // OHOS musl (not bionic): keep the per-thread game TLS block in a pthread
     // key. TP+16 belongs to musl's TCB and must not be overwritten.
     pthread_once(&g_key_once, [] { pthread_key_create(&g_key, free_block); });
     if (void* existing = pthread_getspecific(g_key)) return reinterpret_cast<uintptr_t>(existing);
+#else
+    uintptr_t* tp = bionic_tp();
+    if (tp[kSlot]) return tp[kSlot];
+    pthread_once(&g_key_once, [] { pthread_key_create(&g_key, free_block); });
+#endif
     std::lock_guard lock(g_m);
     // Sin plantilla aún (el hilo principal antes de DT_INIT) se reserva de sobra; set_template la copia luego.
     const size_t align = std::max<size_t>(g_tpl.align, 16);
@@ -65,8 +76,14 @@ uintptr_t ensure() {
     memset(block, 0, size);
     fill(block);
     g_blocks.push_back(block);
+#if defined(MHRISE_OHOS)
     pthread_setspecific(g_key, block);
     return reinterpret_cast<uintptr_t>(block);
+#else
+    tp[kSlot] = reinterpret_cast<uintptr_t>(block);
+    pthread_setspecific(g_key, block);
+    return tp[kSlot];
+#endif
 }
 
 constexpr uint32_t kNop = 0xD503201F;
@@ -86,7 +103,11 @@ void thread_start() { ensure(); }
 const uintptr_t* observed_layout(size_t& words) {
     std::lock_guard lock(g_m);
     words=g_tpl.known ? (g_tpl.offset+g_tpl.total_size)/sizeof(uintptr_t) : 0;
+#if defined(MHRISE_OHOS)
     auto* block=static_cast<uint8_t*>(pthread_getspecific(g_key));
+#else
+    auto* block=reinterpret_cast<uint8_t*>(bionic_tp()[kSlot]);
+#endif
     if(std::find(g_blocks.begin(),g_blocks.end(),block)==g_blocks.end())return nullptr;
     return reinterpret_cast<const uintptr_t*>(block);
 }
@@ -140,6 +161,7 @@ bool patch(Module& mod, std::string& err) {
         }
         uint32_t* site = &text[k];
         uint32_t* back = site + 1;
+#if defined(MHRISE_OHOS)
         // OHOS musl: TP+16 is not a free bionic slot, so never read the block
         // pointer from TPIDR_EL0. Always take the slow path (saves all regs,
         // calls nier_tls_ensure_thread which uses pthread_getspecific).
@@ -147,6 +169,12 @@ bool patch(Module& mod, std::string& err) {
         stub[1] = kNop;
         stub[2] = kNop;
         stub[3] = kNop;
+#else
+        stub[0] = insn;                              // mrs xN, tpidr_el0
+        stub[1] = 0xF9400800 | n << 5 | n;           // ldr xN, [xN, #16]: el TP del juego
+        stub[2] = 0xB4000040 | n;                    // cbz xN, +8: el hilo aún no tiene bloque
+        stub[3] = branch(&stub[3], back, 0x14000000);
+#endif
         if (n == 0) {
             stub[4] = 0xF81F0FFE;                    // str x30, [sp, #-16]!
             stub[5] = branch(&stub[5], veneer, 0x94000000);

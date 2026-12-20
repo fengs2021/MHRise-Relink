@@ -153,3 +153,78 @@ bash ohos/scripts/check-scaffold.sh       # PASS=67 FAIL=0
 **当前状态**：loader 完整跑通（JT 16.0.2 识别、300MB main 加载、960 imports、nninitStartup→nnMain），60fps present，HUD（帧率/CPU/RAM OSD）能上屏 → 显示链路 OK。但游戏自身不出画面：60fps 帧循环里 **0 draws、每帧 1 个 compute dispatch**，主线程在 WaitLightEvent、GameThread 在 WaitConditionVariable 等待，持续空闲。不是 surface/驱动/文件/账户问题（都已验证：GPU Maleoon 935 Vulkan 1.3.309、probe 文件可读、account 返回唯一用户、nifm 立刻拒绝网络请求）。
 
 **下一步怀疑点**：游戏停在某个等待条件上（输入？movie/视频解码 stub？某个系统服务事件没被 signal？）。movie.cpp 走 AMediaCodec（当前是 stub），log 里完全没有 [movie] 行——可能游戏在等 movie 完成事件。
+
+---
+
+## 出画面后的推进（2026-12-20 晚）
+
+- 出画面验证：JP 16.0.2 数据（build d2fd9777, exefs+romfs 完整）启动后标题画面 31 FPS、12 draw、渲染正常。
+- 输入通路打通：XComponent 默认不会获得焦点，`onKeyEvent` 不触发。修复=`.id('mhrise_surface')` + `.focusable(true)` + `.defaultFocus(true)` + `onLoad` 时 `requestFocus('mhrise_surface')`。实测 `keyEvent code=2054` → `botones 0x1`。
+  - 注意：`XComponent({id:...})` 的 `id` 是构造参数不是 ArkUI 节点 id，必须用 `.id()` 修饰器 requestFocus 才找得到。
+  - hilog 的 domain 0x4D485249 超出 16 位范围，hilog.info 全丢弃；日志改用 console.info（hilog 里表现为 JSAPP）。
+- 屏幕虚拟按键：`Index.ets` 新增 `VirtualPad()` 遮罩层（`hitTestBehavior(HitTestMode.None)` 不挡画面），含 A/B/X/Y/L/R/ZL/ZR/+/-/方向键 与左摇杆 `StickBase()`（Circle 120px + 内圈，onTouch 算 -1..1 归一化后 `mhrise.setStick(0,x,y)`）。
+  - 当前为固定 vp 坐标布局（约 760x352 vp 横屏），可后续改成可拖动/自适应。
+  - 摇杆按下/移动→ setStick；抬起→ 归零。
+- 输入执行顺序：Down 时 setButton(bit,true)，Up/Cancel 时 setButton(bit,false)；setButton 内部带 ~60ms latch（latched_until_ns），短按不丢。
+
+---
+
+## 启动卡死根因定位（2026-12-20 深夜，系统性排查）
+
+出画面后游戏卡在标题页、帧号冻结（frame 26~30），做了完整定位。
+
+### 已排除的假设
+
+| 假设 | 验证方法 | 结论 |
+|---|---|---|
+| 游戏文件损坏 | 17 个 pak 全量索引校验（291312 条）+ zstd 解压抽检 1487 条 | ✅ 全部完好，0 失败 |
+| TLS 槽位 | 已有修复，5859 处 tpidr_el0 补丁生效 | ✅ 正常 |
+| 同步原语实现 | 监控 JobThread 被唤醒 31358 次 | ✅ 正常 |
+| 着色器预热卡住 | rise_shaders.pack 不存在，start_warmup 首行 return | ✅ 未参与 |
+| 平台差异 | Android 与 OHOS 症状一致 | ✅ 非平台问题 |
+| 手动 signal 解锁 | 在 nnMain 前 signal 全局事件 → 20.5s 崩溃 | ❌ 时机不对，render 未就绪 |
+
+### 核心发现
+
+**8 个线程各等一个 LightEvent，等待 300+ 秒，`w=1 s=0 wake=0`，从未被 signal：**
+
+```
+SaveThread_Seri   RenderStreaming   StreamingSystem   MovieBuffering
+MovieDispatcher   NNFCThread0       GameThread        GetInlineKeyboa
+```
+
+其中主线程等待的是 **`main+0x12b66958` 的全局静态 LightEvent**（`.bss`/`.data` 段），
+状态 `state=0 auto_clear=1 initialized=1` —— 对象构造正常，但全程序无任何
+`SignalLightEvent` 调用作用于它。
+
+反汇编验证：
+- `main+0x6b0fb84`: `adrp x0,0x12b66000` + `add x0,x0,#0x958` + `bl WaitLightEvent`
+- 全 main.elf 中引用该地址的只有 2 处：`0x6b0fb84`（等待）和 `0x6c24b64`（构造函数里的异常路径）
+
+### 关键机制澄清
+
+`nnMain` → `main+0x6b7ec40` → `main+0x6b0fbd4`（269 模块调度器）：
+- `x0` 是 `Application*` 参数，由 `[0x12a033f0]` 取得（该全局指针在 nnMain 内部才赋值）
+- 模块表：`[app+0x348f0]` = 数组指针，`[app+0x348f4]` = 计数，每条目 0xd0 字节
+- 每轮取 `[entry+0x8d0]` 的 vtable 槽位 `blr` 调用，然后 `0x6b0fd38` 调 PLT
+- **主线程在第一次 `WaitLightEvent` 就永久阻塞**，调度器无法推进
+
+### 排查工具（已实装，可复用）
+
+- `[lev] ZOMBI` : 列出所有"有等待但零信号"的事件（含线程名、等待时长）
+- `[lev] SIG` / `PRIMER-SIG` : signal 侧追踪
+- `nnsdk_dump_light_events()` : 从 watchdog 独立线程安全采样（**不能在 WaitLightEvent 内部调用，会栈溢出**）
+- `→ evento global %p: state=.. auto_clear=.. initialized=..` : 启动时读全局事件状态
+- 线程命名修复：游戏主线程由 loader 创建，需在 `game_thread()` 里 `pthread_setname_np("GameThread")`；
+  **不能放 `game_thread_start()`**（那是所有线程共用的）
+
+### 踩过的坑
+
+- `WaitLightEvent` 里做 printf/memory dump → 主线程栈（4MB）被 trace 表输出压爆，20.5s SIGSEGV
+- `hdc file send` 到外部存储路径失败，只能写沙箱；而运行时 `NIER_DATA` 指向外部目录
+- hilog 的 domain 必须 ≤ 0xFFFF，`0x4D485249` 越界导致日志全部丢弃 → 改用 console.info
+
+### 当前状态
+
+数据、加载器、渲染、输入全部正常。剩下的是**初始化流程里缺一个 signal**，
+需要定位 `main+0x12b66958` 本该由哪个函数 signal（正常路径，不是异常路径）。

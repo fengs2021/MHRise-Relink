@@ -11,12 +11,16 @@
 #include <time.h>
 #include <unistd.h>
 
+#include <pthread.h>
+
+#include <atomic>
 #include <cerrno>
 #include <climits>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 
+#include "nnsdk/nvn/flags.h"
 #include "nnsdk/os.h"
 #include "nnsdk/types.h"
 
@@ -88,6 +92,68 @@ struct LightEvent {
     uint8_t initialized;
     uint32_t reserved;
 };
+
+// MONITOREO: histograma de esperas por objeto. Sirve para ver quién espera y quién
+// señaliza, y detectar un evento señalizado sin esperador (signal perdido) o un
+// esperador sin señal (deadlock). Solo activo con <datos>/verbose_log.
+struct LightTrace {
+    const void* obj;
+    std::atomic<uint32_t> waits{0}, signals{0}, wakes{0}, timeouts{0};
+    std::atomic<const void*> last_signal_pc{nullptr}, last_wait_pc{nullptr};
+    std::atomic<int64_t> last_signal_ns{0}, last_wait_ns{0}, max_wait_ns{0};
+    char waiter_name[24] = {};   // quién esperó (para emparejar con el que señaliza)
+    char signal_name[24] = {};   // quién señalizó
+    std::atomic<bool> zombie_reported{false};  // ya avisamos de que este iba a quedarse sin señal
+};
+constexpr int kLightTraces = 64;
+LightTrace g_light_traces[kLightTraces];
+std::atomic<uint32_t> g_light_trace_next{0};
+
+LightTrace* trace_for(const void* obj) {
+    for (int i = 0; i < kLightTraces; i++) {
+        const void* cur = g_light_traces[i].obj;
+        if (cur == obj) return &g_light_traces[i];
+        if (!cur) {
+            const void* expect = nullptr;
+            if (__atomic_compare_exchange_n(&g_light_traces[i].obj, &expect, obj, false,
+                                            __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+                return &g_light_traces[i];
+            if (g_light_traces[i].obj == obj) return &g_light_traces[i];
+        }
+    }
+    return nullptr;  // tabla llena: los objetos nuevos no se trazan
+}
+
+// Vuelca la tabla: se llama cuando una espera supera el umbral, así el volcado
+// siempre está cerca del problema y no llena el log en régimen normal.
+void dump_light_traces_impl(const char* why, const void* culprit) {
+    static std::atomic<int> dumps{0};
+    if (dumps++ > 60) return;
+    char name[32] = "?";
+    pthread_getname_np(pthread_self(), name, sizeof name);
+    printf("[lev] ---- volcado (%s) desde '%s', culpable %p ----\n", why, name, culprit);
+    // Primero los "zombis": alguien esperó y el evento no se señalizó nunca. Son los
+    // que explican un cuelgue; el resto es ruido normal del juego.
+    int zombies = 0;
+    for (int i = 0; i < kLightTraces; i++) {
+        LightTrace& t = g_light_traces[i];
+        if (!t.obj || t.waits.load() == 0 || t.signals.load() != 0) continue;
+        zombies++;
+        printf("[lev] ZOMBI %p wait_by='%s' esperando desde hace %.1fms (w=%u s=0)\n", t.obj,
+               t.waiter_name, (nnsdk::wait_clock_ns() - t.last_wait_ns.load()) / 1e6, t.waits.load());
+    }
+    if (zombies) printf("[lev] %d evento(s) sin señalizar\n", zombies);
+    for (int i = 0; i < kLightTraces; i++) {
+        LightTrace& t = g_light_traces[i];
+        if (!t.obj) continue;
+        printf("[lev] %p w=%u s=%u wake=%u to=%u maxw=%.1fms wait_by='%s' sig_by='%s' sig_pc=%p wait_pc=%p age=%.1fms\n",
+               t.obj, t.waits.load(), t.signals.load(), t.wakes.load(), t.timeouts.load(),
+               t.max_wait_ns.load() / 1e6,
+               t.waiter_name, t.signal_name,
+               t.last_signal_pc.load(), t.last_wait_pc.load(),
+               (nnsdk::wait_clock_ns() - t.last_signal_ns.load()) / 1e6);
+    }
+}
 
 thread_local int g_light_wake_err = -1;
 thread_local uint32_t g_light_wake_state = 0;
@@ -174,16 +240,58 @@ void FinalizeLightEvent(LightEventType* event) { reinterpret_cast<LightEvent*>(e
 
 void SignalLightEvent(LightEventType* event) {
     nnsdk::log_signal("SignalLightEvent", event, __builtin_return_address(0));
+    // MONITOREO: quién señaliza, cuándo y a qué estado. Un signal que llega cuando
+    // nadie espera se ve aquí (w=0) y explica un wait posterior que nunca despierta.
+    if (LightTrace* t = trace_for(event)) {
+        // MONITOREO: el primer signal de un evento que ya tenía un esperador. Si el
+        // juego se cuelga esperando algo, este es el punto donde se ve quién lo
+        // desbloquea; y si nunca aparece, el culpable es quien debería haberlo hecho.
+        if (NVN_FLAG("verbose_log") && t->signals.load() == 0 && t->waits.load() > 0) {
+            char name[32] = "?";
+            pthread_getname_np(pthread_self(), name, sizeof name);
+            const void* ret = __builtin_return_address(0);
+            printf("[lev] PRIMER-SIG %p por '%s' (esperaba '%s' desde hace %.1fms) ret=%p\n",
+                   event, name, t->waiter_name,
+                   (nnsdk::wait_clock_ns() - t->last_wait_ns.load()) / 1e6, ret);
+        }
+        t->signals.fetch_add(1, std::memory_order_relaxed);
+        t->last_signal_pc.store(__builtin_return_address(0), std::memory_order_relaxed);
+        t->last_signal_ns.store(nnsdk::wait_clock_ns(), std::memory_order_relaxed);
+        pthread_getname_np(pthread_self(), t->signal_name, sizeof t->signal_name);
+        if (NVN_FLAG("verbose_log")) {
+            static std::atomic<int> logged{0};
+            if (logged++ < 300) {
+                char name[32] = "?";
+                pthread_getname_np(pthread_self(), name, sizeof name);
+                printf("[lev] SIG %p por '%s' (w=%u s=%u, antes estado=%u)\n", event, name,
+                       t->waits.load(), t->signals.load(), load(&reinterpret_cast<LightEvent*>(event)->state));
+            }
+        }
+    }
     auto* e = reinterpret_cast<LightEvent*>(event);
     if (__atomic_exchange_n(&e->state, kSignaled, __ATOMIC_ACQ_REL) == kWaiting) futex_wake(&e->state, INT_MAX);
 }
 void ClearLightEvent(LightEventType* event) { cas(&reinterpret_cast<LightEvent*>(event)->state, kSignaled, kNotSignaled); }
 void WaitLightEvent(LightEventType* event) {
+    LightTrace* ltrace = trace_for(event);
+    const int64_t lstart = nnsdk::wait_clock_ns();
+    if (ltrace) {
+        ltrace->waits.fetch_add(1, std::memory_order_relaxed);
+        ltrace->last_wait_pc.store(__builtin_return_address(0), std::memory_order_relaxed);
+        ltrace->last_wait_ns.store(lstart, std::memory_order_relaxed);
+        pthread_getname_np(pthread_self(), ltrace->waiter_name, sizeof ltrace->waiter_name);
+    }
     const int64_t start = nnsdk::wait_clock_ns();
     g_light_wake_err = -1;
     light_wait(reinterpret_cast<LightEvent*>(event), -1);
-    if (nnsdk::wait_clock_ns() - start > 150'000'000) {
-        auto* e = reinterpret_cast<LightEvent*>(event);
+    const int64_t waited = nnsdk::wait_clock_ns() - start;
+    if (ltrace) {
+        ltrace->wakes.fetch_add(1, std::memory_order_relaxed);
+        int64_t prev = ltrace->max_wait_ns.load();
+        while (waited > prev && !ltrace->max_wait_ns.compare_exchange_weak(prev, waited)) {}
+    }
+    auto* e = reinterpret_cast<LightEvent*>(event);
+    if (waited > 150'000'000) {
         char what[96];
         snprintf(what, sizeof what, "WaitLightEvent[%s err %d estado %u]", e->auto_clear ? "auto" : "manual",
                  g_light_wake_err, g_light_wake_state);
@@ -199,3 +307,14 @@ bool TimedWaitLightEvent(LightEventType* event, TimeSpan timeout) {
 }
 
 }  // namespace nn::os
+
+// MONITOREO: volcado bajo demanda de la tabla de LightEvents (lo llama el watchdog
+// del loader cada N segundos cuando <datos>/verbose_log existe). Sin esto, un
+// bloqueo permanente solo se ve por el stack, sin saber qué evento falta.
+extern "C" void nnsdk_dump_light_events(const char* why) { dump_light_traces_impl(why, nullptr); }
+
+// DIAGNÓSTICO: señaliza a mano un LightEvent del juego (para comprobar si un cuelgue
+// es sólo un signal que falta). No se usa en producción.
+extern "C" void nnsdk_signal_light_event(void* event) {
+    if (event) nn::os::SignalLightEvent(reinterpret_cast<nn::os::LightEventType*>(event));
+}

@@ -22,6 +22,12 @@ const NPAD_DUP: number = 14;
 const NPAD_DDOWN: number = 15;
 const NPAD_DLEFT: number = 12;
 const NPAD_DRIGHT: number = 13;
+const NPAD_L: number = 4;
+const NPAD_R: number = 5;
+const NPAD_ZL: number = 6;
+const NPAD_ZR: number = 7;
+const NPAD_LSTICK: number = 10;
+const NPAD_RSTICK: number = 11;
 
 @Entry
 @Component
@@ -320,6 +326,110 @@ struct Index {
     this.playing = true;   // -> Stack swaps Launcher for fullscreen XComponent -> onSurface()
   }
 
+  // ---- Virtual gamepad overlay (touch -> NnsdkInput buttons/sticks) ----
+  // Left/right virtual sticks (x,y in -1..1); stick index 0=left, 1=right.
+  private leftStickDown: boolean = false;
+  private stickX: number = 0;
+  private stickY: number = 0;
+  private stickRadius: number = 44;
+  private stickCenterX: number = 118;
+  private stickCenterY: number = 196;
+
+  private updateStick(dx: number, dy: number): void {
+    const r = this.stickRadius;
+    let x = dx / r; let y = dy / r;
+    const len = Math.sqrt(x * x + y * y);
+    if (len > 1) { x /= len; y /= len; }
+    this.stickX = x; this.stickY = y;
+    try { mhrise.setStick(0, x, y); } catch (e) { /* ignore */ }
+  }
+
+  private releaseStick(): void {
+    this.leftStickDown = false;
+    this.stickX = 0; this.stickY = 0;
+    try { mhrise.setStick(0, 0, 0); } catch (e) { /* ignore */ }
+  }
+
+  private press(bit: number): void {
+    try { mhrise.setButton(bit, true); } catch (e) { /* ignore */ }
+  }
+  private release(bit: number): void {
+    try { mhrise.setButton(bit, false); } catch (e) { /* ignore */ }
+  }
+
+  // Compact translucent button. `bit` is the NpadButton index.
+  @Builder
+  PadBtn(label: string, bit: number, x: number, y: number, w: number, h: number, fs: number) {
+    Text(label)
+      .fontSize(fs)
+      .fontColor('#E8D8B0')
+      .backgroundColor('#7A2A1E1E')
+      .borderRadius(8)
+      .borderWidth(1.5)
+      .borderColor('#C8A560')
+      .textAlign(TextAlign.Center)
+      .width(w)
+      .height(h)
+      .position({ x: x, y: y })
+      .onTouch((e: TouchEvent) => {
+        if (e.type === TouchType.Down) this.press(bit);
+        else if (e.type === TouchType.Up || e.type === TouchType.Cancel) this.release(bit);
+      })
+  }
+
+  @Builder
+  StickBase() {
+    // Left virtual stick: outer ring + inner knob.
+    Stack() {
+      Circle({ width: 120, height: 120 }).fill('#33FFFFFF').stroke('#99C8A560').strokeWidth(2)
+      Circle({ width: 40, height: 40 }).fill('#CCE8D8B0')
+        .translate({ x: this.stickX * this.stickRadius, y: this.stickY * this.stickRadius })
+    }
+    .width(120).height(120)
+    .position({ x: this.stickCenterX - 60, y: this.stickCenterY - 60 })
+    .onTouch((e: TouchEvent) => {
+      const t = e.touches[0];
+      if (t === undefined) return;
+      if (e.type === TouchType.Down) {
+        this.leftStickDown = true;
+        this.updateStick(t.x - this.stickCenterX, t.y - this.stickCenterY);
+      } else if (e.type === TouchType.Move && this.leftStickDown) {
+        this.updateStick(t.x - this.stickCenterX, t.y - this.stickCenterY);
+      } else if (e.type === TouchType.Up || e.type === TouchType.Cancel) {
+        this.releaseStick();
+      }
+    })
+  }
+
+  @Builder
+  VirtualPad() {
+    // Layout in vp; designed for a 2848x1320 landscape surface (~760x352 vp).
+    Stack() {
+      this.StickBase()
+      // Face buttons (right cluster)
+      this.PadBtn('A', NPAD_A, 620, 210, 56, 56, 22)
+      this.PadBtn('B', NPAD_B, 548, 210, 56, 56, 22)
+      this.PadBtn('X', NPAD_X, 548, 138, 56, 56, 22)
+      this.PadBtn('Y', NPAD_Y, 620, 138, 56, 56, 22)
+      // Shoulders
+      this.PadBtn('L', NPAD_L, 40, 16, 64, 40, 18)
+      this.PadBtn('R', NPAD_R, 656, 16, 64, 40, 18)
+      this.PadBtn('ZL', NPAD_ZL, 16, 60, 56, 36, 15)
+      this.PadBtn('ZR', NPAD_ZR, 688, 60, 56, 36, 15)
+      // System
+      this.PadBtn('−', NPAD_MINUS, 290, 16, 44, 40, 20)
+      this.PadBtn('+', NPAD_PLUS, 380, 16, 44, 40, 20)
+      // D-pad (left cluster)
+      this.PadBtn('▲', NPAD_DUP, 124, 200, 44, 44, 18)
+      this.PadBtn('▼', NPAD_DDOWN, 124, 288, 44, 44, 18)
+      this.PadBtn('◀', NPAD_DLEFT, 76, 244, 44, 44, 18)
+      this.PadBtn('▶', NPAD_DRIGHT, 172, 244, 44, 44, 18)
+    }
+    .width('100%')
+    .height('100%')
+    .hitTestBehavior(HitTestMode.None)   // buttons still hit-test, the empty area passes through to XComponent
+  }
+
   build() {
     Stack({ alignContent: Alignment.Center }) {
       if (this.playing) {
@@ -328,7 +438,10 @@ struct Index {
           type: XComponentType.SURFACE,
           controller: this.xc
         })
-          .onLoad(() => { this.onSurface(); })
+          .onLoad(() => {
+            this.onSurface();
+            try { this.getUIContext().getFocusController().requestFocus('mhrise_surface'); } catch (e) { /* ignore */ }
+          })
           .onAreaChange((o: Area, n: Area) => { this.onSurface(); })
           .onDestroy(() => {
             this.surfaceId = 'not-created';
@@ -349,15 +462,22 @@ struct Index {
           })
           .onKeyEvent((event: KeyEvent): boolean => {
             const bit = this.keyToNpad(event.keyCode);
+            console.info('MHRiseShell keyEvent code=' + event.keyCode + ' type=' + event.type + ' bit=' + bit);
             if (bit < 0) return false;
             const down = event.type === KeyType.Down;
             try { mhrise.setButton(bit, down); } catch (e) { /* native not loaded */ }
             return true;
           })
+          .id('mhrise_surface')
+          .focusable(true)
+          .defaultFocus(true)
           .width('100%')
           .height('100%')
       } else {
         this.Launcher()
+      }
+      if (this.playing) {
+        this.VirtualPad()
       }
       if (this.textEntry) {
         // 1x1 near-transparent TextInput outside the visible area: the system
