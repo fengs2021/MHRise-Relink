@@ -102,15 +102,26 @@ with open(out,'w') as f:
     f.write('struct android_namespace_t;\n')
     f.write('struct android_namespace_t* android_create_namespace(const char* a,const char* b,const char* c,unsigned long d,const char* e,struct android_namespace_t* f){(void)a;(void)b;(void)c;(void)d;(void)e;(void)f;return (struct android_namespace_t*)0;}\n')
     seen=set()
+    # AMediaFormat_* no va como stub: movie_ff construye el formato de pista con
+    # AMediaFormat_new() y el juego lo consume. Un stub que devuelve 0 le da un puntero
+    # nulo y se cae en la intro. La implementación real está en media_format_impl.c.
+    skip = lambda n: n.startswith('AMediaFormat_')
     for n in sorted(names):
         if n in seen: continue
         seen.add(n)
+        if skip(n): continue
         f.write(f'long {n}(){{return 0;}}\n')
-    for k in ['WIDTH','HEIGHT','STRIDE','DURATION','MIME','FRAME_RATE','MAX_INPUT_SIZE','SAMPLE_RATE','CHANNEL_COUNT','ROTATION','BIT_RATE','KEY_CROP_LEFT','KEY_CROP_RIGHT','KEY_CROP_TOP','KEY_CROP_BOTTOM','KEY_IS_SYNC_FRAME']:
-        f.write(f'const char* AMEDIAFORMAT_KEY_{k.removeprefix("KEY_")}="stub";\n')
+    # Las claves se comparan por igualdad de cadena en la implementación, así que el
+    # nombre tiene que ser el de Android; "stub" para todas las volvería indistinguibles.
+    for k in ['WIDTH','HEIGHT','STRIDE','SLICE_HEIGHT','COLOR_FORMAT','DURATION','MIME',
+              'FRAME_RATE','MAX_INPUT_SIZE','SAMPLE_RATE','CHANNEL_COUNT','ROTATION',
+              'BIT_RATE','CROP_LEFT','CROP_RIGHT','CROP_TOP','CROP_BOTTOM','IS_SYNC_FRAME']:
+        f.write(f'const char* AMEDIAFORMAT_KEY_{k}="{k.lower().replace("_", "-")}";\n')
 PY
 SDKC="${CC:-$SDK/llvm/bin/clang}"
 for lib in android log mediandk aaudio; do
-  "$SDKC" --target=aarch64-linux-ohos --sysroot="$SYSROOT" -fPIC -shared "$STUB/android_stubs.c" -o "$STUB/lib/lib$lib.so" -ldl
+  extra=""
+  [ "$lib" = mediandk ] && extra="$STUB/media_format_impl.c"
+  "$SDKC" --target=aarch64-linux-ohos --sysroot="$SYSROOT" -fPIC -shared "$STUB/android_stubs.c" $extra -o "$STUB/lib/lib$lib.so" -ldl
 done
 echo "compat stubs ready at $STUB (headers=$SDKINC, libs=$STUB/lib)"

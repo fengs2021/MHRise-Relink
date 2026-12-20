@@ -31,6 +31,21 @@ bool advance(Demuxer*);          // false al acabarse
 bool seek(Demuxer*, int64_t time_us, bool forward);
 int64_t duration_us(Demuxer*);   // la más larga de las pistas
 
+// Decodificador de audio AAC por software (libavcodec). El MP4 del juego lleva la pista
+// AAC en el mismo archivo que el vídeo, y el backend de MediaCodec de OHOS no da decoder
+// de audio, así que el intro se quedaba sin poder consumir esas muestras.
+// sw_audio_open recibe el AudioSpecificConfig (csd-0 de la pista).
+struct SwAudio;
+struct SwAudioFrame {
+    int64_t pts_us = 0;
+    int channels = 0, sample_rate = 0;
+    std::vector<uint8_t> pcm;  // entrelazado, entero con signo (S16 o el que dé el decoder)
+};
+SwAudio* sw_audio_open(const uint8_t* csd0, size_t n0);
+void sw_audio_close(SwAudio*);
+void sw_audio_flush(SwAudio*);
+void sw_audio_decode(SwAudio*, const uint8_t* data, size_t size, int64_t pts_us, std::vector<SwAudioFrame>* out);
+
 // Decodificador H.264 por software (libavcodec). Entrada Annex B (lo que da el demuxer de arriba), salida NV12
 // compacto. Sirve cuando el decoder por hardware de MediaCodec se atasca (visto en un Snapdragon 7+ Gen 2).
 // sw_open devuelve nullptr si FFmpeg no está o no trae el decoder H.264.

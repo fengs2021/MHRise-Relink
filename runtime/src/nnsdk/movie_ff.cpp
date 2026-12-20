@@ -219,9 +219,22 @@ struct Demuxer {
                 int t = p.track;
                 queue[t].push_back(std::move(p));
             }
+            // Orden por tiempo, la primera muestra de vídeo manda sólo como desempate.
+            // Antes se forzaba el vídeo siempre y el audio no salía nunca: el juego crea
+            // dos decodificadores y alimenta cada uno según la pista que se le da, así
+            // que con sólo vídeo el de audio se quedaba sin entradas y la reproducción
+            // no arrancaba. El vídeo gana cuando los tiempos coinciden, que es como el
+            // contenedor intercala los dos flujos.
             int best = -1;
-            for (int i = 0; i < ntracks; i++)
-                if (!queue[i].empty() && (best < 0 || queue[i].front().time_us < queue[best].front().time_us)) best = i;
+            for (int i = 0; i < ntracks; i++) {
+                if (queue[i].empty()) continue;
+                if (best < 0) { best = i; continue; }
+                const int64_t ti = queue[i].front().time_us, tb = queue[best].front().time_us;
+                if (ti < tb) { best = i; continue; }
+                if (ti > tb) continue;
+                AVStream* st = fmt->streams[map[i]];
+                if (st->codecpar->codec_type == AVMEDIA_TYPE_VIDEO) best = i;
+            }
             if (best < 0) break;
             Pend p = std::move(queue[best].front());
             queue[best].pop_front();
@@ -266,26 +279,50 @@ Demuxer* open(const uint8_t* data, size_t size) {
         return nullptr;
     }
     d->pkt = av_packet_alloc();
-    for (unsigned i = 0; i < d->fmt->nb_streams && d->ntracks < kMaxTracks; i++) {
-        AVCodecParameters* p = d->fmt->streams[i]->codecpar;
-        printf("[movie] ffmpeg: stream %u tipo %d códec %s %dx%d\n", i, static_cast<int>(p->codec_type),
-               avcodec_get_name(p->codec_id), p->width, p->height);
-        bool video = p->codec_type == AVMEDIA_TYPE_VIDEO && p->codec_id == AV_CODEC_ID_H264;
-        bool audio = p->codec_type == AVMEDIA_TYPE_AUDIO && p->codec_id == AV_CODEC_ID_AAC;
-        if (!video && !audio) continue;  // los demás códecs no los sabe MediaCodec con este formato
-        d->nal_len[d->ntracks] = 0;
-        if (video) {
-            std::vector<uint8_t> sps, pps;
-            int nl = 0;
-            if (p->extradata && parse_avcc(p->extradata, p->extradata_size, sps, pps, &nl)) d->nal_len[d->ntracks] = nl;
+    // El vídeo va primero: el juego pide la pista 0 para montar el decodificador de
+    // imagen y, si ahí le llega el audio, se queda con un decodificador que este
+    // backend no puede abrir. En el MP4 de este juego el audio está antes que el
+    // vídeo, así que el orden del contenedor no sirve.
+    for (int pass = 0; pass < 2; ++pass) {
+        const bool video_pass = pass == 0;
+        for (unsigned i = 0; i < d->fmt->nb_streams && d->ntracks < kMaxTracks; i++) {
+            AVCodecParameters* p = d->fmt->streams[i]->codecpar;
+            const bool is_video = p->codec_type == AVMEDIA_TYPE_VIDEO && p->codec_id == AV_CODEC_ID_H264;
+            const bool is_audio = p->codec_type == AVMEDIA_TYPE_AUDIO && p->codec_id == AV_CODEC_ID_AAC;
+            if (!is_video && !is_audio) continue;  // los demás códecs no los sabe MediaCodec con este formato
+            if (is_video != video_pass) continue;  // esta pasada sólo pone los de su tipo
+            printf("[movie] ffmpeg: stream %u tipo %d códec %s %dx%d\n", i, static_cast<int>(p->codec_type),
+                   avcodec_get_name(p->codec_id), p->width, p->height);
+            d->nal_len[d->ntracks] = 0;
+            if (is_video) {
+                std::vector<uint8_t> sps, pps;
+                int nl = 0;
+                if (p->extradata && parse_avcc(p->extradata, p->extradata_size, sps, pps, &nl))
+                    d->nal_len[d->ntracks] = nl;
+            }
+            d->map[d->ntracks++] = static_cast<int>(i);
         }
-        d->map[d->ntracks++] = static_cast<int>(i);
     }
     printf("[movie] ffmpeg: %d pistas utilizables\n", d->ntracks);
     if (d->ntracks == 0) {
         delete d;
         return nullptr;
     }
+    // Por defecto se selecciona sólo el vídeo. Este backend decodifica H.264 por
+    // software y no tiene decodificador de audio, así que si el audio entra en la
+    // selección el extractor entrega muestras AAC que nadie puede consumir: el juego
+    // se queda pidiendo la siguiente y el vídeo no avanza. Si el juego llama luego a
+    // SelectTrack para el audio, se respeta.
+    for (int i = 0; i < d->ntracks; i++) {
+        AVStream* st = d->fmt->streams[d->map[i]];
+        if (st->codecpar->codec_type == AVMEDIA_TYPE_VIDEO) {
+            d->selected = 1ull << d->map[i];
+            break;
+        }
+    }
+    printf("[movie] ffmpeg: seleccionado %#llx (sólo vídeo por defecto)\n",
+           static_cast<unsigned long long>(d->selected));
+    fflush(stdout);
     return d;
 }
 
@@ -294,7 +331,8 @@ void destroy(Demuxer* d) { delete d; }
 int track_count(Demuxer* d) { return d ? d->ntracks : 0; }
 
 AMediaFormat* track_format(Demuxer* d, int track) {
-    if (!d || track < 0 || track >= d->ntracks) return nullptr;
+    printf("[movie] track_format(%d) d=%p\n", track, static_cast<void*>(d)); fflush(stdout);
+    if (!d || track < 0 || track >= d->ntracks) { printf("[movie] track_format invalido\n"); fflush(stdout); return nullptr; }
     AVStream* s = d->fmt->streams[d->map[track]];
     AVCodecParameters* p = s->codecpar;
     AMediaFormat* f = AMediaFormat_new();
@@ -307,7 +345,11 @@ AMediaFormat* track_format(Demuxer* d, int track) {
         AMediaFormat_setInt32(f, AMEDIAFORMAT_KEY_MAX_INPUT_SIZE, 4 << 20);
         std::vector<uint8_t> sps, pps;
         int nl = 0;
-        if (p->extradata && parse_avcc(p->extradata, p->extradata_size, sps, pps, &nl)) {
+        const bool parsed = p->extradata && parse_avcc(p->extradata, p->extradata_size, sps, pps, &nl);
+        printf("[movie] formato video: extradata=%d parse=%d sps=%zu pps=%zu nal_len=%d\n",
+               p->extradata ? p->extradata_size : 0, static_cast<int>(parsed), sps.size(), pps.size(), nl);
+        fflush(stdout);
+        if (parsed) {
             if (!sps.empty()) AMediaFormat_setBuffer(f, "csd-0", sps.data(), sps.size());
             if (!pps.empty()) AMediaFormat_setBuffer(f, "csd-1", pps.data(), pps.size());
         }
@@ -336,6 +378,12 @@ bool select_track(Demuxer* d, int track, bool on) {
 int next_track(Demuxer* d) {
     std::lock_guard lock(d->m);
     d->fill();
+    static int calls = 0;
+    if (calls++ < 30 || (calls % 500) == 0)
+        printf("[movie] next_track -> %d (have=%d selected=%#llx eof=%d q0=%zu q1=%zu)\n",
+               d->have ? d->sample_track : -1, static_cast<int>(d->have),
+               static_cast<unsigned long long>(d->selected), static_cast<int>(d->eof),
+               d->queue[0].size(), d->ntracks > 1 ? d->queue[1].size() : 0);
     return d->have ? d->sample_track : -1;
 }
 
@@ -365,9 +413,32 @@ ssize_t sample_size(Demuxer* d) {
 ssize_t read_sample(Demuxer* d, uint8_t* out, size_t capacity) {
     std::lock_guard lock(d->m);
     d->fill();
-    if (!d->have || d->sample.size() > capacity) return -1;
+    if (!d->have) return -1;
+    if (d->sample.size() > capacity) {
+        // La muestra no cabe en el buffer del llamador. Descartarla y avanzar: dejarla
+        // puesta hacía que next_track devolviera siempre la misma, y el extractor del
+        // juego se quedaba pidiendo la misma muestra para siempre (el vídeo no pasaba
+        // del primer fotograma). Se cuenta para que se vea en el log.
+        static int toobig = 0;
+        if (toobig++ < 10)
+            printf("[movie] muestra de %zu bytes no cabe en %zu: se descarta\n",
+                   d->sample.size(), capacity);
+        av_packet_unref(d->pkt);
+        d->have = false;
+        d->sample.clear();
+        return -1;
+    }
     memcpy(out, d->sample.data(), d->sample.size());
-    return static_cast<ssize_t>(d->sample.size());
+    const ssize_t wrote = static_cast<ssize_t>(d->sample.size());
+    // El extractor de este juego lee la muestra y vuelve a preguntar por la siguiente sin
+    // llamar a advance(); con el paquete sin soltar, next_track devolvía siempre la misma
+    // muestra (y la de audio en primer lugar) y el decodificador de vídeo no recibía nada
+    // más que el primer fotograma clave. Se suelta aquí y advance() sigue siendo válido
+    // para quien sí lo llame (un unref sin paquete no hace nada).
+    av_packet_unref(d->pkt);
+    d->have = false;
+    d->sample.clear();
+    return wrote;
 }
 
 bool advance(Demuxer* d) {
@@ -505,6 +576,107 @@ void sw_decode(SwVideo* s, const uint8_t* data, size_t size, int64_t pts_us, std
     }
 }
 
+// Audio AAC por software: mismo motivo que el vídeo (MediaCodec no da decoder de audio en
+// OHOS) y el MP4 del juego trae la pista AAC junto al vídeo.
+struct SwAudio {
+    AVCodecContext* ctx = nullptr;
+    AVPacket* pkt = nullptr;
+    AVFrame* frame = nullptr;
+    int errors = 0;
+};
+
 #endif  // MHRISE_FFMPEG
+
+SwAudio* sw_audio_open(const uint8_t* csd0, size_t n0) {
+    const AVCodec* codec = avcodec_find_decoder(AV_CODEC_ID_AAC);
+    if (!codec) {
+        printf("[movie] ffmpeg: sin decoder AAC\n");
+        return nullptr;
+    }
+    SwAudio* s = new SwAudio();
+    s->ctx = avcodec_alloc_context3(codec);
+    if (!s->ctx) {
+        delete s;
+        return nullptr;
+    }
+    if (csd0 && n0) {
+        s->ctx->extradata = static_cast<uint8_t*>(av_mallocz(n0 + AV_INPUT_BUFFER_PADDING_SIZE));
+        if (s->ctx->extradata) {
+            memcpy(s->ctx->extradata, csd0, n0);
+            s->ctx->extradata_size = static_cast<int>(n0);
+        }
+    }
+    s->ctx->pkt_timebase = AVRational{1, 1000000};
+    s->ctx->thread_count = 1;
+    if (avcodec_open2(s->ctx, codec, nullptr) < 0) {
+        printf("[movie] ffmpeg: avcodec_open2 (AAC) falló\n");
+        sw_audio_close(s);
+        return nullptr;
+    }
+    s->pkt = av_packet_alloc();
+    s->frame = av_frame_alloc();
+    printf("[movie] decoder audio/aac por software (FFmpeg) %d Hz %d canales\n",
+           s->ctx->sample_rate, s->ctx->ch_layout.nb_channels);
+    fflush(stdout);
+    return s;
+}
+
+void sw_audio_close(SwAudio* s) {
+    if (!s) return;
+    if (s->ctx) avcodec_free_context(&s->ctx);
+    if (s->pkt) av_packet_free(&s->pkt);
+    if (s->frame) av_frame_free(&s->frame);
+    delete s;
+}
+
+void sw_audio_flush(SwAudio* s) {
+    if (s && s->ctx) avcodec_flush_buffers(s->ctx);
+}
+
+// data == nullptr: vacía el decoder. Añade a `out` los PCM que salgan, con su pts.
+void sw_audio_decode(SwAudio* s, const uint8_t* data, size_t size, int64_t pts_us,
+                     std::vector<SwAudioFrame>* out) {
+    if (!s || !s->ctx) return;
+    int r;
+    if (data) {
+        s->pkt->data = const_cast<uint8_t*>(data);
+        s->pkt->size = static_cast<int>(size);
+        s->pkt->pts = pts_us;
+        s->pkt->dts = pts_us;
+        r = avcodec_send_packet(s->ctx, s->pkt);
+        s->pkt->data = nullptr;
+        s->pkt->size = 0;
+    } else {
+        r = avcodec_send_packet(s->ctx, nullptr);
+    }
+    if (r < 0 && r != AVERROR(EAGAIN) && r != AVERROR_EOF && s->errors++ < 8)
+        printf("[movie] ffmpeg-audio: send_packet %d\n", r);
+    while (avcodec_receive_frame(s->ctx, s->frame) >= 0) {
+        AVFrame* f = s->frame;
+        const int ch = f->ch_layout.nb_channels;
+        if (ch <= 0 || f->nb_samples <= 0) continue;
+        const int fmt = f->format;
+        const int bytes = av_get_bytes_per_sample(static_cast<AVSampleFormat>(fmt));
+        if (bytes <= 0) continue;
+        SwAudioFrame o;
+        o.pts_us = f->pts != AV_NOPTS_VALUE ? f->pts : pts_us;
+        o.channels = ch;
+        o.sample_rate = f->sample_rate > 0 ? f->sample_rate : s->ctx->sample_rate;
+        const size_t total = static_cast<size_t>(f->nb_samples) * static_cast<size_t>(ch) * static_cast<size_t>(bytes);
+        o.pcm.resize(total);
+        // Interleave: AVFrame trae un plano por canal (o uno entrelazado si es packed).
+        if (av_sample_fmt_is_planar(static_cast<AVSampleFormat>(fmt))) {
+            for (int c = 0; c < ch; c++) {
+                const uint8_t* src = f->extended_data[c];
+                for (int i = 0; i < f->nb_samples; i++)
+                    memcpy(&o.pcm[(static_cast<size_t>(i) * ch + c) * bytes], src + static_cast<size_t>(i) * bytes,
+                           static_cast<size_t>(bytes));
+            }
+        } else {
+            memcpy(o.pcm.data(), f->extended_data[0], total);
+        }
+        out->push_back(std::move(o));
+    }
+}
 
 }  // namespace movie_ff
