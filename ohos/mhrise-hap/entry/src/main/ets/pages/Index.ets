@@ -1,7 +1,7 @@
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { common } from '@kit.AbilityKit';
 import { picker, fileIo as fs, fileUri, fileShare } from '@kit.CoreFileKit';
-import { window } from '@kit.ArkUI';
+import { window, display } from '@kit.ArkUI';
 import { preferences } from '@kit.ArkData';
 import { vibrator } from '@kit.SensorServiceKit';
 import { zlib } from '@kit.BasicServicesKit';
@@ -301,9 +301,9 @@ const PAD_GEOM: PadGeom[] = [
   // 安卓 HOME 表补键：MOD=(0.34,0.07) 30×30；WIREBUG A/X/B=(0.8964,0.4571)/(0.8887,0.3139)/(0.8887,0.6000) 42×42；
   // PALAMUTE=(0.36,0.50) 34×34（0.8 系数按现有 34 尺寸落地）。x/y 为左上角 = 中心-半尺寸。
   { label: 'MOD', x: 243.4, y: 9.6, w: 30, h: 30 },
-  { label: '翔A', x: 660.3, y: 139.9, w: 42, h: 42 },
-  { label: '翔X', x: 654.4, y: 89.5, w: 42, h: 42 },
-  { label: '翔B', x: 654.4, y: 190.2, w: 42, h: 42 },
+  { label: '翔A', x: 668.3, y: 147.9, w: 26, h: 26 },
+  { label: '翔X', x: 662.4, y: 97.5, w: 26, h: 26 },
+  { label: '翔B', x: 662.4, y: 198.2, w: 26, h: 26 },
   { label: '骑', x: 256.6, y: 159.0, w: 34, h: 34 },
   { label: 'DPAD', x: 152, y: 232, w: 92, h: 92 }
 ];
@@ -745,6 +745,8 @@ struct Index {
   private slideDst: string = '';   // 滑动切换后的当前按键标签（''=仍为原键）
   private surfW: number = 0;                     // XComponent 宽高（vp），onAreaChange 更新
   private surfH: number = 0;
+  private winW: number = 0;                      // 屏幕逻辑宽（vp，横屏口径）——手柄坐标基准
+  private winH: number = 0;                      // 屏幕逻辑高（vp）
   private camFingers: Map<number, CameraFinger> = new Map<number, CameraFinger>();
   private camRx: number = 0;                     // 平滑右摇杆（屏幕系，y 向下为正；setStick 前取反）
   private camRy: number = 0;
@@ -753,6 +755,17 @@ struct Index {
 
   aboutToAppear(): void {
     this.ctx = getContext(this) as common.UIAbilityContext;
+    // 手柄以整块屏幕为基准（安卓 TouchPad 铺满全屏）。XComponent 的 surface 实测只有屏幕的 90%，
+    // 用它换算会让按键整体缩小并偏移，所以单独取 display 的逻辑尺寸。
+    try {
+      const d: display.Display = display.getDefaultDisplaySync();
+      const wVp: number = d.width / d.densityPixels;
+      const hVp: number = d.height / d.densityPixels;
+      this.winW = Math.max(wVp, hVp);
+      this.winH = Math.min(wVp, hVp);
+      hilog.info(0x4D485249, 'MHRiseShell', 'DISPLAY px=%{public}d x %{public}d density=%{public}f vp=%{public}f x %{public}f',
+        d.width, d.height, d.densityPixels, this.winW, this.winH);
+    } catch (e) { /* display unavailable */ }
     // Create the game-data tree in our own filesDir so hdc -b can push into it
     // (hdc cannot create intermediate directories). startRuntime uses this as root.
     try {
@@ -861,6 +874,7 @@ struct Index {
           this.status = 'saved config folder is not writable, using sandbox config';
         }
       }
+      this.refreshShaderCacheInfo();
       if (gUri.length > 0) {
         const alive = await this.grantAlive(gUri);
         if (!alive) this.status = 'game folder authorization expired, please reselect';
@@ -993,6 +1007,7 @@ struct Index {
         this.cfgDir = mapped;
         this.cfgUri = uri;
         this.status = 'config dir: ' + mapped;
+        this.refreshShaderCacheInfo();
       }
       await this.savePref();
       hilog.info(0x4D485249, 'MHRiseShell', 'folder selected: %{public}s', mapped);
@@ -1382,6 +1397,25 @@ struct Index {
     this.scanLines = lines.join('\n');
   }
 
+  // 扫描当前数据目录里的管线缓存（pipelines_estado.bin / pipelines-*.bin），
+  // 显示大小与条数——安卓同样的文件，重启后直接加载而不是重新编译。
+  private refreshShaderCacheInfo(): void {
+    let bytes: number = 0;
+    let files: number = 0;
+    try {
+      const names: string[] = fs.listFileSync(this.cfgDir);
+      for (const n of names) {
+        if (n.startsWith('pipelines')) {
+          files++;
+          try { bytes += fs.statSync(this.cfgDir + '/' + n).size; } catch (e1) { /* raced */ }
+        }
+      }
+    } catch (e) { /* dir not there yet */ }
+    this.shaderCacheInfo = bytes > 0
+      ? (bytes / 1048576).toFixed(1) + ' MB · 启动时自动加载（免重编）'
+      : '暂无，游玩时自动记录';
+  }
+
   private subDirCount(dir: string): number {
     try {
       if (!fs.accessSync(dir)) return 0;
@@ -1397,6 +1431,30 @@ struct Index {
   // 与安卓 DumpScanner 一致：读 exefs/main 前 0x60 字节，NSO0 头 0x40..0x60 是 build ID。
   // 已知版本表来自 android/.../Game.java 的 US_1601 / JP_1602。
   private detectGameVersion(): string {
+    const v: string = this.detectGameVersionFromExefs();
+    return v.length > 0 ? v : this.versionFromRuntimeLog();
+  }
+
+  // 兜底：runtime 启动日志里有「[nvn] reloj del juego: us-16.0.1」，直接读出来显示。
+  private versionFromRuntimeLog(): string {
+    try {
+      const logPath: string = this.ctx === null ? '' : this.ctx.filesDir + '/loader_stdout.log';
+      if (logPath.length === 0 || !fs.accessSync(logPath)) return '';
+      const f: fs.File = fs.openSync(logPath, fs.OpenMode.READ_ONLY);
+      const buf: ArrayBuffer = new ArrayBuffer(262144);
+      const n: number = fs.readSync(f.fd, buf);
+      fs.closeSync(f.fd);
+      const text: string = util.TextDecoder.create('utf-8').decodeToString(new Uint8Array(buf.slice(0, n)));
+      const m: RegExpMatchArray | null = text.match(/reloj del juego:\s*([a-z]{2})-([0-9.]+)/);
+      if (m !== null && m.length >= 3) {
+        const tag: string = m[1].toLowerCase() === 'us' ? 'US' : (m[1].toLowerCase() === 'jp' ? 'Japan' : m[1].toUpperCase());
+        return tag + ' ' + m[2];
+      }
+    } catch (e) { /* ignore */ }
+    return '';
+  }
+
+  private detectGameVersionFromExefs(): string {
     if (this.gameDir.length === 0) return '';
     try {
       const f: fs.File = fs.openSync(this.gameDir + '/exefs/main', fs.OpenMode.READ_ONLY);
@@ -1612,9 +1670,21 @@ struct Index {
     return this.stickY * (this.stickRadius - this.stickRadius * 0.42 * 0.6);
   }
 
+  // 安卓里 WIREBUG_A/X/B 与 PALAMUTE 是覆盖在游戏自绘 HUD 图标上的透明触摸区（不画盘、不写字）。
+  private padGhost(label: string): boolean {
+    return label === '翔A' || label === '翔X' || label === '翔B' || label === '骑';
+  }
+
   @Builder
   PadBtn(label: string, bit: number, x: number, y: number, w: number, h: number, fs: number) {
     Stack() {
+      if (this.padGhost(label)) {
+        // 透明命中区：只接收触摸，视觉交给游戏 HUD（编辑态给个浅框便于拖动）
+        Rect({ width: w, height: h })
+          .fill(this.editLayout ? '#33C49646' : '#00000000')
+          .stroke(this.editLayout ? C_GOLD : '#00000000')
+          .strokeWidth(1)
+      } else
       if (this.padShape(label) === 'face') {
         // Glyphs.face：圆盘 + 内环（0.82r，BRONZE 半透明）+ 字母
         Circle({ width: w, height: w })
@@ -2145,10 +2215,15 @@ struct Index {
           .hitTestBehavior(HitTestMode.None)
       }
     }
-    .width('100%')
-    .height('100%')
+    .width(760)
+    .height(352)
     .opacity(this.padOpacity / 100)
-    .scale({ x: this.padScale / 100, y: this.padScale / 100, centerX: '50%', centerY: '50%' })
+    .scale({
+      x: this.padScale / 100 * (this.winW > 0 ? this.winW / 760 : 1),
+      y: this.padScale / 100 * (this.winH > 0 ? this.winH / 352 : 1),
+      centerX: 0, centerY: 0
+    })
+    .position({ x: 0, y: 0 })
     .hitTestBehavior(HitTestMode.None)   // buttons still hit-test, the empty area passes through to XComponent
   }
 
@@ -2167,6 +2242,8 @@ struct Index {
           .onAreaChange((o: Area, n: Area) => {
             this.surfW = this.areaLen(n.width);
             this.surfH = this.areaLen(n.height);
+            hilog.info(0x4D485249, 'MHRiseShell', 'SURFACE vp w=%{public}f h=%{public}f scaleX=%{public}f scaleY=%{public}f',
+              this.surfW, this.surfH, this.surfW / 760, this.surfH / 352);
             this.onSurface();
           })
           .onDestroy(() => {
@@ -2209,19 +2286,25 @@ struct Index {
         if (this.showPad) { this.VirtualPad() }
         // 安卓 MENU 键位置：顶部正中 (0.50, 0.07) → (365,10) 30vp 圆盘齿轮
         Button('⚙')
-          .fontSize(16)
-          .width(30)
-          .height(30)
+          .fontSize(16 * (this.winH > 0 ? this.winH / 352 : 1))
+          .width(30 * (this.winH > 0 ? this.winH / 352 : 1))
+          .height(30 * (this.winH > 0 ? this.winH / 352 : 1))
           .backgroundColor('#7A4A1816')
-          .borderRadius(15)
+          .borderRadius(15 * (this.winH > 0 ? this.winH / 352 : 1))
           .borderWidth(1)
           .borderColor('#C49646')
           .fontColor('#E2B65C')
-          .position({ x: 365, y: 10 })
+          .position({
+            x: 365 * (this.winW > 0 ? this.winW / 760 : 1),
+            y: 10 * (this.winH > 0 ? this.winH / 352 : 1)
+          })
           .onClick(() => { this.openSettings(); })
         if (this.warmText.length > 0) {
           Text(this.warmText)
-            .fontSize(11)
+            .fontSize(9)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .constraintSize({ maxWidth: 220 })
             .fontColor('#F0E4C8')
             .backgroundColor('#992A1E1E')
             .borderRadius(12)
@@ -2675,7 +2758,8 @@ struct Index {
       Divider().color('#508E36').strokeWidth(this.mdp(1)).width('100%')
 
       Row() {
-        // 左列：分类（安卓：宽 176dp，padding 10/8/6/10，每项 topMargin 4）
+        // 左列：分类（安卓：宽 176dp，padding 10/8/6/10，每项 topMargin 4；ScrollView 保证可滑动）
+        Scroll() {
         Column({ space: this.mdp(4) }) {
           ForEach(SECTION_ORDER, (idx: number) => {
             Text(SECTION_NAMES[idx])
@@ -2701,9 +2785,12 @@ struct Index {
               })
           }, (idx: number) => '' + idx)
         }
-        .width(this.mdp(176))
+        .width('100%')
         .padding({ left: this.mdp(10), right: this.mdp(6), top: this.mdp(8), bottom: this.mdp(10) })
         .alignItems(HorizontalAlign.Start)
+        }
+        .width(this.mdp(176))
+        .scrollBar(BarState.Off)
 
         // 分隔线 1dp
         Divider().vertical(true).color('#C49646').strokeWidth(this.mdp(1)).height('100%')
