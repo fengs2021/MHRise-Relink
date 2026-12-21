@@ -68,6 +68,7 @@ interface FlagDef {
   section: number;
   group: string;
   inverted: boolean;
+  help: string;   // 行帮助文案（抄自安卓 SettingsMenu 的 tr(...) 中文说明；未抄到的为 ''）
 }
 interface ChoiceVal {
   value: string;
@@ -80,88 +81,88 @@ const SECTION_NAMES: string[] = ['显示', '图形', '帧生成', '性能', '调
 // group 相同的候选构成单选组（exclusive），''=默认全删行。
 const ALL_FLAGS: FlagDef[] = [
   // 显示（0）
-  { key: 'no_fps', label: 'FPS 计数器', section: 0, group: '', inverted: true },
-  { key: 'no_hud_frametime', label: '帧时间', section: 0, group: '', inverted: true },
-  { key: 'no_hud_cpu', label: 'CPU 占用', section: 0, group: '', inverted: true },
-  { key: 'no_hud_gpu', label: 'GPU 占用', section: 0, group: '', inverted: true },
-  { key: 'no_hud_ram', label: '内存', section: 0, group: '', inverted: true },
-  { key: 'no_hud_shaders', label: '着色器编译提示', section: 0, group: '', inverted: true },
-  { key: 'dock_mode', label: '底座模式 (1080p, 启动生效)', section: 0, group: '', inverted: false },
-  { key: 'resolution_240', label: '240p', section: 0, group: 'res', inverted: false },
-  { key: 'resolution_360', label: '360p', section: 0, group: 'res', inverted: false },
-  { key: 'resolution_432', label: '432p', section: 0, group: 'res', inverted: false },
-  { key: 'resolution_480', label: '480p', section: 0, group: 'res', inverted: false },
-  { key: 'resolution_576', label: '576p', section: 0, group: 'res', inverted: false },
-  { key: 'resolution_648', label: '648p', section: 0, group: 'res', inverted: false },
-  { key: 'resolution_720', label: '720p', section: 0, group: 'res', inverted: false },
-  { key: 'aspect_4_3', label: '4:3', section: 0, group: 'aspect', inverted: false },
-  { key: 'aspect_16_10', label: '16:10', section: 0, group: 'aspect', inverted: false },
-  { key: 'aspect_21_9', label: '21:9', section: 0, group: 'aspect', inverted: false },
-  { key: 'aspect_stretch', label: '铺满', section: 0, group: 'aspect', inverted: false },
-  { key: 'dynres_wide', label: '宽范围', section: 0, group: 'dynres', inverted: false },
-  { key: 'no_dynamic_resolution', label: '关闭', section: 0, group: 'dynres', inverted: false },
-  { key: 'fps_20', label: '20', section: 0, group: 'fpscap', inverted: false },
-  { key: 'fps_25', label: '25', section: 0, group: 'fpscap', inverted: false },
-  { key: 'fps_40', label: '40', section: 0, group: 'fpscap', inverted: false },
-  { key: 'fps_45', label: '45', section: 0, group: 'fpscap', inverted: false },
-  { key: '60fps', label: '60', section: 0, group: 'fpscap', inverted: false },
+  { key: 'no_fps', help: '', label: 'FPS 计数器', section: 0, group: '', inverted: true },
+  { key: 'no_hud_frametime', help: '', label: '帧时间', section: 0, group: '', inverted: true },
+  { key: 'no_hud_cpu', help: '', label: 'CPU 占用', section: 0, group: '', inverted: true },
+  { key: 'no_hud_gpu', help: '', label: 'GPU 占用', section: 0, group: '', inverted: true },
+  { key: 'no_hud_ram', help: '', label: '内存', section: 0, group: '', inverted: true },
+  { key: 'no_hud_shaders', help: '仅在后台构建管线时显示其数量：表示正在准备新区域或特效，此时可能出现短暂停顿。', label: '着色器编译提示', section: 0, group: '', inverted: true },
+  { key: 'dock_mode', help: '使用主机的电视模式（1080p 输出，像素约为掌机的两倍），控制器作为玩家一的 Pro 手柄。GPU 负载较高，下次启动生效。', label: '底座模式 (1080p, 启动生效)', section: 0, group: '', inverted: false },
+  { key: 'resolution_240', help: '', label: '240p', section: 0, group: 'res', inverted: false },
+  { key: 'resolution_360', help: '', label: '360p', section: 0, group: 'res', inverted: false },
+  { key: 'resolution_432', help: '', label: '432p', section: 0, group: 'res', inverted: false },
+  { key: 'resolution_480', help: '游戏默认 540p。调低可减少 GPU 负载；720p 以 1280×720 直接绘制场景。底座模式按其基础分辨率同比例调整。立即生效。', label: '480p', section: 0, group: 'res', inverted: false },
+  { key: 'resolution_576', help: '', label: '576p', section: 0, group: 'res', inverted: false },
+  { key: 'resolution_648', help: '', label: '648p', section: 0, group: 'res', inverted: false },
+  { key: 'resolution_720', help: '', label: '720p', section: 0, group: 'res', inverted: false },
+  { key: 'aspect_4_3', help: '', label: '4:3', section: 0, group: 'aspect', inverted: false },
+  { key: 'aspect_16_10', help: '', label: '16:10', section: 0, group: 'aspect', inverted: false },
+  { key: 'aspect_21_9', help: '', label: '21:9', section: 0, group: 'aspect', inverted: false },
+  { key: 'aspect_stretch', help: '', label: '铺满', section: 0, group: 'aspect', inverted: false },
+  { key: 'dynres_wide', help: '', label: '宽范围', section: 0, group: 'dynres', inverted: false },
+  { key: 'no_dynamic_resolution', help: '', label: '关闭', section: 0, group: 'dynres', inverted: false },
+  { key: 'fps_20', help: '20 至 60 帧之间游戏保持正常速度。限制帧率可降低功耗与发热。游戏默认 30 帧，加载画面请求 60 帧。', label: '20', section: 0, group: 'fpscap', inverted: false },
+  { key: 'fps_25', help: '20 至 60 帧之间游戏保持正常速度。限制帧率可降低功耗与发热。游戏默认 30 帧，加载画面请求 60 帧。', label: '25', section: 0, group: 'fpscap', inverted: false },
+  { key: 'fps_40', help: '40 帧适合 120 Hz 屏，在 60 Hz 屏上可能轻微抖动。游戏默认 30 帧，加载画面请求 60 帧。', label: '40', section: 0, group: 'fpscap', inverted: false },
+  { key: 'fps_45', help: '在 60 Hz 屏上 45 帧可能轻微抖动。游戏默认 30 帧，加载画面请求 60 帧。', label: '45', section: 0, group: 'fpscap', inverted: false },
+  { key: '60fps', help: '最流畅的上限，功耗与发热最高。游戏默认 30 帧，加载画面请求 60 帧。', label: '60', section: 0, group: 'fpscap', inverted: false },
   // 图形（1）
-  { key: 'no_shadows', label: '阴影', section: 1, group: '', inverted: true },
-  { key: 'no_dynamic_shadows', label: '动态阴影', section: 1, group: '', inverted: true },
-  { key: 'no_foliage_sway', label: '植被摆动', section: 1, group: '', inverted: true },
-  { key: 'no_ao', label: '环境光遮蔽 (实验)', section: 1, group: '', inverted: true },
-  { key: 'fast_depth', label: '快速深度测试', section: 1, group: '', inverted: false },
-  { key: 'no_readback_copies', label: '遮挡查询结果', section: 1, group: '', inverted: true },
-  { key: 'no_af', label: '各向异性过滤', section: 1, group: '', inverted: true },
-  { key: 'shadow_half', label: '二分之一', section: 1, group: 'shadowq', inverted: false },
-  { key: 'shadow_quarter', label: '四分之一', section: 1, group: 'shadowq', inverted: false },
-  { key: 'tess_accurate', label: '精确 (启动生效)', section: 1, group: 'tess', inverted: false },
-  { key: 'no_tess', label: '关闭 (启动生效)', section: 1, group: 'tess', inverted: false },
-  { key: 'effects_lower', label: '低一级', section: 1, group: 'effects', inverted: false },
-  { key: 'effects_lowest', label: '低两级', section: 1, group: 'effects', inverted: false },
-  { key: 'model_detail_low', label: '低', section: 1, group: 'model', inverted: false },
-  { key: 'model_detail_lowest', label: '更低', section: 1, group: 'model', inverted: false },
-  { key: 'model_detail_min', label: '最低', section: 1, group: 'model', inverted: false },
-  { key: 'model_detail_high', label: '高', section: 1, group: 'model', inverted: false },
-  { key: 'texture_bias_1', label: '缩小一级', section: 1, group: 'texture', inverted: false },
-  { key: 'texture_bias_2', label: '缩小两级', section: 1, group: 'texture', inverted: false },
+  { key: 'no_shadows', help: '绘制猎人、怪物及场景的阴影。关闭可减少 GPU 负载；着色器模式随此设置在下次启动时切换。', label: '阴影', section: 1, group: '', inverted: true },
+  { key: 'no_dynamic_shadows', help: '绘制猎人、怪物和摇曳植物等移动物体的阴影。关闭后仅保留场景阴影。立即生效。', label: '动态阴影', section: 1, group: '', inverted: true },
+  { key: 'no_foliage_sway', help: '草木随风摆动。关闭可减少顶点处理。立即生效。', label: '植被摆动', section: 1, group: '', inverted: true },
+  { key: 'no_ao', help: '在物体接触处添加柔和的暗部。关闭后画面更平，GPU 负载更低。立即生效。', label: '环境光遮蔽 (实验)', section: 1, group: '', inverted: true },
+  { key: 'fast_depth', help: '在颜色绘制时提前剔除被遮挡的像素，部分 Adreno 设备可提升帧率。草木保留游戏的深度测试。立即生效。', label: '快速深度测试', section: 1, group: '', inverted: false },
+  { key: 'no_readback_copies', help: '将 GPU 可见性结果提供给游戏，用于绘制环境生物、翔虫和部分光源。关闭后仍能采集不可见的对象。开销很小，立即生效。', label: '遮挡查询结果', section: 1, group: '', inverted: true },
+  { key: 'no_af', help: '让远处倾斜的地面与墙面更清晰。关闭可降低 GPU 负载，游戏中切换即可生效。', label: '各向异性过滤', section: 1, group: '', inverted: true },
+  { key: 'shadow_half', help: '相对于游戏默认值的阴影贴图大小。调低后阴影边缘更模糊，阴影绘制的 GPU 开销也会降低。立即生效。', label: '二分之一', section: 1, group: 'shadowq', inverted: false },
+  { key: 'shadow_quarter', help: '相对于游戏默认值的阴影贴图大小。调低后阴影边缘更模糊，阴影绘制的 GPU 开销也会降低。立即生效。', label: '四分之一', section: 1, group: 'shadowq', inverted: false },
+  { key: 'tess_accurate', help: '游戏为部分地面添加的额外细节。精确：保留游戏的细分等级，GPU 开销更高。关闭：不绘制，开销最低。下次启动生效。', label: '精确 (启动生效)', section: 1, group: 'tess', inverted: false },
+  { key: 'no_tess', help: '游戏为部分地面添加的额外细节。精确：保留游戏的细分等级，GPU 开销更高。关闭：不绘制，开销最低。下次启动生效。', label: '关闭 (启动生效)', section: 1, group: 'tess', inverted: false },
+  { key: 'effects_lower', help: '粒子、烟雾等半透明特效的绘制分辨率。继续调低会使特效变模糊，同时减轻大型战斗的 GPU 负载。立即生效。', label: '低一级', section: 1, group: 'effects', inverted: false },
+  { key: 'effects_lowest', help: '粒子、烟雾等半透明特效的绘制分辨率。继续调低会使特效变模糊，同时减轻大型战斗的 GPU 负载。立即生效。', label: '低两级', section: 1, group: 'effects', inverted: false },
+  { key: 'model_detail_low', help: '调整随距离切换低细节模型的时机。调低后，更近的模型也会简化，GPU 负载随之下降。立即生效。', label: '低', section: 1, group: 'model', inverted: false },
+  { key: 'model_detail_lowest', help: '', label: '更低', section: 1, group: 'model', inverted: false },
+  { key: 'model_detail_min', help: '', label: '最低', section: 1, group: 'model', inverted: false },
+  { key: 'model_detail_high', help: '', label: '高', section: 1, group: 'model', inverted: false },
+  { key: 'texture_bias_1', help: '跳过最高的若干级纹理。较小的纹理在近处更模糊，但可节省内存和带宽。加载纹理时生效。', label: '缩小一级', section: 1, group: 'texture', inverted: false },
+  { key: 'texture_bias_2', help: '', label: '缩小两级', section: 1, group: 'texture', inverted: false },
   // 帧生成（2）
-  { key: 'lsfg', label: '帧生成', section: 2, group: '', inverted: false },
-  { key: 'fg_target_60', label: '60 FPS', section: 2, group: 'fgtarget', inverted: false },
-  { key: 'fg_target_90', label: '90 FPS', section: 2, group: 'fgtarget', inverted: false },
-  { key: 'fg_target_120', label: '120 FPS', section: 2, group: 'fgtarget', inverted: false },
-  { key: 'lsfg_flow_50', label: '均衡', section: 2, group: 'fgquality', inverted: false },
-  { key: 'lsfg_flow_100', label: '清晰', section: 2, group: 'fgquality', inverted: false },
-  { key: 'fg_builtin', label: '内置 (启动生效)', section: 2, group: 'fgalgo', inverted: false },
-  { key: 'fg_mako', label: 'MAKO 实验 (启动生效)', section: 2, group: 'fgalgo', inverted: false },
+  { key: 'lsfg', help: '游戏中可随时开关，与游戏内面板的选项相同。', label: '帧生成', section: 2, group: '', inverted: false },
+  { key: 'fg_target_60', help: '设定目标后按需插帧，例如从 20 帧到 60 帧需插入两帧，最高不超过屏幕刷新率。每多插一帧都会增加 GPU 负载，可能拉低实际帧率。', label: '60 FPS', section: 2, group: 'fgtarget', inverted: false },
+  { key: 'fg_target_90', help: '设定目标后按需插帧，最高不超过屏幕刷新率。每多插一帧都会增加 GPU 负载，可能拉低实际帧率。', label: '90 FPS', section: 2, group: 'fgtarget', inverted: false },
+  { key: 'fg_target_120', help: '设定目标后按需插帧，最高不超过屏幕刷新率。每多插一帧都会增加 GPU 负载，可能拉低实际帧率。', label: '120 FPS', section: 2, group: 'fgtarget', inverted: false },
+  { key: 'lsfg_flow_50', help: '帧生成算法的运动追踪精度。越高越清晰、拖影越少，每升一级 GPU 工作量约翻倍。立即生效。', label: '均衡', section: 2, group: 'fgquality', inverted: false },
+  { key: 'lsfg_flow_100', help: '帧生成算法的运动追踪精度。越高越清晰、拖影越少，每升一级 GPU 工作量约翻倍。立即生效。', label: '清晰', section: 2, group: 'fgquality', inverted: false },
+  { key: 'fg_builtin', help: '', label: '内置 (启动生效)', section: 2, group: 'fgalgo', inverted: false },
+  { key: 'fg_mako', help: '', label: 'MAKO 实验 (启动生效)', section: 2, group: 'fgalgo', inverted: false },
   // 性能（3）
-  { key: 'tight_barriers', label: '跳过空 GPU 屏障', section: 3, group: '', inverted: false },
-  { key: 'barrier_bits', label: '轻量 GPU 屏障', section: 3, group: '', inverted: false },
-  { key: 'fast_textures', label: '快速纹理', section: 3, group: '', inverted: false },
-  { key: 'no_core_tiers', label: '自动 CPU 核心分配', section: 3, group: '', inverted: true },
-  { key: 'thread_priority_map', label: '降低后台线程优先级', section: 3, group: '', inverted: false },
-  { key: 'async_present', label: '异步呈现', section: 3, group: '', inverted: false },
-  { key: 'gpu_unswizzle', label: 'GPU 纹理重排', section: 3, group: '', inverted: false },
-  { key: 'no_affinity', label: '游戏线程绑定大核', section: 3, group: '', inverted: true },
-  { key: 'low_memory', label: '低内存模式 (启动生效)', section: 3, group: '', inverted: false },
-  { key: 'memory_saver', label: '内存回收', section: 3, group: '', inverted: false },
-  { key: 'no_warmup', label: '着色器预热', section: 3, group: '', inverted: true },
-  { key: 'no_async_shaders', label: '异步着色器', section: 3, group: '', inverted: true },
-  { key: 'sync_spirv_opt', label: '异步 SPIR-V 优化', section: 3, group: '', inverted: true },
-  { key: 'single_thread_pipelines', label: '单线程管线编译 (启动生效)', section: 3, group: '', inverted: false },
-  { key: 'pipeline_threads_1', label: '1', section: 3, group: 'pthreads', inverted: false },
-  { key: 'pipeline_threads_3', label: '3', section: 3, group: 'pthreads', inverted: false },
-  { key: 'pipeline_threads_4', label: '4', section: 3, group: 'pthreads', inverted: false },
+  { key: 'tight_barriers', help: '省略中间没有任务的连续 GPU 屏障，减少等待与发热。默认关闭，若开启后画面异常可关闭。立即生效。', label: '跳过空 GPU 屏障', section: 3, group: '', inverted: false },
+  { key: 'barrier_bits', help: '狩猎中游戏的许多 GPU 屏障只要求先画完像素。开启后这些屏障只等待像素部分而不是整个 GPU，等待更少、发热略低。默认关闭，若开启后画面异常可关闭。立即生效。', label: '轻量 GPU 屏障', section: 3, group: '', inverted: false },
+  { key: 'fast_textures', help: '按存放位置查找纹理，减少 CPU 开销。可能出现粒子被放大等画面异常。立即生效。', label: '快速纹理', section: 3, group: '', inverted: false },
+  { key: 'no_core_tiers', help: '支持分级的 CPU 会将负载最高的关键线程分配给最快的核心。', label: '自动 CPU 核心分配', section: 3, group: '', inverted: true },
+  { key: 'thread_priority_map', help: '只降低游戏中最低优先级线程的调度权重。关闭后需重启游戏恢复。', label: '降低后台线程优先级', section: 3, group: '', inverted: false },
+  { key: 'async_present', help: '使用独立线程呈现已完成的帧，让渲染器提前开始下一帧。部分设备可提高帧率。若出现抖动或撕裂可关闭，默认关闭。立即生效。', label: '异步呈现', section: 3, group: '', inverted: false },
+  { key: 'gpu_unswizzle', help: '使用 GPU 将 Switch 的分块纹理重排为行布局，CPU 只需复制原始数据，可减轻区域或怪物加载时的卡顿。默认关闭，立即生效。', label: 'GPU 纹理重排', section: 3, group: '', inverted: false },
+  { key: 'no_affinity', help: '将关键帧处理线程分配给高性能核心。支持分级的 2+6 处理器可将最繁忙的线程分配给最快的两个核心。关闭后由系统调度。', label: '游戏线程绑定大核', section: 3, group: '', inverted: true },
+  { key: 'low_memory', help: '减小缓存。内存不足 5 GB 的设备默认启用。下次启动生效。', label: '低内存模式 (启动生效)', section: 3, group: '', inverted: false },
+  { key: 'memory_saver', help: '适用于连续狩猎几次后游戏被系统关闭的设备。立即生效。', label: '内存回收', section: 3, group: '', inverted: false },
+  { key: 'no_warmup', help: '启动时编译之前用过的管线，减少它们再次出现时的卡顿。下次启动生效。', label: '着色器预热', section: 3, group: '', inverted: true },
+  { key: 'no_async_shaders', help: '后台翻译首次出现的着色器，对应物体可能稍晚显示。关闭后游戏会等待翻译完成。', label: '异步着色器', section: 3, group: '', inverted: true },
+  { key: 'sync_spirv_opt', help: '计算着色器先使用普通翻译，再由后台运行 spirv-opt；完成后切换到优化模块。若驱动对优化结果有问题可关闭。', label: '异步 SPIR-V 优化', section: 3, group: '', inverted: true },
+  { key: 'single_thread_pipelines', help: '关闭后台编译及预热，可能增加卡顿，适用于并行编译会崩溃的驱动。下次启动生效。', label: '单线程管线编译 (启动生效)', section: 3, group: '', inverted: false },
+  { key: 'pipeline_threads_1', help: '可用于编译 GPU 管线的线程数。增加线程可加快预热；绘制仍会等待正在构建的管线。下次启动生效。', label: '1', section: 3, group: 'pthreads', inverted: false },
+  { key: 'pipeline_threads_3', help: '可用于编译 GPU 管线的线程数。增加线程可加快预热；绘制仍会等待正在构建的管线。下次启动生效。', label: '3', section: 3, group: 'pthreads', inverted: false },
+  { key: 'pipeline_threads_4', help: '可用于编译 GPU 管线的线程数。增加线程可加快预热；绘制仍会等待正在构建的管线。下次启动生效。', label: '4', section: 3, group: 'pthreads', inverted: false },
   // 调试（4）
-  { key: 'verbose_log', label: '详细日志', section: 4, group: '', inverted: false },
-  { key: 'perf_stats', label: '性能统计', section: 4, group: '', inverted: false },
-  { key: 'breadcrumbs', label: 'GPU 执行标记 (启动生效)', section: 4, group: '', inverted: false },
-  { key: 'keep_dead_functions', label: '移除未用着色器函数 (启动生效)', section: 4, group: '', inverted: true },
-  { key: 'no_spirv_opt_brx', label: 'switch 着色器 spirv-opt (启动生效)', section: 4, group: '', inverted: true },
-  { key: 'no_safe_translation', label: '重试被拒绝的管线', section: 4, group: '', inverted: true },
-  { key: 'no_shader_warmup', label: '着色器包预热', section: 4, group: '', inverted: true },
-  { key: 'gpu_occlusion', label: '开', section: 4, group: 'gpuocc', inverted: false },
-  { key: 'no_gpu_occlusion', label: '关', section: 4, group: 'gpuocc', inverted: false }
+  { key: 'verbose_log', help: '将每次绘制的状态、纹理等写入 log.txt，会降低性能。仅建议在收集报告时开启。', label: '详细日志', section: 4, group: '', inverted: false },
+  { key: 'perf_stats', help: '每 10 秒将 CPU 耗时分布写入日志，开启后游玩一分钟再保存报告即可。', label: '性能统计', section: 4, group: '', inverted: false },
+  { key: 'breadcrumbs', help: '', label: 'GPU 执行标记 (启动生效)', section: 4, group: '', inverted: false },
+  { key: 'keep_dead_functions', help: '在交给驱动前移除未调用的着色器代码。部分高通驱动曾因这些代码拒绝角色管线，导致角色变黑。', label: '移除未用着色器函数 (启动生效)', section: 4, group: '', inverted: true },
+  { key: 'no_spirv_opt_brx', help: '优化包含 switch（BRX）的着色器，解决部分驱动的编译问题。', label: 'switch 着色器 spirv-opt (启动生效)', section: 4, group: '', inverted: true },
+  { key: 'no_safe_translation', help: '驱动拒绝管线时，使用更保守的选项重新翻译着色器。', label: '重试被拒绝的管线', section: 4, group: '', inverted: true },
+  { key: 'no_shader_warmup', help: '仅在内存充足时于小核后台翻译。关闭即暂停后台工作，立即生效。', label: '着色器包预热', section: 4, group: '', inverted: true },
+  { key: 'gpu_occlusion', help: '', label: '开', section: 4, group: 'gpuocc', inverted: false },
+  { key: 'no_gpu_occlusion', help: '', label: '关', section: 4, group: 'gpuocc', inverted: false }
 ];
 
 const FILTER_VALUES: ChoiceVal[] = [
@@ -218,6 +219,17 @@ interface PadGeom {
   h: number;
 }
 // 声明式布局表：PadBtn 全部从这里取坐标（编辑器改这张表）。
+// ---- layout1219.json 坐标语义结论（2026 对齐分析，勿删）----
+// 语义已确认：x/y 是按键【中心点】占全屏宽高的比例——安卓侧 TouchPad.cx()/cy() 直接
+// place.x*getWidth() / place.y*getHeight() 作为绘制圆心，HOME 默认表（Controls.java）同样
+// 以中心点语义可读（A(0.935,0.46) 落右侧、L(0.16,0.10) 落左上）。换算到本设计面 760×352：
+//   A 中心(706,229) B(663,273) X(663,185) Y(619,229) LSTICK(131,229) DPAD(227,299)
+//   L(541,202) R(715,325) ZL(480,326) ZR(628,114) −(44,79) ＋(44,150) MENU(44,114)
+// 该 json 是玩家自定义预设（layout 名 1219）：LSTICK/A/B/X/Y/DPAD 相对 HOME 只是整体下移
+// （合理），但 L 落到屏中部 (71%,57%)、R 落到右下角与 A/B 抢位、ZL 落到中下、−/＋ 贴死左边缘
+// 且 MENU 夹在中间——对横屏虚拟手柄明显不合理。按「不许硬上明显错误布局」的原则，
+// 1219 坐标语义已定但预设位置不适用：暂用现布局，仅留换算值备查（如需采纳，A/B/X/Y 四键
+// 与摇杆中心可直接取上表，并同步改 VirtualPad 里的调用参数与 stickCenterX/Y）。
 const PAD_GEOM: PadGeom[] = [
   { label: 'A', x: 620, y: 210, w: 56, h: 56 },
   { label: 'B', x: 548, y: 210, w: 56, h: 56 },
@@ -270,6 +282,11 @@ struct Index {
   @State private warmText: string = '';
   @State private shaderCacheInfo: string = '';
   @State private gameDirStatus: string = '';
+  // 启动器（对齐 SetupActivity 的扫描→展示→着色器准备→启动流程）
+  @State private scanLines: string = '';      // 游戏目录扫描摘要（多行）
+  @State private shaderDlg: boolean = false;  // 着色器准备对话框
+  @State private shaderProg: number = 0;      // 伪进度（真扫描在 native 启动后）
+  private shaderTimer: number = -1;
   // ---- 多人 / MOD / 存档 ----
   @State private hubKey: string = '';
   @State private hubPort: string = '';
@@ -282,6 +299,8 @@ struct Index {
   @State private saveSizes: string[] = [];
   @State private backups: string[] = [];
   @State private restoreArmed: string = '';
+  @State private restoreAllArmed: boolean = false;  // 恢复默认设置的两段确认
+  @State private helpKey: string = '';              // 当前展开帮助文本的开关 key
   // ---- 窗口与触控偏好 ----
   @State private winCutout: boolean = true;
   @State private winBars: boolean = false;
@@ -376,6 +395,7 @@ struct Index {
 
   aboutToDisappear(): void {
     if (this.textTimer >= 0) { clearInterval(this.textTimer); this.textTimer = -1; }
+    this.closeShaderTimer();
   }
 
   private err(e: Error): string {
@@ -772,6 +792,67 @@ struct Index {
     else if (!hasExefs && !hasRomfs) { this.gameDirStatus = '\u2718 未找到 exefs/ 与 romfs/'; }
     else if (!hasExefs) { this.gameDirStatus = '\u26a0 缺少 exefs/main（无法启动）'; }
     else { this.gameDirStatus = '\u26a0 缺少 romfs/（无资源）'; }
+    this.scanGameDir();
+  }
+
+  // 对齐 SetupActivity.showResult 的目录信息展示：ExeFS 大小、RomFS/AoC 一层子项计数与顶层体积。
+  // 只遍历一层（顶层文件 + 各子目录内一层文件不计入全部递归），避免大目录卡 UI。
+  private scanGameDir(): void {
+    if (this.gameDir.length === 0) { this.scanLines = ''; return; }
+    const lines: string[] = [];
+    try {
+      const st = fs.statSync(this.gameDir + '/exefs/main');
+      lines.push('ExeFS main: ' + (st.size / 1048576).toFixed(1) + ' MB');
+    } catch (e) {
+      lines.push('ExeFS main: 未找到');
+    }
+    lines.push(this.dirSummary(this.gameDir + '/romfs', 'RomFS'));
+    lines.push(this.dirSummary(this.gameDir + '/aoc', 'DLC (aoc)'));
+    this.scanLines = lines.join('\n');
+  }
+
+  private dirSummary(dir: string, name: string): string {
+    try {
+      if (!fs.accessSync(dir)) return name + ': 未找到（可选）';
+      const names: string[] = fs.listFileSync(dir);
+      let dirs: number = 0;
+      let bytes: number = 0;
+      for (const n of names) {
+        const p = dir + '/' + n;
+        try {
+          const st = fs.statSync(p);
+          if (st.isDirectory()) { dirs++; } else { bytes += st.size; }
+        } catch (e0) { /* raced delete */ }
+      }
+      const size = bytes > 0 ? ' · ' + (bytes / 1048576).toFixed(1) + ' MB（顶层）' : '';
+      return name + ': ' + names.length + ' 项 / ' + dirs + ' 个子目录' + size;
+    } catch (e) {
+      return name + ': 读取失败';
+    }
+  }
+
+  // 着色器准备对话框（SetupActivity 的 shaderPack 步骤简化）：伪进度推进到 90% 后等待用户选择。
+  private openShaderDlg(): void {
+    this.shaderProg = 0;
+    this.shaderDlg = true;
+    this.closeShaderTimer();
+    this.shaderTimer = setInterval(() => {
+      if (this.shaderProg < 90) {
+        this.shaderProg = this.shaderProg + 2;
+      } else {
+        this.closeShaderTimer();
+      }
+    }, 120);
+  }
+
+  private closeShaderTimer(): void {
+    if (this.shaderTimer >= 0) { clearInterval(this.shaderTimer); this.shaderTimer = -1; }
+  }
+
+  private finishShaderDlg(): void {
+    this.closeShaderTimer();
+    this.shaderDlg = false;
+    this.enterGame();
   }
 
   private applyPreset(fast: boolean): void {
@@ -793,21 +874,139 @@ struct Index {
   // Compact translucent button. `bit` is the NpadButton index.
   private dragLastX: number = 0;
   private dragLastY: number = 0;
+  // 按压态：按下中的按键 label 列表（@Builder 无法持有状态，用 @State 数组 + slice 触发刷新）。
+  @State private pressedLabels: string[] = [];
+
+  private padPressed(label: string): boolean {
+    return this.pressedLabels.indexOf(label) >= 0;
+  }
+
+  private setPadPressed(label: string, down: boolean): void {
+    const i = this.pressedLabels.indexOf(label);
+    if (down && i < 0) {
+      this.pressedLabels.push(label);
+      this.pressedLabels = this.pressedLabels.slice();
+    } else if (!down && i >= 0) {
+      this.pressedLabels.splice(i, 1);
+      this.pressedLabels = this.pressedLabels.slice();
+    }
+  }
+
+  // 图形分类（语义对齐 Glyphs.java 的矢量绘制）：
+  // face=圆盘+内环+字母（A/B/X/Y）；shoulder=胶囊圆角矩形（L/R）；
+  // trigger=外侧单侧大圆角的扳机形（ZL/ZR）；small=小圆盘+符号（−/＋）；
+  // stickclick=小圆盘（L3/R3，Glyphs.small 的 L3/R3 变体）；dpad=方形箭头字；text=自定义键兜底。
+  private padShape(label: string): string {
+    if (label === 'A' || label === 'B' || label === 'X' || label === 'Y') return 'face';
+    if (label === 'L' || label === 'R') return 'shoulder';
+    if (label === 'ZL' || label === 'ZR') return 'trigger';
+    if (label === '−' || label === '+') return 'small';
+    if (label === 'L3' || label === 'R3') return 'stickclick';
+    if (label === '▲' || label === '▼' || label === '◀' || label === '▶') return 'dpad';
+    return 'text';
+  }
+
+  // plate(pressed)：按下整体提亮成金（Glyphs GOLD），平时酒色 WINE 半透明（≈原 #7A2A1E1E 观感），编辑态青铜高亮。
+  private plateFill(label: string): string {
+    if (this.padPressed(label)) return '#8AE2B65C';
+    if (this.editLayout) return '#99C49646';
+    return '#7A4A1816';
+  }
+
+  // inkColor(pressed)：金底上换墨字（Glyphs DEEP），平时奶油字。
+  private padInk(label: string): string {
+    if (this.padPressed(label)) return '#281010';
+    if (this.editLayout) return '#E2B65C';
+    return '#F0E4C8';
+  }
+
+  private padStroke(label: string): string {
+    return this.editLayout ? '#E2B65C' : '#C49646';
+  }
 
   @Builder
   PadBtn(label: string, bit: number, x: number, y: number, w: number, h: number, fs: number) {
-    Text(label)
-      .fontSize(fs)
-      .fontColor(this.editLayout ? '#E2B65C' : '#F0E4C8')
-      .backgroundColor(this.editLayout ? '#99C49646' : '#7A2A1E1E')
-      .borderRadius(8)
-      .borderWidth(1.5)
-      .borderColor(this.editLayout ? '#E2B65C' : '#C49646')
-      .textAlign(TextAlign.Center)
-      .width(w)
-      .height(h)
-      .position({ x: this.padX(label, x), y: this.padY(label, y) })
-      .onTouch((e: TouchEvent) => {
+    Stack() {
+      if (this.padShape(label) === 'face') {
+        // Glyphs.face：圆盘 + 青铜细内环（0.82r，半透明）+ 中心字母
+        Circle({ width: w, height: w })
+          .fill(this.plateFill(label))
+          .stroke(this.padStroke(label))
+          .strokeWidth(2)
+        Circle({ width: w * 0.82, height: w * 0.82 })
+          .fill('#00000000')
+          .stroke('#59C49646')
+          .strokeWidth(1)
+        Text(label)
+          .fontSize(fs)
+          .fontColor(this.padInk(label))
+          .textAlign(TextAlign.Center)
+      } else if (this.padShape(label) === 'small' || this.padShape(label) === 'stickclick') {
+        // Glyphs.small：小圆盘 + 符号/字母
+        Circle({ width: h, height: h })
+          .fill(this.plateFill(label))
+          .stroke(this.padStroke(label))
+          .strokeWidth(1.5)
+        Text(label)
+          .fontSize(fs)
+          .fontColor(this.padInk(label))
+          .textAlign(TextAlign.Center)
+      } else if (this.padShape(label) === 'trigger') {
+        // Glyphs.shoulder(trigger)：扳机形——外侧顶角大圆角近似（ZL 外侧在左，ZR 在右）
+        Text(label)
+          .fontSize(fs)
+          .fontColor(this.padInk(label))
+          .textAlign(TextAlign.Center)
+          .width(w)
+          .height(h)
+          .backgroundColor(this.plateFill(label))
+          .borderWidth(1.5)
+          .borderColor(this.padStroke(label))
+          .borderRadius(label === 'ZL'
+            ? { topLeft: 16, topRight: 4, bottomLeft: 6, bottomRight: 4 }
+            : { topLeft: 4, topRight: 16, bottomLeft: 4, bottomRight: 6 })
+      } else if (this.padShape(label) === 'shoulder') {
+        // Glyphs.shoulder(非 trigger)：胶囊（圆角 = h/2）
+        Text(label)
+          .fontSize(fs)
+          .fontColor(this.padInk(label))
+          .textAlign(TextAlign.Center)
+          .width(w)
+          .height(h)
+          .backgroundColor(this.plateFill(label))
+          .borderWidth(1.5)
+          .borderColor(this.padStroke(label))
+          .borderRadius(h / 2)
+      } else if (this.padShape(label) === 'dpad') {
+        // Glyphs.dpad 单臂：方形箭头字
+        Text(label)
+          .fontSize(fs)
+          .fontColor(this.padInk(label))
+          .textAlign(TextAlign.Center)
+          .width(w)
+          .height(h)
+          .backgroundColor(this.plateFill(label))
+          .borderWidth(1.5)
+          .borderColor(this.padStroke(label))
+          .borderRadius(10)
+      } else {
+        // 自定义键（跑等）：保持原有圆角矩形
+        Text(label)
+          .fontSize(fs)
+          .fontColor(this.padInk(label))
+          .textAlign(TextAlign.Center)
+          .width(w)
+          .height(h)
+          .backgroundColor(this.plateFill(label))
+          .borderRadius(8)
+          .borderWidth(1.5)
+          .borderColor(this.padStroke(label))
+      }
+    }
+    .width(w)
+    .height(h)
+    .position({ x: this.padX(label, x), y: this.padY(label, y) })
+    .onTouch((e: TouchEvent) => {
         if (this.editLayout) {
           if (e.type === TouchType.Down) {
             this.dragLastX = e.touches[0].x;
@@ -822,26 +1021,32 @@ struct Index {
           return;
         }
         if (label === 'L' && this.wheelSlideOn) {
-          if (e.type === TouchType.Down) { this.press(bit); this.beginWheel(e); }
+          if (e.type === TouchType.Down) { this.press(bit); this.setPadPressed(label, true); this.beginWheel(e); }
           else if (e.type === TouchType.Move && this.wheelOpen) this.aimWheel(e.touches[0].x, e.touches[0].y);
-          else if (e.type === TouchType.Up || e.type === TouchType.Cancel) { this.release(bit); this.endWheel(); }
+          else if (e.type === TouchType.Up || e.type === TouchType.Cancel) {
+            this.release(bit); this.setPadPressed(label, false); this.endWheel();
+          }
           return;
         }
         if (this.wireOn && (label === 'A' || label === 'X' || label === 'B')) {
-          if (e.type === TouchType.Down) this.beginWire(label, bit);
+          if (e.type === TouchType.Down) { this.setPadPressed(label, true); this.beginWire(label, bit); }
+          else if (e.type === TouchType.Up || e.type === TouchType.Cancel) this.setPadPressed(label, false);
           return;
         }
-        if (e.type === TouchType.Down) this.press(bit);
-        else if (e.type === TouchType.Up || e.type === TouchType.Cancel) this.release(bit);
+        if (e.type === TouchType.Down) { this.press(bit); this.setPadPressed(label, true); }
+        else if (e.type === TouchType.Up || e.type === TouchType.Cancel) {
+          this.release(bit); this.setPadPressed(label, false);
+        }
       })
   }
 
   @Builder
   StickBase() {
-    // Left virtual stick: outer ring + inner knob.
+    // Left virtual stick: outer ring + inner knob. 按压时外环与钮提亮（Glyphs.stick 的 held 高亮）。
     Stack() {
-      Circle({ width: 120, height: 120 }).fill('#33FFFFFF').stroke('#99C49646').strokeWidth(2)
-      Circle({ width: 40, height: 40 }).fill('#CCE8D8B0')
+      Circle({ width: 120, height: 120 }).fill('#33FFFFFF')
+        .stroke(this.leftStickDown ? '#E2B65C' : '#99C49646').strokeWidth(2)
+      Circle({ width: 40, height: 40 }).fill(this.leftStickDown ? '#E2B65C' : '#CCE8D8B0')
         .translate({ x: this.stickX * this.stickRadius, y: this.stickY * this.stickRadius })
     }
     .width(120).height(120)
@@ -1004,6 +1209,17 @@ struct Index {
       if (this.showSettings) {
         this.SettingsPanel()
       }
+      if (this.shaderDlg) {
+        // 对话框遮罩：点击空白处不关闭（两按钮都进入游戏）
+        Column() {
+          this.ShaderDialog()
+        }
+        .width('100%')
+        .height('100%')
+        .justifyContent(FlexAlign.Center)
+        .alignItems(HorizontalAlign.Center)
+        .backgroundColor('#66000000')
+      }
       if (this.textEntry) {
         // 1x1 near-transparent TextInput outside the visible area: the system
         // IME anchor for nn::swkbd requests. Mounted only while text is needed.
@@ -1037,6 +1253,26 @@ struct Index {
                    inverted: f.inverted, on: (v.length > 0 && v !== '0') !== f.inverted });
     }
     this.flagItems = items;
+  }
+
+  private helpFor(key: string): string {
+    for (const f of ALL_FLAGS) {
+      if (f.key === key) return f.help;
+    }
+    return '';
+  }
+
+  // 恢复默认设置（两段确认，风格同 restoreArmed）：删除每个开关/单选候选的 ini 行后刷新。
+  restoreAllDefaults(): void {
+    if (!this.restoreAllArmed) {
+      this.restoreAllArmed = true;
+      return;
+    }
+    this.restoreAllArmed = false;
+    for (const f of ALL_FLAGS) {
+      try { mhrise.setIni(f.key, ''); } catch (e) { /* ignore */ }
+    }
+    this.loadSettings();
   }
 
   setIniValue(name: string, value: string): void {
@@ -1095,14 +1331,34 @@ struct Index {
 
   @Builder
   FlagRow(item: FlagItem) {
-    Row() {
-      Text(item.label).fontSize(13).fontColor('#F0E4C8').layoutWeight(1)
-      Toggle({ type: ToggleType.Switch, isOn: item.on })
-        .selectedColor('#C49646')
-        .onChange((v: boolean) => { if (v !== item.on) this.toggleFlag(item); })
+    Column({ space: 2 }) {
+      Row() {
+        Text(item.label).fontSize(13).fontColor('#F0E4C8').layoutWeight(1)
+        if (this.helpFor(item.key).length > 0) {
+          Text('?')
+            .fontSize(11)
+            .fontColor(this.helpKey === item.key ? '#E2B65C' : '#C49646')
+            .backgroundColor(this.helpKey === item.key ? '#66C49646' : '#552C1614')
+            .borderRadius(8)
+            .padding({ left: 5, right: 5, top: 1, bottom: 1 })
+            .margin({ right: 8 })
+            .onClick(() => { this.helpKey = this.helpKey === item.key ? '' : item.key; })
+        }
+        Toggle({ type: ToggleType.Switch, isOn: item.on })
+          .selectedColor('#C49646')
+          .onChange((v: boolean) => { if (v !== item.on) this.toggleFlag(item); })
+      }
+      .width('100%')
+      .height(34)
+      if (this.helpKey === item.key) {
+        Text(this.helpFor(item.key))
+          .fontSize(10)
+          .fontColor('#C49646')
+          .opacity(0.9)
+          .width('100%')
+      }
     }
     .width('100%')
-    .height(34)
   }
 
   @Builder
@@ -1176,6 +1432,8 @@ struct Index {
             .onClick(() => {
               this.settingsSection = idx;
               this.restoreArmed = '';
+              this.restoreAllArmed = false;
+              this.helpKey = '';
               if (idx === 5) this.loadHub();
               else if (idx === 6) this.loadMods();
               else if (idx === 7) this.loadSaves();
@@ -1200,6 +1458,13 @@ struct Index {
         Scroll() {
           Column({ space: 8 }) {
             if (this.settingsSection === 0) {
+              Row({ space: 8 }) {
+                this.Chip(this.restoreAllArmed ? '再点一次恢复默认设置' : '恢复默认设置', this.restoreAllArmed,
+                  () => { this.restoreAllDefaults(); })
+                Text('把所有设置开关与单选恢复为默认（删除 mhr.ini 对应行）')
+                  .fontSize(10).opacity(0.6).fontColor('#F0E4C8').layoutWeight(1)
+              }.width('100%')
+              Divider().color('#55C49646')
               Text('分辨率').fontSize(12).fontColor('#E2B65C').width('100%')
               this.RadioGroup('基础分辨率', 'res', this.groupItems('res'))
               this.RadioGroup('宽高比', 'aspect', this.groupItems('aspect'))
@@ -1829,11 +2094,15 @@ struct Index {
       if (this.gameDirStatus.length > 0) {
         Text(this.gameDirStatus).fontSize(11).fontColor('#C49646')
       }
+      if (this.scanLines.length > 0) {
+        Text(this.scanLines).fontSize(10).fontColor('#C49646').opacity(0.85).width('92%')
+      }
       Text(this.status).fontSize(10).opacity(0.6).maxLines(2).height(26).width('92%')
 
       Row({ space: 8 }) {
         Button('选游戏目录').onClick(() => { this.pick(true); }).fontSize(12).height(34)
         Button('选配置目录').onClick(() => { this.pick(false); }).fontSize(12).height(34)
+        Button('准备游戏着色器').onClick(() => { this.openShaderDlg(); }).fontSize(12).height(34)
       }
       Row({ space: 8 }) {
         Button('进入游戏').fontSize(15).height(42).backgroundColor('#C49646')
@@ -1846,6 +2115,35 @@ struct Index {
     .height('100%')
     .justifyContent(FlexAlign.Center)
     .backgroundColor('#20141008')
+  }
+
+  // 着色器准备对话框（对齐 SetupActivity 的 shaderPack 准备步骤；进度为伪进度）
+  @Builder
+  ShaderDialog() {
+    Column({ space: 10 }) {
+      Text('准备游戏着色器').fontSize(16).fontWeight(FontWeight.Bold).fontColor('#E2B65C')
+      Text('首次启动时 runtime 会在后台编译游戏管线（期间可能出现短暂停顿）。提前完成预热可以减少狩猎开始时的卡顿。' +
+        '着色器缓存: ' + (this.shaderCacheInfo.length > 0 ? this.shaderCacheInfo : '暂无，游玩时自动记录'))
+        .fontSize(11).fontColor('#C49646').width('100%')
+      Progress({ value: this.shaderProg, total: 100, type: ProgressType.Linear })
+        .width('100%')
+        .color('#C49646')
+      Text(this.shaderProg < 90 ? '准备中 ' + this.shaderProg + '%' : '预热队列已就绪，可随时进入游戏。')
+        .fontSize(10).opacity(0.8).fontColor('#F0E4C8').width('100%')
+      Row({ space: 10 }) {
+        Button('跳过并启动').fontSize(12).height(36)
+          .onClick(() => { this.finishShaderDlg(); })
+        Button('开始').fontSize(12).height(36).backgroundColor('#C49646')
+          .onClick(() => { this.finishShaderDlg(); })
+      }
+    }
+    .width('86%')
+    .padding(14)
+    .backgroundColor('#F0201010')
+    .borderRadius(12)
+    .borderWidth(1.5)
+    .borderColor('#C49646')
+    .alignItems(HorizontalAlign.Start)
   }
 
   onBackPress(): boolean {
