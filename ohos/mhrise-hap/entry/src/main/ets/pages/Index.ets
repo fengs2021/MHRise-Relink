@@ -287,6 +287,24 @@ const SPRINT_DISTANCE: number = 170;  // 冲刺触发行程 %
 const WIRE_LEAD: number = 70;         // 引线首拍延迟 ms（ZL 先出，随后 ZL+键）
 const WHEEL_RING: number = 210;       // 滑动轮盘半径 vp
 
+interface ComboTarget {
+  label: string;
+  bit: number;
+}
+interface ComboDef {
+  bits: number[];    // 输出位集合（NPAD 位号，存 'controles'/comboN 为逗号分隔位号）
+  trigger: string;   // 触发键标签（A/B/X/Y/L/R/ZL/ZR 之一），'' = 未挂
+}
+// 组合键输出位候选（对齐安卓 Controls.BUTTONS/NAMES 前 16 项，位号同 NPAD_*：L3=LSTICK、R3=RSTICK）
+const COMBO_TARGETS: ComboTarget[] = [
+  { label: 'A', bit: NPAD_A }, { label: 'B', bit: NPAD_B }, { label: 'X', bit: NPAD_X }, { label: 'Y', bit: NPAD_Y },
+  { label: 'L', bit: NPAD_L }, { label: 'R', bit: NPAD_R }, { label: 'ZL', bit: NPAD_ZL }, { label: 'ZR', bit: NPAD_ZR },
+  { label: '＋', bit: NPAD_PLUS }, { label: '−', bit: NPAD_MINUS }, { label: 'L3', bit: NPAD_LSTICK }, { label: 'R3', bit: NPAD_RSTICK },
+  { label: '↑', bit: NPAD_DUP }, { label: '↓', bit: NPAD_DDOWN }, { label: '←', bit: NPAD_DLEFT }, { label: '→', bit: NPAD_DRIGHT }
+];
+const COMBO_TRIGS: string[] = ['A', 'B', 'X', 'Y', 'L', 'R', 'ZL', 'ZR'];
+const COMBO_IDX: number[] = [0, 1, 2, 3, 4, 5, 6, 7];
+
 @Entry
 @Component
 struct Index {
@@ -349,6 +367,12 @@ struct Index {
   @State private wheelSlideOn: boolean = true;
   @State private wireOn: boolean = false;
   @State private vibLevel: number = 0;   // 按键震动反馈：0 关 1 弱 2 中 3 强
+  // ---- 组合键（安卓 Controls.COMBO 简化版：触发键按下时叠加按下组合位集合）----
+  @State private combos: ComboDef[] = [
+    { bits: [], trigger: '' }, { bits: [], trigger: '' }, { bits: [], trigger: '' }, { bits: [], trigger: '' },
+    { bits: [], trigger: '' }, { bits: [], trigger: '' }, { bits: [], trigger: '' }, { bits: [], trigger: '' }
+  ];
+  @State private comboOpen: number = -1;  // 展开编辑的组合索引，-1 全收起
   @State private sprintLocked: boolean = false;
   @State private wheelOpen: boolean = false;
   @State private wheelSector: number = -1;
@@ -829,6 +853,51 @@ struct Index {
     try { mhrise.setButton(bit, false); } catch (e) { /* ignore */ }
   }
 
+  // ---- 组合键（安卓 Controls.combo 简化版）----
+  // 触发键 label 绑定的全部组合位并集（多个组合挂同一触发键时合并、去重）。
+  private comboBitsFor(label: string): number[] {
+    const out: number[] = [];
+    for (const c of this.combos) {
+      if (c.trigger === label) {
+        for (const b of c.bits) {
+          if (out.indexOf(b) < 0) out.push(b);
+        }
+      }
+    }
+    return out;
+  }
+  // 'controles'/comboN（"8,0" 这类逗号分隔位号）→ 位数组；越界/非数字忽略。
+  private parseBits(s: string): number[] {
+    const out: number[] = [];
+    for (const p of s.split(',')) {
+      const b: number = Number(p);
+      if (p.length > 0 && !Number.isNaN(b) && b >= 0 && b <= 15) out.push(b);
+    }
+    return out;
+  }
+  // 整元素替换（@State 数组元素属性不触发刷新）。
+  private comboToggleBit(i: number, bit: number): void {
+    const bits: number[] = this.combos[i].bits.slice();
+    const at: number = bits.indexOf(bit);
+    if (at >= 0) { bits.splice(at, 1); } else { bits.push(bit); }
+    this.combos[i] = { bits: bits, trigger: this.combos[i].trigger };
+    this.padPref('combo' + i, bits.join(','));
+  }
+  private comboSetTrig(i: number, t: string): void {
+    this.combos[i] = { bits: this.combos[i].bits, trigger: t };
+    this.padPref('combo_trig' + i, t);
+  }
+  // 摘要按 COMBO_TARGETS 顺序展示，如 "ZL+A"；未配置显示占位。
+  private comboAbbr(i: number): string {
+    const c: ComboDef = this.combos[i];
+    if (c.bits.length === 0) return '未配置';
+    const parts: string[] = [];
+    for (const t of COMBO_TARGETS) {
+      if (c.bits.indexOf(t.bit) >= 0) parts.push(t.label);
+    }
+    return parts.join('+');
+  }
+
   private checkGameDir(): void {
     if (this.gameDir.length === 0) { this.gameDirStatus = ''; return; }
     const ok = (p: string): boolean => {
@@ -1073,6 +1142,21 @@ struct Index {
           else if (e.type === TouchType.Move && this.wheelOpen) this.aimWheel(e.touches[0].x, e.touches[0].y);
           else if (e.type === TouchType.Up || e.type === TouchType.Cancel) {
             this.release(bit); this.setPadPressed(label, false); this.endWheel();
+          }
+          return;
+        }
+        // 组合键路径：绑定了组合的触发键，原键位 + 组合位集合一起按/一起抬。
+        // 优先于 ZL 引线（A/X/B 绑了组合时走组合、引线跳过）。
+        const cbits: number[] = this.comboBitsFor(label);
+        if (cbits.length > 0) {
+          if (e.type === TouchType.Down) {
+            this.press(bit);
+            for (const b of cbits) this.pressQuiet(b);
+            this.setPadPressed(label, true);
+          } else if (e.type === TouchType.Up || e.type === TouchType.Cancel) {
+            this.release(bit);
+            for (const b of cbits) this.release(b);
+            this.setPadPressed(label, false);
           }
           return;
         }
@@ -1753,6 +1837,40 @@ struct Index {
                   .onChange((v: boolean) => { this.cameraSwipeOn = v; this.padPref('camera_swipe', v ? '1' : '0'); })
               }.width('100%').height(34)
               Divider().color('#55C49646')
+              Text('组合键（触发键按下时叠加按下输出位）').fontSize(12).fontColor('#E2B65C').width('100%')
+              Text('组合优先于 ZL 引线：A/X/B 绑定组合时该键引线不触发；建议把触发键自身也选入输出位（原键位总会照常发送）。')
+                .fontSize(10).opacity(0.6).fontColor('#F0E4C8').width('100%')
+              ForEach(COMBO_IDX, (i: number) => {
+                Column({ space: 4 }) {
+                  Row({ space: 6 }) {
+                    Text('组合' + (i + 1)).fontSize(13).fontColor('#F0E4C8')
+                    Text(this.comboAbbr(i) + (this.combos[i].trigger === '' ? '' : ' ← ' + this.combos[i].trigger))
+                      .fontSize(12).opacity(0.85).fontColor('#C49646').layoutWeight(1)
+                      .maxLines(1)
+                    this.Chip(this.comboOpen === i ? '收起' : '编辑', this.comboOpen === i, () => {
+                      this.comboOpen = this.comboOpen === i ? -1 : i;
+                    })
+                  }.width('100%')
+                  if (this.comboOpen === i) {
+                    Flex({ wrap: FlexWrap.Wrap }) {
+                      ForEach(COMBO_TARGETS, (t: ComboTarget) => {
+                        this.Chip(t.label, this.combos[i].bits.indexOf(t.bit) >= 0, () => {
+                          this.comboToggleBit(i, t.bit);
+                        })
+                      }, (t: ComboTarget) => '' + t.bit)
+                    }.width('100%')
+                    Row({ space: 6 }) {
+                      Text('触发键').fontSize(12).fontColor('#F0E4C8')
+                      ForEach(COMBO_TRIGS, (t: string) => {
+                        this.Chip(t, this.combos[i].trigger === t, () => {
+                          this.comboSetTrig(i, this.combos[i].trigger === t ? '' : t);
+                        })
+                      }, (t: string) => t)
+                    }.width('100%')
+                  }
+                }.width('100%')
+              }, (i: number) => '' + i)
+              Divider().color('#55C49646')
               Text('布局编辑').fontSize(12).fontColor('#E2B65C').width('100%')
               Row({ space: 6 }) {
                 this.Chip(this.editLayout ? '拖动按键中…' : '编辑布局', this.editLayout, () => {
@@ -1871,6 +1989,12 @@ struct Index {
       this.showDpad = dp !== '0';
       this.cameraSwipeOn = cs !== '0';
       this.vibLevel = Math.min(3, Math.max(0, Number(vb)));
+      // 组合键：comboN=逗号分隔位号，combo_trigN=触发键标签（空=未挂）
+      for (let i = 0; i < 8; i++) {
+        const bs = await store.get('combo' + i, '') as string;
+        const tg = await store.get('combo_trig' + i, '') as string;
+        this.combos[i] = { bits: this.parseBits(bs), trigger: tg };
+      }
     } catch (e) { /* ignore */ }
   }
 
