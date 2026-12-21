@@ -86,7 +86,8 @@ struct Index {
   @State private perfStats: boolean = false;
   @State private showFps: boolean = true;
   @State private warmText: string = '';
-  @State private shaderCacheInfo: string = '';  // 'done/total' while the runtime warms pipelines
+  @State private shaderCacheInfo: string = '';
+  @State private gameDirStatus: string = '';  // 'done/total' while the runtime warms pipelines
 
   aboutToAppear(): void {
     this.ctx = getContext(this) as common.UIAbilityContext;
@@ -165,7 +166,7 @@ struct Index {
       const gUri = await pref.get(K_GAME_URI, '') as string;
       const cDir = await pref.get(K_CFG_DIR, '') as string;
       const cUri = await pref.get(K_CFG_URI, '') as string;
-      if (gDir.length > 0) this.gameDir = gDir;
+      if (gDir.length > 0) { this.gameDir = gDir; this.checkGameDir(); }
       if (gUri.length > 0) this.gameUri = gUri;
       // Xth order: activate the persisted grant FIRST, then run the write probe.
       // (Probing before activate: after a restart the permission is not active
@@ -305,6 +306,7 @@ struct Index {
       if (dirKind) {
         this.gameDir = mapped;
         this.gameUri = uri;
+        this.checkGameDir();
         this.status = 'game dir: ' + mapped;
       } else {
         let writable: boolean = false;
@@ -422,6 +424,31 @@ struct Index {
   }
   private release(bit: number): void {
     try { mhrise.setButton(bit, false); } catch (e) { /* ignore */ }
+  }
+
+  private checkGameDir(): void {
+    if (this.gameDir.length === 0) { this.gameDirStatus = ''; return; }
+    const ok = (p: string): boolean => {
+      try { return fs.accessSync(p); } catch (e) { return false; }
+    };
+    const hasExefs: boolean = ok(this.gameDir + '/exefs/main');
+    const hasRomfs: boolean = ok(this.gameDir + '/romfs');
+    if (hasExefs && hasRomfs) { this.gameDirStatus = '\u2714 游戏数据完整 (exefs+romfs)'; }
+    else if (!hasExefs && !hasRomfs) { this.gameDirStatus = '\u2718 未找到 exefs/ 与 romfs/'; }
+    else if (!hasExefs) { this.gameDirStatus = '\u26a0 缺少 exefs/main（无法启动）'; }
+    else { this.gameDirStatus = '\u26a0 缺少 romfs/（无资源）'; }
+  }
+
+  private applyPreset(fast: boolean): void {
+    for (const r of RES_OPTS) {
+      try { mhrise.setIni(r.flag, fast && r.tag === '480' ? '1' : ''); } catch (e0) { /* ignore */ }
+    }
+    try {
+      mhrise.setIni('fast_textures', fast ? '1' : '');
+      mhrise.setIni('effects_lower', fast ? '1' : '');
+      mhrise.setIni('shadow_half', fast ? '1' : '');
+    } catch (e1) { /* ignore */ }
+    this.loadSettings();
   }
 
   private iniOn(v: string): boolean {
@@ -734,6 +761,24 @@ struct Index {
           Text('显示 · 宽高比').fontSize(12).fontColor('#FFDF9F').width('100%')
           this.RadioRow('aspect', ASPECT_OPTS, this.aspectMode, true)
 
+          Text('预设').fontSize(12).fontColor('#FFDF9F').width('100%')
+          Row({ space: 6 }) {
+            Text('流畅 (480p+快速贴图+减阴影)')
+              .fontSize(12)
+              .fontColor('#C8A560')
+              .backgroundColor('#552A1E1E')
+              .borderRadius(6).borderWidth(1).borderColor('#C8A560')
+              .padding({ left: 8, right: 8, top: 4, bottom: 4 })
+              .onClick(() => { this.applyPreset(true); })
+            Text('还原画质')
+              .fontSize(12)
+              .fontColor('#C8A560')
+              .backgroundColor('#552A1E1E')
+              .borderRadius(6).borderWidth(1).borderColor('#C8A560')
+              .padding({ left: 8, right: 8, top: 4, bottom: 4 })
+              .onClick(() => { this.applyPreset(false); })
+          }.width('100%')
+
           Text('帧生成').fontSize(12).fontColor('#FFDF9F').width('100%')
           Row({ space: 6 }) {
             Text('关')
@@ -827,6 +872,9 @@ struct Index {
         .fontSize(10).opacity(0.75).maxLines(2).width('92%')
       Text('着色器缓存: ' + (this.shaderCacheInfo.length > 0 ? this.shaderCacheInfo : '...'))
         .fontSize(12).fontColor('#C8A560')
+      if (this.gameDirStatus.length > 0) {
+        Text(this.gameDirStatus).fontSize(11).fontColor('#C8A560')
+      }
       Text(this.status).fontSize(10).opacity(0.6).maxLines(2).height(26).width('92%')
 
       Row({ space: 8 }) {
