@@ -75,6 +75,13 @@ interface ChoiceVal {
   value: string;
   label: string;
 }
+// 滑动镜头触点采样（对齐安卓 TouchPad.Finger 的 camera 分支）
+interface CameraFinger {
+  lastX: number;
+  lastY: number;
+  lastT: number;
+  axes: number;  // cameraSwipe 返回的 direct 轴掩码（bit0=x，bit1=y）
+}
 
 const SECTION_NAMES: string[] = ['显示', '图形', '帧生成', '性能', '调试', '多人', 'MOD', '存档', '触控', '手柄'];
 
@@ -357,6 +364,14 @@ struct Index {
   private wheelLX: number = 0;
   private wheelLY: number = 0;
   private wheelTimer: number = -1;
+  // ---- 滑动镜头（对齐安卓 TouchPad.cameraSwipe：右半屏空白拖动转镜头）----
+  @State private cameraSwipeOn: boolean = true;  // 'controles'/camera_swipe，默认开
+  private surfW: number = 0;                     // XComponent 宽高（vp），onAreaChange 更新
+  private surfH: number = 0;
+  private camFingers: Map<number, CameraFinger> = new Map<number, CameraFinger>();
+  private camRx: number = 0;                     // 平滑右摇杆（屏幕系，y 向下为正；setStick 前取反）
+  private camRy: number = 0;
+  private camStopTimer: number = -1;             // 70ms 无滑动 → 右摇杆回中（安卓 cameraStop）
   private wireTimers: number[] = [];  // 'done/total' while the runtime warms pipelines
 
   aboutToAppear(): void {
@@ -1181,23 +1196,30 @@ struct Index {
             this.onSurface();
             try { this.getUIContext().getFocusController().requestFocus('mhrise_surface'); } catch (e) { /* ignore */ }
           })
-          .onAreaChange((o: Area, n: Area) => { this.onSurface(); })
+          .onAreaChange((o: Area, n: Area) => {
+            this.surfW = this.areaLen(n.width);
+            this.surfH = this.areaLen(n.height);
+            this.onSurface();
+          })
           .onDestroy(() => {
             this.surfaceId = 'not-created';
             this.startedSid = '';
             mhrise.setSurface('');
           })
-          // Touch -> NnsdkInput.touch_* (state: 1 down, 0 up, 2 cancel).
+          // 多指触控：右半屏空白触点归滑动镜头（cameraSwipe），其余触点逐指送 setTouchEx
+          // （面板触控状态：1 down，3 move，0 up，2 cancel —— 安卓 touch_point 语义）。
           .onTouch((event: TouchEvent) => {
-            const t = event.touches[0];
-            if (t === undefined) return;
-            let st: number = 0;
-            if (event.type === TouchType.Down) st = 1;
-            else if (event.type === TouchType.Up) st = 0;
-            else if (event.type === TouchType.Cancel) st = 2;
-            else if (event.type === TouchType.Move) st = 0;
-            else return;
-            try { mhrise.setTouch(t.x, t.y, st); } catch (e) { /* native not loaded */ }
+            const now: number = Date.now();
+            const pts: TouchObject[] = event.changedTouches.length > 0 ? event.changedTouches : event.touches;
+            if (event.type === TouchType.Down) {
+              for (const t of pts) this.onTouchPoint(t, now, 0);
+            } else if (event.type === TouchType.Move) {
+              for (const t of event.touches) this.onTouchPoint(t, now, 1);
+            } else if (event.type === TouchType.Up) {
+              for (const t of pts) this.onTouchPoint(t, now, 2);
+            } else if (event.type === TouchType.Cancel) {
+              for (const t of pts) this.onTouchPoint(t, now, 3);
+            }
           })
           .onKeyEvent((event: KeyEvent): boolean => {
             const bit = this.keyToNpad(event.keyCode);
@@ -1724,6 +1746,12 @@ struct Index {
                   .selectedColor('#C49646')
                   .onChange((v: boolean) => { this.wireOn = v; this.padPref('touch_wire', v ? '1' : '0'); })
               }.width('100%').height(34)
+              Row() {
+                Text('滑动镜头（右半屏空白处拖动）').fontSize(13).fontColor('#F0E4C8').layoutWeight(1)
+                Toggle({ type: ToggleType.Switch, isOn: this.cameraSwipeOn })
+                  .selectedColor('#C49646')
+                  .onChange((v: boolean) => { this.cameraSwipeOn = v; this.padPref('camera_swipe', v ? '1' : '0'); })
+              }.width('100%').height(34)
               Divider().color('#55C49646')
               Text('布局编辑').fontSize(12).fontColor('#E2B65C').width('100%')
               Row({ space: 6 }) {
@@ -1832,6 +1860,7 @@ struct Index {
       const ws = await store.get('touch_wheel', '1') as string;
       const wr = await store.get('touch_wire', '0') as string;
       const vb = await store.get('vibracion', '0') as string;
+      const cs = await store.get('camera_swipe', '1') as string;
       this.sprintOn = sp !== '0';
       this.runLockOn = rl !== '0';
       this.wheelSlideOn = ws !== '0';
@@ -1840,8 +1869,95 @@ struct Index {
       this.padScale = Number(sc);
       this.padDead = Number(dz);
       this.showDpad = dp !== '0';
+      this.cameraSwipeOn = cs !== '0';
       this.vibLevel = Math.min(3, Math.max(0, Number(vb)));
     } catch (e) { /* ignore */ }
+  }
+
+  // ---- 滑动镜头（移植安卓 TouchPad.swipe/cameraSwipe 链路）----
+  // 安卓 directCameraAllowed()：游戏处于 HUNT_HUD|VILLAGE 且不在 MENU|ITEM_POUCH|LOADING。
+  // gameTouchState 暂返 0（runtime 未编触控状态栈）→ 走平滑右摇杆回退路径，与安卓同款降级。
+  private camEligible(): boolean {
+    if (!this.cameraSwipeOn) return false;
+    let st: number = 0;
+    try { st = mhrise.gameTouchState(); } catch (e) { /* native not loaded */ }
+    return (st & 34) !== 0 && (st & 81) === 0;  // HuntHud=2|Village=32；Menu=1|ItemPouch=16|Loading=64
+  }
+
+  private areaLen(v: Length): number {
+    if (typeof v === 'number') return v;
+    if (typeof v === 'string') {
+      const n: number = parseFloat(v);
+      return Number.isNaN(n) ? 0 : n;
+    }
+    return 0;
+  }
+
+  // 右半屏空白处按下 → 归滑动镜头；返回 false 表示该触点仍走面板触控通道
+  private camFingerDown(id: number, x: number, y: number, t: number): boolean {
+    if (!this.cameraSwipeOn || this.surfW <= 0 || x <= this.surfW * 0.5) return false;
+    this.camFingers.set(id, { lastX: x, lastY: y, lastT: t, axes: 0 });
+    return true;
+  }
+
+  private camSwipeMove(f: CameraFinger, x: number, y: number, t: number): void {
+    const h: number = this.surfH;
+    if (h <= 0) return;
+    const mx: number = x - f.lastX;
+    const my: number = y - f.lastY;
+    const eligible: boolean = this.camEligible();
+    let mask: number = 0;
+    try { mask = mhrise.cameraSwipe(mx / h, -my / h, eligible) & 3; } catch (e) { /* native not loaded */ }
+    f.axes = mask;
+    const dt: number = Math.max(t - f.lastT, 4) / 1000;
+    const gain: number = 2.0 / h;
+    const vx: number = Math.max(-1, Math.min(1, mx / dt * gain));
+    const vy: number = Math.max(-1, Math.min(1, my / dt * gain));
+    if ((mask & 1) === 0) this.camRx = this.camRx * 0.4 + vx * 0.6; else this.camRx = 0;
+    if (vy * this.camRy < 0) this.camRy = 0;  // 俯仰反向时不平滑穿越旧方向（安卓同款）
+    if ((mask & 2) === 0) this.camRy = this.camRy * 0.4 + vy * 0.6; else this.camRy = 0;
+    f.lastX = x;
+    f.lastY = y;
+    f.lastT = t;
+    this.camArmStop();
+    try { mhrise.setStick(1, this.camRx, -this.camRy); } catch (e) { /* native not loaded */ }
+  }
+
+  private camFingerUp(): void {
+    // 抬手后若无滑动触点：清 direct 轴掩码并丢弃队列动作（安卓 cameraSwipe(0,0,false)）
+    if (this.camFingers.size === 0) {
+      try { mhrise.cameraSwipe(0, 0, false); } catch (e) { /* native not loaded */ }
+    }
+    this.camArmStop();
+  }
+
+  // 70ms 无滑动 → 右摇杆回中（安卓 cameraStop）
+  private camArmStop(): void {
+    if (this.camStopTimer >= 0) clearTimeout(this.camStopTimer);
+    this.camStopTimer = setTimeout(() => {
+      this.camStopTimer = -1;
+      this.camRx = 0;
+      this.camRy = 0;
+      try { mhrise.setStick(1, 0, 0); } catch (e) { /* native not loaded */ }
+    }, 70);
+  }
+
+  private sendTouchEx(id: number, x: number, y: number, st: number): void {
+    try { mhrise.setTouchEx(id, x, y, st); } catch (e) { /* native not loaded */ }
+  }
+
+  private onTouchPoint(t: TouchObject, now: number, kind: number): void {
+    // kind: 0 down, 1 move, 2 up, 3 cancel
+    if (kind === 0) {
+      if (!this.camFingerDown(t.id, t.x, t.y, now)) this.sendTouchEx(t.id, t.x, t.y, 1);
+    } else if (kind === 1) {
+      const f: CameraFinger | undefined = this.camFingers.get(t.id);
+      if (f !== undefined) this.camSwipeMove(f, t.x, t.y, now);
+      else this.sendTouchEx(t.id, t.x, t.y, 3);
+    } else {
+      if (this.camFingers.delete(t.id)) this.camFingerUp();
+      else this.sendTouchEx(t.id, t.x, t.y, kind === 3 ? 2 : 0);
+    }
   }
 
   // ---- 实体手柄映射（mhr.ini map_<键>；native GpButton 启动时读取）----

@@ -12,6 +12,11 @@ export const setInputEnabled: (enabled: boolean) => void; // false -> cfg.input 
 export const setButton: (bit: number, down: boolean) => void; // latch ~60ms on down
 export const setStick: (pair: 0 | 1, x: number, y: number) => void; // x,y in [-1,1], y up positive; pair 0=left, 1=right (writes sticks[pair*2], sticks[pair*2+1])
 export const setTouch: (x: number, y: number, state: 0 | 1 | 2) => void; // x,y in window pixels; 1=down, 0=move/up, 2=cancel
+export const setTouchEx: (id: number, x: number, y: number, state: 0 | 1 | 2 | 3) => void; // per-finger panel touch; 3=move (keeps state 1), 0=up, 2=cancel
+
+// Deep-touch base (Android GameActivity.cameraSwipe/gameTouchState semantics).
+export const cameraSwipe: (dx: number, dy: number, eligible: boolean) => number; // normalized drag (screen-height units, y up positive); returns fresh direct-axis mask (bit0 x, bit1 y), 0 when the runtime lacks the module
+export const gameTouchState: () => number; // rise_touch::State bits (Menu=1, HuntHud=2, ItemPouch=16, Village=32, Loading=64...); 0 while the OHOS runtime lacks the touch-state stack
 
 // Text input bridge — hidden ArkTS TextInput <-> NnsdkText (nn::swkbd).
 export const isTextInput: () => number; // 1 while nnsdk awaits text (show hidden TextInput), else 0

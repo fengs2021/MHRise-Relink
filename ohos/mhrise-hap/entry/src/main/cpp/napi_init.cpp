@@ -9,6 +9,7 @@
 #include <unistd.h>
 
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
@@ -92,6 +93,24 @@ inline void Trace(const char* stage, const std::string& detail = {}) {
         close(fd);
     }
     LOGI("%{public}s %{public}s", stage, detail.c_str());
+}
+
+// ---- Deep-touch base: camera_swipe drag transport (exported by libnier.so) --------------
+// Android feeds these same entries from GameActivity JNI (android_main.cpp
+// nativeCameraSwipe / nativeTouch). Declared weak: when the runtime was built without the
+// module every pointer stays null, cameraSwipe reports mask 0 and the caller keeps its
+// smoothed-stick path — the same degradation as an Android build without RISE_CAMERA_SWIPE.
+// Signatures mirror modules/camera_swipe/native/transport.h and runtime loader/rise_touch.h.
+namespace camera_swipe {
+using Clock = std::chrono::steady_clock;
+unsigned add(double dx, double dy, Clock::time_point now = Clock::now()) __attribute__((weak));
+void set_direct(unsigned mask, Clock::time_point now = Clock::now()) __attribute__((weak));
+unsigned direct_axes(Clock::time_point now = Clock::now()) __attribute__((weak));
+void discard_motion() __attribute__((weak));
+void touch_stick(float x, float y, bool held) __attribute__((weak));
+}  // namespace camera_swipe
+namespace rise_touch {
+unsigned state() __attribute__((weak));  // rise_touch::State bits; not built on OHOS yet
 }
 
 namespace {
@@ -646,6 +665,11 @@ napi_value SetStick(napi_env env, napi_callback_info info) {
     };
     g_input.sticks[pair * 2].store(to_stick(x));
     g_input.sticks[pair * 2 + 1].store(to_stick(y));
+    // Deep-touch base: the swipe's smoothed right stick also feeds camera_swipe, the same
+    // handoff android_main.cpp nativeTouch does (camera_swipe::touch_stick). ArkTS zeroes
+    // axes the module owns before calling, so these are the leftover stick values.
+    if (pair == 1 && camera_swipe::touch_stick)
+        camera_swipe::touch_stick(static_cast<float>(x), static_cast<float>(y), x != 0.0 || y != 0.0);
     napi_value out = nullptr;
     napi_get_undefined(env, &out);
     return out;
@@ -671,6 +695,117 @@ napi_value SetTouch(napi_env env, napi_callback_info info) {
     g_input.touch_state.store(state > 2 ? 2 : state);
     napi_value out = nullptr;
     napi_get_undefined(env, &out);
+    return out;
+}
+
+// ---- Deep-touch base: per-finger touch + camera swipe (Android GameActivity semantics) ----
+
+// Per-finger table for setTouchEx. NnsdkInput keeps ONE panel touch slot (android_main.cpp
+// touch_point): ids stop a second finger's moves from clobbering it, and lifting the tracked
+// finger promotes the oldest still-down one as a fresh panel touch.
+struct ExFinger {
+    int32_t id = -1;     // ArkTS TouchObject.id
+    bool down = false;
+    uint64_t point = 0;  // x low32 | y high32, window pixels — android_main.cpp touch_point()
+};
+ExFinger g_ex_fingers[10];
+int32_t g_ex_active = -1;  // id that currently owns the NnsdkInput touch slot
+
+void ExWriteDown(uint64_t point) {
+    g_input.touch_start.store(point);
+    g_input.touch_last.store(point);
+    g_input.touch_state.store(1);
+    g_input.touch_serial.fetch_add(1);  // last write, as android_main.cpp touch_point()
+}
+
+napi_value SetTouchEx(napi_env env, napi_callback_info info) {
+    size_t argc = 4;
+    napi_value argv[4] = {nullptr};
+    double idd = 0, xd = 0, yd = 0, sd = 0;
+    if (napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr) != napi_ok || argc < 4 ||
+        !NumArg(env, argv[0], &idd) || !NumArg(env, argv[1], &xd) || !NumArg(env, argv[2], &yd) ||
+        !NumArg(env, argv[3], &sd))
+        return ThrowErr(env, "setTouchEx expects (id, x, y, state)");
+    const int32_t id = static_cast<int32_t>(idd);
+    const uint64_t point = (static_cast<uint64_t>(static_cast<uint32_t>(std::lround(yd))) << 32) |
+                           static_cast<uint32_t>(std::lround(xd));
+    const int state = static_cast<int>(sd);
+    if (state < 0 || state > 3) return ThrowErr(env, "setTouchEx state: 0 up, 1 down, 2 cancel, 3 move");
+    ExFinger* slot = nullptr;
+    for (ExFinger& f : g_ex_fingers)
+        if (f.id == id && f.down) { slot = &f; break; }
+    if (!slot) {
+        for (ExFinger& f : g_ex_fingers)
+            if (!f.down) { slot = &f; break; }
+    }
+    if (state == 1) {  // down: a new panel touch (touch_point ACTION_DOWN)
+        if (slot) {
+            slot->id = id;
+            slot->down = true;
+            slot->point = point;
+            g_ex_active = id;
+            ExWriteDown(point);
+        }  // table full (10 fingers): drop, as Android MAX_FINGERS would
+    } else if (state == 3) {  // move: the panel slot only follows the active finger
+        if (slot && slot->down) {
+            slot->point = point;
+            if (g_ex_active == id) g_input.touch_last.store(point);  // state stays 1, ACTION_MOVE
+        }
+    } else if (state == 0 || state == 2) {  // up / cancel (ACTION_UP / ACTION_CANCEL)
+        if (slot && slot->down && slot->id == id) {
+            slot->down = false;
+            slot->id = -1;
+            if (g_ex_active == id) {
+                g_input.touch_last.store(point);
+                g_input.touch_state.store(state == 2 ? 2u : 0u);
+                g_ex_active = -1;
+                for (const ExFinger& f : g_ex_fingers) {  // promote the oldest still-down finger
+                    if (f.down) {
+                        g_ex_active = f.id;
+                        ExWriteDown(f.point);
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    napi_value out = nullptr;
+    napi_get_undefined(env, &out);
+    return out;
+}
+
+napi_value CameraSwipe(napi_env env, napi_callback_info info) {
+    size_t argc = 3;
+    napi_value argv[3] = {nullptr};
+    double dx = 0, dy = 0;
+    bool eligible = false;
+    if (napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr) != napi_ok || argc < 3 ||
+        !NumArg(env, argv[0], &dx) || !NumArg(env, argv[1], &dy) ||
+        napi_get_value_bool(env, argv[2], &eligible) != napi_ok)
+        return ThrowErr(env, "cameraSwipe expects (dx, dy, eligible)");
+    // android_main.cpp nativeCameraSwipe: ineligible drags reset the learned axes and drop
+    // the queued motion; eligible ones accumulate and return the fresh direct-axis mask.
+    unsigned mask = 0;
+    if (camera_swipe::add) {
+        if (!eligible && camera_swipe::set_direct && camera_swipe::discard_motion) {
+            camera_swipe::set_direct(0);
+            camera_swipe::discard_motion();
+        } else if (eligible) {
+            mask = camera_swipe::add(dx, dy) & 3u;
+        }
+    }
+    napi_value out = nullptr;
+    napi_create_uint32(env, mask, &out);
+    return out;
+}
+
+napi_value GameTouchState(napi_env env, napi_callback_info /*info*/) {
+    // Android: nativeTouchState -> rise_touch::state(). The OHOS runtime does not build the
+    // touch-state stack yet, so the weak symbol is null and this reports 0 (no
+    // touch-usable state, callers stay on the stick path) until that stack lands.
+    const unsigned state = rise_touch::state ? rise_touch::state() : 0u;
+    napi_value out = nullptr;
+    napi_create_uint32(env, state, &out);
     return out;
 }
 
@@ -966,6 +1101,9 @@ napi_value Init(napi_env env, napi_value exports) {
         {"setEnv", nullptr, SetEnvVar, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"setStick", nullptr, SetStick, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"setTouch", nullptr, SetTouch, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"setTouchEx", nullptr, SetTouchEx, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"cameraSwipe", nullptr, CameraSwipe, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"gameTouchState", nullptr, GameTouchState, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"isTextInput", nullptr, IsTextInput, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"currentText", nullptr, CurrentText, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"textHeader", nullptr, TextHeader, nullptr, nullptr, nullptr, napi_default, nullptr},

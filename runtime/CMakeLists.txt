@@ -249,3 +249,14 @@ target_include_directories(nier PRIVATE ${GLUE})
 target_include_directories(nier PRIVATE "${CMAKE_CURRENT_LIST_DIR}/../modules")
 target_link_libraries(nier PRIVATE loader_core adrenotools android log dl)
 target_link_options(nier PRIVATE -u ANativeActivity_onCreate)
+
+# OHOS port: the deep-touch base ships camera_swipe's drag transport alone (libnier.so),
+# so the NAPI shell can feed the same entry points android_main.cpp's JNI does. The Lua
+# hook (module.cpp + tdb_lua.cpp install) stays Android/MHRISE_LUA_DEBUG: every axis the
+# hook has not learned returns mask 0 and keeps the caller's smoothed-stick path, exactly
+# like an Android build without the module. Android release builds are untouched.
+if(OHOS_SDK_NATIVE AND NOT MHRISE_LUA_DEBUG
+   AND EXISTS "${CMAKE_CURRENT_LIST_DIR}/../modules/camera_swipe/native/transport.cpp")
+  target_sources(nier PRIVATE ../modules/camera_swipe/native/transport.cpp)
+  target_compile_definitions(nier PRIVATE RISE_CAMERA_SWIPE)
+endif()
