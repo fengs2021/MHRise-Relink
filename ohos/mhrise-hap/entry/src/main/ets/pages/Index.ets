@@ -238,6 +238,11 @@ const PAD_GEOM: PadGeom[] = [
   { label: '▶', x: 172, y: 244, w: 44, h: 44 }
 ];
 
+// 触控手势参数（对齐安卓 touch.patch 的 layout1219 默认值）
+const SPRINT_DISTANCE: number = 170;  // 冲刺触发行程 %
+const WIRE_LEAD: number = 70;         // 引线首拍延迟 ms（ZL 先出，随后 ZL+键）
+const WHEEL_RING: number = 210;       // 滑动轮盘半径 vp
+
 @Entry
 @Component
 struct Index {
@@ -286,7 +291,28 @@ struct Index {
   @State private showDpad: boolean = true;
   @State private mapValues: string[] = [];
   @State private editLayout: boolean = false;
-  @State private layoutPos: LayoutPos[] = [];  // 'done/total' while the runtime warms pipelines
+  @State private layoutPos: LayoutPos[] = [];
+  // ---- 手势：单指冲刺 / 滑动轮盘 / ZL 引线（对齐安卓 TouchPad）----
+  @State private sprintOn: boolean = true;
+  @State private runLockOn: boolean = true;
+  @State private wheelSlideOn: boolean = true;
+  @State private wireOn: boolean = false;
+  @State private sprintLocked: boolean = false;
+  @State private wheelOpen: boolean = false;
+  @State private wheelSector: number = -1;
+  private sprint: boolean = false;
+  private sprintArmed: boolean = false;
+  private wheelReady: boolean = false;
+  private wheelSelecting: boolean = false;
+  private wheelCancelled: boolean = false;
+  private wheelWX: number = 0;
+  private wheelWY: number = 0;
+  private wheelX0: number = 0;
+  private wheelY0: number = 0;
+  private wheelLX: number = 0;
+  private wheelLY: number = 0;
+  private wheelTimer: number = -1;
+  private wireTimers: number[] = [];  // 'done/total' while the runtime warms pipelines
 
   aboutToAppear(): void {
     this.ctx = getContext(this) as common.UIAbilityContext;
@@ -620,13 +646,112 @@ struct Index {
     this.stickY = Math.abs(y) > 0 ? (Math.abs(y) - dz * (Math.abs(y) / (len > 0 ? len : 1))) / span * (y < 0 ? -1 : 1) : 0;
     if (this.stickX > 1) this.stickX = 1; else if (this.stickX < -1) this.stickX = -1;
     if (this.stickY > 1) this.stickY = 1; else if (this.stickY < -1) this.stickY = -1;
-    try { mhrise.setStick(0, this.stickX, this.stickY); } catch (e) { /* ignore */ }
+    // 游戏侧 Y 正方向朝上（host.h），屏幕 Y 朝下：发送取反。
+    try { mhrise.setStick(0, this.stickX, -this.stickY); } catch (e) { /* ignore */ }
+    // 单指冲刺（TouchPad sprint）：前推过阈值进入，回程 68% 或横偏退出；
+    // runLock：推满且几乎纯向前时武装，抬手后锁跑。
+    if (this.sprintOn) {
+      const travel = (-y) * 0.8;
+      const th = SPRINT_DISTANCE / 100;
+      const next = this.sprint
+        ? (travel >= th * 0.68 && Math.abs(x) < -y * 1.75)
+        : (travel >= th && Math.abs(x) < -y * 0.80);
+      this.sprintArmed = this.runLockOn && next && travel >= th + 0.5 && Math.abs(x) < -y * 0.40;
+      if (next !== this.sprint) {
+        this.sprint = next;
+        if (this.sprint) this.press(NPAD_R); else this.release(NPAD_R);
+      }
+    }
   }
 
   private releaseStick(): void {
     this.leftStickDown = false;
+    // 抬手：runLock 武装过则锁定前推（游戏继续收到前推），下一次触摸摇杆解除。
+    if (this.sprint) { this.sprint = false; this.release(NPAD_R); }
+    this.sprintLocked = this.runLockOn && this.sprintArmed;
+    this.sprintArmed = false;
     this.stickX = 0; this.stickY = 0;
-    try { mhrise.setStick(0, 0, 0); } catch (e) { /* ignore */ }
+    try { mhrise.setStick(0, 0, this.sprintLocked ? 1 : 0); } catch (e) { /* ignore */ }
+  }
+
+  // ---- 滑动道具轮盘（按住 L 滑动，抬手朝扇区给右摇杆脉冲）----
+  private beginWheel(e: TouchEvent): void {
+    if (!this.wheelSlideOn) return;
+    const g = this.padGeom('L');
+    this.wheelLX = this.padX('L', g.x) + g.w / 2;
+    this.wheelLY = this.padY('L', g.y) + g.h / 2;
+    this.wheelX0 = e.touches[0].x;
+    this.wheelY0 = e.touches[0].y;
+    this.wheelCancelled = false;
+    this.wheelSector = -1;
+    this.wheelWX = 0; this.wheelWY = 0;
+    this.wheelOpen = true;
+    this.wheelSelecting = false;
+    this.wheelReady = false;
+    this.wheelTimer = setTimeout(() => { this.wheelReady = true; }, 65);
+  }
+
+  private aimWheel(px: number, py: number): void {
+    if (!this.wheelOpen || this.wheelCancelled) return;
+    if (Math.hypot(px - this.wheelLX, py - this.wheelLY) > WHEEL_RING) {
+      // 出圈：取消（安卓同款，视为误触，L 抬起）
+      this.wheelCancelled = true;
+      this.wheelSector = -1; this.wheelWX = 0; this.wheelWY = 0;
+      this.wheelOpen = false; this.wheelReady = false; this.wheelSelecting = false;
+      return;
+    }
+    if (Math.hypot(px - this.wheelX0, py - this.wheelY0) < 24) return;
+    const dx = px - this.wheelLX, dy = py - this.wheelLY;
+    const d = Math.hypot(dx, dy);
+    if (d < WHEEL_RING * 0.16) return;
+    const step = Math.PI / 4;
+    const next = Math.round(Math.atan2(dy, dx) / step) & 7;
+    if (next === this.wheelSector) return;
+    this.wheelSector = next;
+    this.wheelSelecting = true;
+    this.wheelWX = Math.cos(step * next);
+    this.wheelWY = Math.sin(step * next);
+  }
+
+  private endWheel(): void {
+    if (!this.wheelOpen) return;
+    if (this.wheelCancelled || (!this.wheelSelecting && !this.wheelReady)) { this.stopWheel(); return; }
+    if (this.wheelSelecting && this.wheelReady) {
+      // 提交：右摇杆朝所选扇区倾斜一个脉冲（游戏 Y 向上，取反）
+      try { mhrise.setStick(1, this.wheelWX, -this.wheelWY); } catch (e) { /* ignore */ }
+      this.wheelTimer = setTimeout(() => {
+        try { mhrise.setStick(1, 0, 0); } catch (e0) { /* ignore */ }
+        this.stopWheel();
+      }, 180);
+    } else {
+      // 未选中即中点确认：保持片刻后关闭
+      this.wheelTimer = setTimeout(() => { this.stopWheel(); }, 95);
+    }
+  }
+
+  private stopWheel(): void {
+    if (this.wheelTimer >= 0) { clearTimeout(this.wheelTimer); this.wheelTimer = -1; }
+    this.wheelOpen = false;
+    this.wheelReady = false;
+    this.wheelSelecting = false;
+    this.wheelSector = -1;
+    this.wheelWX = 0; this.wheelWY = 0;
+  }
+
+  // ---- ZL 引线组合（一键组合技）：按下先出 ZL，WIRE_LEAD 后补上本键，抬手后按最短时长收尾 ----
+  private beginWire(label: string, bit: number): void {
+    try { mhrise.setButton(NPAD_ZL, true); } catch (e) { /* ignore */ }
+    const t1 = setTimeout(() => { try { mhrise.setButton(bit, true); } catch (e0) { /* ignore */ } }, WIRE_LEAD);
+    const t2 = setTimeout(() => { try { mhrise.setButton(bit, false); } catch (e1) { /* ignore */ } }, WIRE_LEAD + 100);
+    const t3 = setTimeout(() => { try { mhrise.setButton(NPAD_ZL, false); } catch (e2) { /* ignore */ } }, WIRE_LEAD + 145);
+    this.wireTimers.push(t1, t2, t3);
+  }
+
+  private padGeom(label: string): PadGeom {
+    for (const g of PAD_GEOM) {
+      if (g.label === label) return g;
+    }
+    return { label: label, x: 0, y: 0, w: 44, h: 44 };
   }
 
   private press(bit: number): void {
@@ -696,6 +821,16 @@ struct Index {
           }
           return;
         }
+        if (label === 'L' && this.wheelSlideOn) {
+          if (e.type === TouchType.Down) { this.press(bit); this.beginWheel(e); }
+          else if (e.type === TouchType.Move && this.wheelOpen) this.aimWheel(e.touches[0].x, e.touches[0].y);
+          else if (e.type === TouchType.Up || e.type === TouchType.Cancel) { this.release(bit); this.endWheel(); }
+          return;
+        }
+        if (this.wireOn && (label === 'A' || label === 'X' || label === 'B')) {
+          if (e.type === TouchType.Down) this.beginWire(label, bit);
+          return;
+        }
         if (e.type === TouchType.Down) this.press(bit);
         else if (e.type === TouchType.Up || e.type === TouchType.Cancel) this.release(bit);
       })
@@ -716,6 +851,7 @@ struct Index {
       if (t === undefined) return;
       if (e.type === TouchType.Down) {
         this.leftStickDown = true;
+        if (this.sprintLocked) this.sprintLocked = false;
         this.updateStick(t.x - this.stickCenterX, t.y - this.stickCenterY);
       } else if (e.type === TouchType.Move && this.leftStickDown) {
         this.updateStick(t.x - this.stickCenterX, t.y - this.stickCenterY);
@@ -753,6 +889,39 @@ struct Index {
         this.PadBtn('▼', NPAD_DDOWN, 124, 288, 44, 44, 18)
         this.PadBtn('◀', NPAD_DLEFT, 76, 244, 44, 44, 18)
         this.PadBtn('▶', NPAD_DRIGHT, 172, 244, 44, 44, 18)
+      }
+      if (this.wheelOpen) {
+        Stack() {
+          Circle({ width: WHEEL_RING * 2, height: WHEEL_RING * 2 })
+            .fill('#22000000')
+            .stroke('#99C8A560')
+            .strokeWidth(2)
+          if (this.wheelSector >= 0) {
+            Circle({ width: 18, height: 18 })
+              .fill('#FFDF9F')
+              .position({
+                x: WHEEL_RING + Math.cos(this.wheelSector * Math.PI / 4) * WHEEL_RING - 9,
+                y: WHEEL_RING + Math.sin(this.wheelSector * Math.PI / 4) * WHEEL_RING - 9
+              })
+          }
+        }
+        .width(WHEEL_RING * 2)
+        .height(WHEEL_RING * 2)
+        .position({
+          x: this.wheelLX - WHEEL_RING,
+          y: Math.max(this.wheelLY, WHEEL_RING) - WHEEL_RING
+        })
+        .hitTestBehavior(HitTestMode.None)
+      }
+      if (this.sprintLocked) {
+        Text('LOCK')
+          .fontSize(11)
+          .fontColor('#FFDF9F')
+          .backgroundColor('#992A1E1E')
+          .borderRadius(6)
+          .padding({ left: 6, right: 6, top: 2, bottom: 2 })
+          .position({ x: this.stickCenterX - 24, y: this.stickCenterY - 96 })
+          .hitTestBehavior(HitTestMode.None)
       }
     }
     .width('100%')
@@ -1217,6 +1386,32 @@ struct Index {
                   .onChange((v: boolean) => { this.showDpad = v; this.padPref('show_dpad', v ? '1' : '0'); })
               }.width('100%').height(34)
               Divider().color('#55C8A560')
+              Text('手势（对齐安卓触屏版）').fontSize(12).fontColor('#FFDF9F').width('100%')
+              Row() {
+                Text('单指冲刺（前推摇杆自动按住 R）').fontSize(13).fontColor('#E8D8B0').layoutWeight(1)
+                Toggle({ type: ToggleType.Switch, isOn: this.sprintOn })
+                  .selectedColor('#C8A560')
+                  .onChange((v: boolean) => { this.sprintOn = v; this.padPref('touch_sprint', v ? '1' : '0'); })
+              }.width('100%').height(34)
+              Row() {
+                Text('跑动锁定（抬手继续跑）').fontSize(13).fontColor('#E8D8B0').layoutWeight(1)
+                Toggle({ type: ToggleType.Switch, isOn: this.runLockOn })
+                  .selectedColor('#C8A560')
+                  .onChange((v: boolean) => { this.runLockOn = v; this.padPref('touch_runlock', v ? '1' : '0'); })
+              }.width('100%').height(34)
+              Row() {
+                Text('滑动道具轮盘（按住 L 滑动）').fontSize(13).fontColor('#E8D8B0').layoutWeight(1)
+                Toggle({ type: ToggleType.Switch, isOn: this.wheelSlideOn })
+                  .selectedColor('#C8A560')
+                  .onChange((v: boolean) => { this.wheelSlideOn = v; this.padPref('touch_wheel', v ? '1' : '0'); })
+              }.width('100%').height(34)
+              Row() {
+                Text('ZL 引线组合（A/X/B 一键组合技）').fontSize(13).fontColor('#E8D8B0').layoutWeight(1)
+                Toggle({ type: ToggleType.Switch, isOn: this.wireOn })
+                  .selectedColor('#C8A560')
+                  .onChange((v: boolean) => { this.wireOn = v; this.padPref('touch_wire', v ? '1' : '0'); })
+              }.width('100%').height(34)
+              Divider().color('#55C8A560')
               Text('布局编辑').fontSize(12).fontColor('#FFDF9F').width('100%')
               Row({ space: 6 }) {
                 this.Chip(this.editLayout ? '拖动按键中…' : '编辑布局', this.editLayout, () => {
@@ -1319,6 +1514,14 @@ struct Index {
       const sc = await store.get('tamano', '100') as string;
       const dz = await store.get('zona_tactil', '8') as string;
       const dp = await store.get('show_dpad', '1') as string;
+      const sp = await store.get('touch_sprint', '1') as string;
+      const rl = await store.get('touch_runlock', '1') as string;
+      const ws = await store.get('touch_wheel', '1') as string;
+      const wr = await store.get('touch_wire', '0') as string;
+      this.sprintOn = sp !== '0';
+      this.runLockOn = rl !== '0';
+      this.wheelSlideOn = ws !== '0';
+      this.wireOn = wr === '1';
       this.padOpacity = Number(op);
       this.padScale = Number(sc);
       this.padDead = Number(dz);
