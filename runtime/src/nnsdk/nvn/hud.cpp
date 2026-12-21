@@ -211,6 +211,7 @@ public:
     }
     void record(Uploads& uploads, VkCommandBuffer cmd, VkImage image, VkExtent2D extent, VkFormat format) {
         uploads.panel.reset();
+        load_hud_cfg();
         // The counter goes off with no_fps in mhr.ini (live, as always) or from the panel, which writes that same line:
         // the choice also holds the next time the game opens.
         if (const bool file = NVN_FLAG("no_fps"); !flag_seen_ || file != flag_) flag_seen_ = true, flag_ = hidden_ = file;
@@ -234,26 +235,35 @@ public:
         metrics.power = !NVN_FLAG("no_hud_power");
 #endif
         if (metrics.frame_time || metrics.cpu || metrics.gpu || metrics.ram || metrics.heat || metrics.power || shaders) {
-            if (extent.width >= kX + kStatsW && extent.height >= kY + kStatsH &&
-                reserve(uploads.counter, kStatsW, kStatsH)) {
-                sample(now, metrics.gpu);
-                uint32_t bw = 0, bh = 0;
-                draw_stats(bgra, &bw, &bh, metrics);
+            sample(now, metrics.gpu);
+            uint32_t bw = 0, bh = 0;
+            draw_stats(bgra, &bw, &bh, metrics);
+            int sw = 0, sh = 0;
+            const uint32_t* src = scaled_rgba(pixels_, kStatsW, bw, bh, &sw, &sh);
+            const int ox = kX + hud_x_, oy = kY + hud_y_;
+            if (extent.width >= ox + sw && extent.height >= oy + sh && reserve(uploads.counter, sw, sh)) {
                 VkBufferImageCopy region{};
-                region.bufferRowLength = kStatsW;
-                region.bufferImageHeight = kStatsH;
+                region.bufferRowLength = sw;
+                region.bufferImageHeight = sh;
                 region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-                region.imageOffset = {kX, kY, 0};
-                region.imageExtent = {bw, bh, 1};
-                record_counter(uploads, cmd, image, extent, format, region, true, bgra);
+                region.imageOffset = {ox, oy, 0};
+                region.imageExtent = {static_cast<uint32_t>(sw), static_cast<uint32_t>(sh), 1};
+                record_counter(uploads, cmd, image, extent, format, region, true, bgra, src, sw);
             }
-        } else if (!hidden_ && extent.width >= kX + kW && extent.height >= kY + kH && reserve(uploads.counter, kW, kH)) {
+        } else if (!hidden_) {
             draw(bgra);
-            VkBufferImageCopy region{};
-            region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-            region.imageOffset = {kX, kY, 0};
-            region.imageExtent = {kW, kH, 1};
-            record_counter(uploads, cmd, image, extent, format, region, false, bgra);
+            int sw = 0, sh = 0;
+            const uint32_t* src = scaled_rgba(pixels_, kW, kW, kH, &sw, &sh);
+            const int ox = kX + hud_x_, oy = kY + hud_y_;
+            if (extent.width >= ox + sw && extent.height >= oy + sh && reserve(uploads.counter, sw, sh)) {
+                VkBufferImageCopy region{};
+                region.bufferRowLength = sw;
+                region.bufferImageHeight = sh;
+                region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+                region.imageOffset = {ox, oy, 0};
+                region.imageExtent = {static_cast<uint32_t>(sw), static_cast<uint32_t>(sh), 1};
+                record_counter(uploads, cmd, image, extent, format, region, false, bgra, src, sw);
+            }
         }
         record_panel(uploads, cmd, image, extent, bgra, now);
     }
@@ -262,15 +272,42 @@ private:
     // Horizontal layout scans the glyphs twice. Keep those reads off potentially uncached Vulkan upload memory.
     static_assert(kW * kH <= kStatsW * kStatsH);
     uint32_t pixels_[kStatsW * kStatsH]{};
+    // Position/size of the overlay (mhr.ini: hud_x / hud_y in swapchain pixels on top of the 8,8 corner, hud_scale in
+    // percent 50..200). Read once, so a change needs a restart; scaling is nearest-neighbour here into scaled_.
+    int hud_x_ = 0, hud_y_ = 0, hud_scale_ = 100;
+    bool hud_cfg_read_ = false;
+    std::vector<uint32_t> scaled_;
+    void load_hud_cfg() {
+        if (hud_cfg_read_) return;
+        hud_cfg_read_ = true;
+        hud_x_ = static_cast<int>(nnsdk::ini::number("hud_x"));
+        hud_y_ = static_cast<int>(nnsdk::ini::number("hud_y"));
+        const int s = static_cast<int>(nnsdk::ini::number("hud_scale"));
+        hud_scale_ = s <= 0 ? 100 : std::clamp(s, 50, 200);
+    }
+    // Native pixels (rowStride apart) scaled by hud_scale_ into scaled_ (contiguous, *sw wide). At 100% with a
+    // matching stride it returns the source untouched.
+    const uint32_t* scaled_rgba(const uint32_t* src, int rowStride, int bw, int bh, int* sw, int* sh) {
+        if (hud_scale_ == 100 && rowStride == bw) { *sw = bw; *sh = bh; return src; }
+        const int s = hud_scale_;
+        const int w = std::max(1, (bw * s + 50) / 100), h = std::max(1, (bh * s + 50) / 100);
+        scaled_.resize(size_t(w) * h);
+        for (int y = 0; y < h; y++) {
+            const int sy = std::min(bh - 1, y * 100 / s);
+            const uint32_t* srow = src + size_t(sy) * rowStride;
+            uint32_t* drow = scaled_.data() + size_t(y) * w;
+            for (int x = 0; x < w; x++) drow[x] = srow[std::min(bw - 1, x * 100 / s)];
+        }
+        *sw = w; *sh = h; return scaled_.data();
+    }
     void record_counter(Uploads& uploads, VkCommandBuffer cmd, VkImage image, VkExtent2D extent, VkFormat format,
-                        VkBufferImageCopy region, bool stats, bool bgra) {
+                        VkBufferImageCopy region, bool stats, bool bgra, const uint32_t* src, uint32_t srcStride) {
         Buffer& b = *uploads.counter;
 #if __has_include("performance_hud/performance_hud.h")
         if (performance_hud::record(uploads.performance, cmd, image, extent, format,
-                pixels_, b.size, region, stats, bgra)) return;
+                const_cast<uint32_t*>(src), b.size, region, stats, bgra)) return;
 #endif
-        const uint32_t stride = region.bufferRowLength ? region.bufferRowLength : region.imageExtent.width;
-        std::memcpy(b.data, pixels_, sizeof(uint32_t) * stride * region.imageExtent.height);
+        std::memcpy(b.data, src, sizeof(uint32_t) * size_t(srcStride) * region.imageExtent.height);
         overlay_copy(cmd, b, image, region);
     }
     static void overlay_copy(VkCommandBuffer cmd, const Buffer& b, VkImage image, const VkBufferImageCopy& region) {

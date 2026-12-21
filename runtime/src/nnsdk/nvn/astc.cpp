@@ -105,7 +105,10 @@ void writer() {
 
 bool wanted() {
     static const bool yes = [] {
-        if (!NVN_FLAG("bc_astc")) return false;
+        // On by default where the GPU samples ASTC 4x4 (bc_astc = 0 in mhr.ini turns it off): BC1/BC2/BC3/BC7 as
+        // uncompressed RGBA8 cost 4-8x the memory and a CPU decode per level on the submit thread, which is what makes
+        // the first load slow on a GPU without BC. See astc.h.
+        if (!nnsdk::ini::on_by_default("bc_astc")) return false;
         VkContext* c = vk();
         if (!c) return false;
         for (VkFormat f : {VK_FORMAT_ASTC_4x4_UNORM_BLOCK, VK_FORMAT_ASTC_4x4_SRGB_BLOCK}) {

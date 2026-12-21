@@ -64,6 +64,7 @@ interface FlagItem {
   group: string;
   inverted: boolean;
   on: boolean;
+  defaultOn: boolean;   // 默认开（未写 ini 即为开），关闭时写 '0' 而非删行
 }
 interface FlagDef {
   key: string;
@@ -72,6 +73,7 @@ interface FlagDef {
   group: string;
   inverted: boolean;
   help: string;   // 行帮助文案（抄自安卓 SettingsMenu 的 tr(...) 中文说明；未抄到的为 ''）
+  defaultOn?: boolean;  // 默认开（仅 bc_astc 用）
 }
 interface ChoiceVal {
   value: string;
@@ -148,7 +150,7 @@ const ALL_FLAGS: FlagDef[] = [
   { key: 'finite_colors', help: '', label: '有限浮点颜色', section: 1, group: '', inverted: false },
   { key: 'pack_half_fix', help: '', label: '半精度打包修复', section: 1, group: '', inverted: false },
   { key: 'demote_reorder', help: '', label: '着色器降级重排', section: 1, group: '', inverted: false },
-  { key: 'bc_astc', help: '', label: 'BC 纹理直读', section: 1, group: '', inverted: false },
+  { key: 'bc_astc', help: '把游戏的 BC 压缩纹理在加载时转成 ASTC 4x4（本机 GPU 只认 ASTC，不认 BC）。默认开启：省一半以上显存、加载更快。关闭后改为解压成未压缩 RGBA8，显存翻 4-8 倍，可能更慢。启动时生效。', label: 'BC 纹理转 ASTC', section: 1, group: '', inverted: false, defaultOn: true },
   { key: 'dynamic_state', help: '', label: '扩展动态状态 (启动生效)', section: 1, group: '', inverted: false },
   { key: 'vertex_input_state', help: '', label: '顶点输入动态状态 (启动生效)', section: 1, group: '', inverted: false },
   // 帧生成（2）
@@ -639,6 +641,10 @@ struct Index {
   @State private showSettings: boolean = false;
   @State private menuScale: number = 80;  // 安卓 SettingsMenu scale（menu/escala，60-130，默认 80）
   @State private menuLanguage: string = 'zh';  // 'menu'/language，仅记录偏好（不实现 UI 翻译）
+  // 性能 HUD 位置/字号（写 mhr.ini: hud_x/hud_y/hud_scale，重启 runtime 生效）
+  @State private hudX: number = 0;
+  @State private hudY: number = 0;
+  @State private hudScale: number = 100;
   @State private settingsSection: number = 0;
   @State private flagItems: FlagItem[] = [];   // 全部开关与单选候选（数据驱动渲染）
   @State private warmText: string = '';
@@ -2425,8 +2431,10 @@ struct Index {
     for (const f of ALL_FLAGS) {
       let v = '';
       try { v = mhrise.getIni(f.key); } catch (e) { /* ignore */ }
+      const def = f.defaultOn === true;
+      const base = v.length > 0 ? (v !== '0') : def;   // 未写行：用默认值（bc_astc 默认开）
       items.push({ key: f.key, label: f.label, section: f.section, group: f.group,
-                   inverted: f.inverted, on: (v.length > 0 && v !== '0') !== f.inverted });
+                   inverted: f.inverted, on: base !== f.inverted, defaultOn: def });
     }
     this.flagItems = items;
     void this.loadDebugPrefs();
@@ -2515,12 +2523,13 @@ struct Index {
   toggleFlag(item: FlagItem): void {
     const on = !item.on;
     const write = item.inverted ? !on : on;
-    this.setIniValue(item.key, write ? '1' : '');
+    // 默认开的开关关掉时写 '0'（删行会回到默认开）；其余仍用删行表示关。
+    this.setIniValue(item.key, write ? '1' : (item.defaultOn ? '0' : ''));
     const items = this.flagItems.slice();
     for (let i = 0; i < items.length; i++) {
       if (items[i].key === item.key) {
         items[i] = { key: item.key, label: item.label, section: item.section,
-                     group: item.group, inverted: item.inverted, on: on };
+                     group: item.group, inverted: item.inverted, on: on, defaultOn: item.defaultOn };
       }
     }
     this.flagItems = items;
@@ -2534,7 +2543,7 @@ struct Index {
       const chosen = items[i].key === tag;
       this.setIniValue(items[i].key, chosen ? '1' : '');
       items[i] = { key: items[i].key, label: items[i].label, section: items[i].section,
-                   group: items[i].group, inverted: false, on: chosen };
+                   group: items[i].group, inverted: false, on: chosen, defaultOn: items[i].defaultOn };
     }
     this.flagItems = items;
     // 帧生成算法默认项 = Lossless Scaling（仅目录标记，不是 ini 键；runtime 侧未接）。
@@ -2780,6 +2789,9 @@ struct Index {
     else if (which === 'cancelRadius') { this.cancelRadius = v; this.padPref('cancelRadius', '' + v); }
     else if (which === 'padDeadzone') { this.padDeadzone = v; this.padPref('zona_mando', '' + v); }
     else if (which === 'trigger') { this.trigger = v; this.padPref('gatillo', '' + v); }
+    else if (which === 'hudX') { this.hudX = v; this.setIniValue('hud_x', '' + v); }
+    else if (which === 'hudY') { this.hudY = v; this.setIniValue('hud_y', '' + v); }
+    else if (which === 'hudScale') { this.hudScale = v; this.setIniValue('hud_scale', '' + v); }
   }
 
   // 安卓 header()：金色粗体分区标题 + 1dp 下划线。
@@ -3004,6 +3016,13 @@ struct Index {
               .borderWidth(this.mdp(1))
               .borderColor('#C49646')
               Text('开启后 runtime 每 10 秒写入 perfil 行到 log.txt（需重启生效）。runtime 已有「性能统计」开关，请优先使用该现有项。')
+                .fontSize(this.msp(11)).opacity(0.65).fontColor('#C49646').width('100%')
+              Divider().color('#55C49646')
+              this.SecTitle('性能 HUD 位置 / 字号')
+              this.StepperRow('位置 X', this.hudX, 0, 1000, 10, 'px', 'hudX')
+              this.StepperRow('位置 Y', this.hudY, 0, 500, 10, 'px', 'hudY')
+              this.StepperRow('字号', this.hudScale, 50, 200, 10, '%', 'hudScale')
+              Text('左上角性能监测 HUD 的偏移与缩放。写 mhr.ini 的 hud_x / hud_y / hud_scale（默认 0 / 0 / 100），重启游戏后生效。')
                 .fontSize(this.msp(11)).opacity(0.65).fontColor('#C49646').width('100%')
               Divider().color('#55C49646')
               this.ActionRow('捕获当前帧', '执行',
@@ -3657,6 +3676,15 @@ struct Index {
       this.envKeys = keys;
       const pc = await store.get('perf_csv', '0') as string;
       this.perfCsvOn = pc === '1';
+    } catch (e) { /* ignore */ }
+    // 性能 HUD 位置/字号来自 mhr.ini（0/0/100 为默认）
+    try {
+      const x = Number(mhrise.getIni('hud_x'));
+      const y = Number(mhrise.getIni('hud_y'));
+      const s = Number(mhrise.getIni('hud_scale'));
+      this.hudX = Number.isNaN(x) ? 0 : Math.round(x);
+      this.hudY = Number.isNaN(y) ? 0 : Math.round(y);
+      this.hudScale = Number.isNaN(s) || s <= 0 ? 100 : Math.round(s);
     } catch (e) { /* ignore */ }
   }
 

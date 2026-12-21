@@ -71,6 +71,14 @@ inline bool on(const char* name) {
     return on(read(), name, access((data_dir() + "/" + name).c_str(), F_OK) == 0);
 }
 
+// A switch that is on unless the file names it with a false value (bc_astc: the runtime default). Absent from the
+// file means on; an explicit "0" turns it off.
+inline bool on_by_default(const char* name) {
+    const Values values = read();
+    const auto it = values.find(name);
+    return it == values.end() ? true : truthy(it->second);
+}
+
 // A number from the file (0 when it isn't there or isn't a number).
 inline float number(const char* name) {
     const Values values = read();
