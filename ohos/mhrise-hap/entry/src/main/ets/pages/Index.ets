@@ -676,6 +676,7 @@ struct Index {
   @State private envName: string = '';
   @State private envValue: string = '';
   @State private perfCsvOn: boolean = false;        // 'controles'/perf_csv，默认关
+  @State private perfPresetMsg: string = '';         // 性能预设应用后的提示文本
   // ---- 窗口与触控偏好 ----
   @State private winCutout: boolean = false;
   @State private winBars: boolean = false;
@@ -1574,6 +1575,28 @@ struct Index {
       mhrise.setIni('shadow_half', fast ? '1' : '');
     } catch (e1) { /* ignore */ }
     this.loadSettings();
+  }
+
+  // 性能预设：批量写启动期/立即生效的性能键（键名已在 runtime NVN_FLAG 核对存在）。
+  // perf = 全部 7 键；balanced = 仅 shader_preload + pipeline_threads_3；reset = 全部写空。
+  private applyPerfPreset(kind: string): void {
+    const ALL: string[] = ['shader_preload', 'pipeline_threads_3', 'thread_priority_map',
+                           'async_present', 'gpu_unswizzle', 'fast_textures', 'tight_barriers'];
+    const BALANCED: string[] = ['shader_preload', 'pipeline_threads_3'];
+    let on: string[] = [];
+    if (kind === 'perf') on = ALL;
+    else if (kind === 'balanced') on = BALANCED;
+    for (const k of ALL) {
+      try { mhrise.setIni(k, on.indexOf(k) >= 0 ? '1' : ''); } catch (e) { /* ignore */ }
+    }
+    this.loadSettings();
+    if (kind === 'perf') {
+      this.perfPresetMsg = '已应用「性能优先」（7 项）。启动期读取、下次启动生效：shader_preload、pipeline_threads_3、thread_priority_map；立即生效：async_present、gpu_unswizzle、fast_textures、tight_barriers。';
+    } else if (kind === 'balanced') {
+      this.perfPresetMsg = '已应用「均衡」（shader_preload、pipeline_threads_3）。启动期读取，下次启动生效。';
+    } else {
+      this.perfPresetMsg = '已还原默认：性能预设涉及的 7 个键全部清空。启动期开关下次启动生效。';
+    }
   }
 
   private iniOn(v: string): boolean {
@@ -2948,6 +2971,17 @@ struct Index {
                 this.Chip('流畅 (480p+快速贴图+减阴影)', false, () => { this.applyPreset(true); })
                 this.Chip('还原画质', false, () => { this.applyPreset(false); })
               }.width('100%')
+              Divider().color('#55C49646')
+              this.SecTitle('性能预设')
+              Row({ space: 6 }) {
+                this.Chip('性能优先', false, () => { this.applyPerfPreset('perf'); })
+                this.Chip('均衡', false, () => { this.applyPerfPreset('balanced'); })
+                this.Chip('还原默认', false, () => { this.applyPerfPreset('reset'); })
+              }.width('100%')
+              if (this.perfPresetMsg.length > 0) {
+                Text(this.perfPresetMsg)
+                  .fontSize(this.msp(11)).opacity(0.7).fontColor('#C49646').width('100%')
+              }
             } else if (this.settingsSection === 4) {
               this.ActionRow('Lua / TDB 报告', '打开',
                 '查看 Lua 运行时报告：REFramework 参考、GC 统计与运行时日志（等宽文本）。',
