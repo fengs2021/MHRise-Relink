@@ -12,12 +12,14 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <memory>
 #include <mutex>
 #include <string>
 #include <time.h>
+#include <vector>
 
 // 必须与 runtime/src/nnsdk/host.h 同步 — local mirror of NnsdkInput ABI.
 // build-hap.sh stages only the HAP tree, so runtime headers are not visible here.
@@ -135,6 +137,14 @@ namespace mod_lua {
 void set_menu(bool open) __attribute__((weak));
 bool ui_visible() __attribute__((weak));
 }
+
+// Lua state for the ArkTS MOD UI panel / Lua-TDB report page (runtime loader
+// tdb_lua.cpp: rise_lua_report_text/rise_lua_scripts; mod_ui.cpp: rise_lua_errors).
+// Weak so a runtime built without the Lua stack still loads this NAPI shell: every
+// pointer stays null and the accessors report the "Lua not enabled" text instead.
+std::string rise_lua_report_text() __attribute__((weak));
+std::vector<std::string> rise_lua_scripts() __attribute__((weak));
+std::vector<std::string> rise_lua_errors() __attribute__((weak));
 
 namespace {
 
@@ -1239,6 +1249,59 @@ napi_value RestartGame(napi_env env, napi_callback_info /*info*/) {
     return out;
 }
 
+// ---- Lua state for the MOD UI panel / report page (luaReport/luaScripts/luaErrors) ----
+static std::string JsonStringArray(const std::vector<std::string>& items) {
+    std::string out = "[";
+    for (size_t i = 0; i < items.size(); ++i) {
+        if (i) out += ',';
+        out += '"';
+        for (unsigned char c : items[i]) {
+            if (c == '"') out += "\\\"";
+            else if (c == '\\') out += "\\\\";
+            else if (c == '\n') out += "\\n";
+            else if (c == '\r') out += "\\r";
+            else if (c == '\t') out += "\\t";
+            else if (c < 0x20) { char b[8]; snprintf(b, sizeof(b), "\\u%04x", c); out += b; }
+            else out += static_cast<char>(c);
+        }
+        out += '"';
+    }
+    out += ']';
+    return out;
+}
+
+napi_value LuaReport(napi_env env, napi_callback_info /*info*/) {
+    std::string text = "此版本未启用 Lua";
+    if (&rise_lua_report_text != nullptr) {
+        try { text = rise_lua_report_text(); } catch (...) { text = "此版本未启用 Lua"; }
+    }
+    napi_value out = nullptr;
+    napi_create_string_utf8(env, text.c_str(), text.size(), &out);
+    return out;
+}
+
+napi_value LuaScripts(napi_env env, napi_callback_info /*info*/) {
+    std::vector<std::string> scripts;
+    if (&rise_lua_scripts != nullptr) {
+        try { scripts = rise_lua_scripts(); } catch (...) {}
+    }
+    const std::string json = JsonStringArray(scripts);
+    napi_value out = nullptr;
+    napi_create_string_utf8(env, json.c_str(), json.size(), &out);
+    return out;
+}
+
+napi_value LuaErrors(napi_env env, napi_callback_info /*info*/) {
+    std::vector<std::string> errors;
+    if (&rise_lua_errors != nullptr) {
+        try { errors = rise_lua_errors(); } catch (...) {}
+    }
+    const std::string json = JsonStringArray(errors);
+    napi_value out = nullptr;
+    napi_create_string_utf8(env, json.c_str(), json.size(), &out);
+    return out;
+}
+
 napi_value Init(napi_env env, napi_value exports) {
     napi_property_descriptor desc[] = {
         {"setSurface", nullptr, SetSurface, nullptr, nullptr, nullptr, napi_default, nullptr},
@@ -1270,6 +1333,9 @@ napi_value Init(napi_env env, napi_value exports) {
         {"modsChanged", nullptr, ModsChanged, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"reloadScripts", nullptr, ReloadScripts, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"restartGame", nullptr, RestartGame, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"luaReport", nullptr, LuaReport, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"luaScripts", nullptr, LuaScripts, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"luaErrors", nullptr, LuaErrors, nullptr, nullptr, nullptr, napi_default, nullptr},
     };
     napi_define_properties(env, exports, sizeof(desc) / sizeof(desc[0]), desc);
     return exports;

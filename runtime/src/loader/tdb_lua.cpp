@@ -67,6 +67,12 @@ using namespace rise;
 
 std::mutex report_mutex;
 std::string panel_text;
+#if defined(MHRISE_OHOS)
+// Autorun files loaded into the resident VM, relative to their autorun directory.
+// Guarded by loaded_scripts_mutex; rise_lua_scripts() hands the shell a copy.
+std::mutex loaded_scripts_mutex;
+std::vector<std::string> loaded_scripts;
+#endif
 
 void write_log(int priority, const char *message) {
   __android_log_write(priority, "RiseLua", message);
@@ -548,6 +554,15 @@ bool load_scripts(lua_State *L, const fs::path &directory,
       ok = false;
     } else {
       report(("Loaded " + path.filename().string()).c_str());
+#if defined(MHRISE_OHOS)
+      {
+        std::lock_guard lock(loaded_scripts_mutex);
+        // ponytail: the scan above is non-recursive, so the path relative to the
+        // autorun directory is just the file name. Switch to
+        // path.lexically_relative(autorun_dir) if the scan ever recurses.
+        loaded_scripts.push_back(path.filename().string());
+      }
+#endif
     }
   }
   return ok;
@@ -574,6 +589,12 @@ bool initialize_resident(const Module &main, const fs::path &directory,
   resident_app_entries_failed = false;
   pending_script_directories.clear();
   resident_reload_pending = false;
+#if defined(MHRISE_OHOS)
+  {
+    std::lock_guard lock(loaded_scripts_mutex);
+    loaded_scripts.clear();
+  }
+#endif
   resident_gameplay_modules_pending = bool(resident_frame);
   auto &tdb = *resident_metadata;
   mod_lua::clear_script_errors();
@@ -941,9 +962,7 @@ extern "C" JNIEXPORT jint JNICALL Java_io_github_iamwilmar_mhriseport_ModUi_nati
              : 1;
 }
 
-extern "C" JNIEXPORT jbyteArray JNICALL
-Java_io_github_iamwilmar_mhriseport_SettingsMenu_nativeLuaReport(JNIEnv *env,
-                                                                 jclass) {
+std::string rise_lua_report_text() {
   std::string text = mod_lua::reframework_reference;
   {
     std::unique_lock lua_lock(mod_lua::lua_mutex(), std::try_to_lock);
@@ -962,6 +981,20 @@ Java_io_github_iamwilmar_mhriseport_SettingsMenu_nativeLuaReport(JNIEnv *env,
     std::lock_guard lock(report_mutex);
     text += panel_text;
   }
+  return text;
+}
+
+#if defined(MHRISE_OHOS)
+std::vector<std::string> rise_lua_scripts() {
+  std::lock_guard lock(loaded_scripts_mutex);
+  return loaded_scripts;
+}
+#endif
+
+extern "C" JNIEXPORT jbyteArray JNICALL
+Java_io_github_iamwilmar_mhriseport_SettingsMenu_nativeLuaReport(JNIEnv *env,
+                                                                 jclass) {
+  std::string text = rise_lua_report_text();
   jbyteArray result = env->NewByteArray(static_cast<jsize>(text.size()));
   if (result)
     env->SetByteArrayRegion(result, 0, static_cast<jsize>(text.size()),

@@ -1,6 +1,11 @@
 #pragma once
 #include <string>
+#include <vector>
 struct lua_State;
+#if defined(MHRISE_OHOS)
+// Script errors still happening (newest last, each once) for the shell's MOD UI panel.
+std::vector<std::string> rise_lua_errors();
+#endif
 namespace mod_lua {
 void open_imgui(lua_State *);
 void service_ui_frame();

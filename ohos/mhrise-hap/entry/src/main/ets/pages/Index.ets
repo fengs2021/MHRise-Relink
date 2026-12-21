@@ -720,6 +720,13 @@ struct Index {
   ];
   @State private comboOpen: number = -1;  // 展开编辑的组合索引，-1 全收起
   @State private sprintLocked: boolean = false;
+  // ---- MOD 界面（Lua 脚本）/ Lua · TDB 报告：同一浮层，mode 区分子面板 ----
+  @State private modUiOpen: boolean = false;
+  @State private modUiMode: string = 'scripts'; // 'scripts' 脚本列表 | 'report' Lua/TDB 报告
+  @State private luaScriptList: string[] = [];
+  @State private luaErrorList: string[] = [];
+  @State private luaReportText: string = '';
+  @State private luaUnavailable: boolean = false;
   @State private wheelOpen: boolean = false;
   @State private wheelSector: number = -1;
   private sprint: boolean = false;
@@ -2343,6 +2350,9 @@ struct Index {
       if (this.showSettings) {
         this.SettingsPanel()
       }
+      if (this.modUiOpen) {
+        this.ModUiPanel()
+      }
       if (this.shaderDlg) {
         // 对话框遮罩：点击空白处不关闭（两按钮都进入游戏）
         Column() {
@@ -2930,6 +2940,9 @@ struct Index {
                 this.Chip('还原画质', false, () => { this.applyPreset(false); })
               }.width('100%')
             } else if (this.settingsSection === 4) {
+              this.ActionRow('Lua / TDB 报告', '打开',
+                '查看 Lua 运行时报告：REFramework 参考、GC 统计与运行时日志（等宽文本）。',
+                () => { this.openModUi('report'); })
               this.SecTitle('性能日志')
               Row() {
                 Text('性能日志（CSV）').fontSize(this.msp(16)).fontColor('#F0E4C8').layoutWeight(1)
@@ -3045,6 +3058,11 @@ struct Index {
                 this.Chip('保存端口', false, () => { this.saveHubPort(); })
               }.width('100%')
             } else if (this.settingsSection === 6) {
+              Row({ space: 8 }) {
+                this.Chip('MOD 界面', false, () => { this.openModUi('scripts'); })
+                Text('打开 Lua 脚本面板：已加载脚本、脚本错误、重新加载')
+                  .fontSize(10).opacity(0.6).fontColor('#F0E4C8').layoutWeight(1)
+              }.width('100%')
               Text('MOD 目录：游戏目录/mods/<名称>/（Eden 布局 romfs/ cheats/ …）。\n添加：用下方「添加 MOD 压缩包」选择 .zip，或把 MOD 文件夹放进该目录。\n开关=目录名前加 #（与安卓同语义），资源类改动下次启动生效。')
                 .fontSize(11).opacity(0.8).fontColor('#C49646').width('100%')
               Row({ space: 8 }) {
@@ -3384,6 +3402,74 @@ struct Index {
     .width(this.mdp(940))
     .constraintSize({ maxWidth: '94%' })
     .height('92%')
+    .backgroundColor('#F0201010')
+    .borderRadius(this.mdp(2))
+    .borderWidth(this.mdp(2))
+    .borderColor('#C49646')
+  }
+
+  // ---- MOD 界面（Lua 脚本）/ Lua·TDB 报告：浮层，居中由根 Stack(alignContent: Center) 提供 ----
+  @Builder
+  ModUiPanel() {
+    Column() {
+      Row() {
+        Text(this.modUiMode === 'report' ? 'Lua / TDB 报告' : 'MOD UI · Lua 脚本')
+          .fontSize(this.msp(22)).fontWeight(FontWeight.Bold).fontColor('#E2B65C').layoutWeight(1)
+        Text('✕').fontSize(this.msp(22)).fontColor('#F0E4C8')
+          .padding({ left: this.mdp(14), right: this.mdp(14), top: this.mdp(4), bottom: this.mdp(4) })
+          .backgroundColor('#FF1A0C09').borderRadius(this.mdp(2))
+          .borderWidth(this.mdp(1)).borderColor('#C49646')
+          .onClick(() => { this.modUiOpen = false; })
+      }
+      .width('100%')
+      .padding({ left: this.mdp(18), right: this.mdp(10), top: this.mdp(10), bottom: this.mdp(10) })
+      Divider().color('#B0221E').strokeWidth(this.mdp(2)).width('100%')
+      Divider().color('#508E36').strokeWidth(this.mdp(1)).width('100%')
+
+      Scroll() {
+        Column({ space: this.mdp(6) }) {
+          if (this.luaUnavailable) {
+            Text('此版本未启用 Lua').fontSize(this.msp(15)).fontColor('#E2B65C').width('100%')
+          } else if (this.modUiMode === 'report') {
+            Text(this.luaReportText.length > 0 ? this.luaReportText : '（报告为空）')
+              .fontSize(this.msp(11)).fontFamily('monospace').fontColor('#F0E4C8')
+              .width('100%').textAlign(TextAlign.Start)
+          } else {
+            this.SecTitle('已加载脚本（' + this.luaScriptList.length + '）')
+            if (this.luaScriptList.length === 0) {
+              Text('尚无脚本（把 .lua 放到 数据目录/reframework/autorun/）')
+                .fontSize(this.msp(13)).fontColor('#F0E4C8').width('100%')
+              Text('目录：' + this.autorunDir())
+                .fontSize(this.msp(11)).opacity(0.7).fontColor('#C49646').width('100%')
+            }
+            ForEach(this.luaScriptList, (name: string) => {
+              Text(name).fontSize(this.msp(13)).fontColor('#F0E4C8').width('100%')
+                .padding({ left: this.mdp(6), right: this.mdp(6), top: this.mdp(3), bottom: this.mdp(3) })
+                .backgroundColor('#FF2C1614').borderRadius(this.mdp(2))
+            }, (name: string) => name)
+            if (this.luaErrorList.length > 0) {
+              this.SecTitle('脚本错误（' + this.luaErrorList.length + '）')
+              ForEach(this.luaErrorList, (msg: string) => {
+                Text(msg).fontSize(this.msp(11)).fontColor('#F08070').width('100%')
+              }, (msg: string) => msg)
+            }
+            Row({ space: 8 }) {
+              this.Chip('重新加载脚本', false, () => { this.reloadLuaScripts(); })
+              this.Chip('刷新', false, () => { this.refreshLuaState(); })
+            }.width('100%').margin({ top: this.mdp(8) })
+          }
+        }
+        .width('100%')
+        .padding({ left: this.mdp(12), right: this.mdp(12), top: this.mdp(8), bottom: this.mdp(12) })
+        .alignItems(HorizontalAlign.Start)
+      }
+      .layoutWeight(1)
+      .scrollBar(BarState.Auto)
+      .align(Alignment.TopStart)
+    }
+    .width(this.mdp(760))
+    .constraintSize({ maxWidth: '92%' })
+    .height('86%')
     .backgroundColor('#F0201010')
     .borderRadius(this.mdp(2))
     .borderWidth(this.mdp(2))
@@ -3978,6 +4064,47 @@ struct Index {
 
   modEnabled(name: string): boolean {
     return name.indexOf('#') !== 0;
+  }
+
+  // ---- MOD 界面 / Lua·TDB 报告：读 native luaScripts/luaErrors/luaReport ----
+  private autorunDir(): string {
+    return (this.cfgDir.length > 0 ? this.cfgDir : '<数据目录>') + '/reframework/autorun';
+  }
+
+  // NAPI 返回 JSON 数组字符串（如 ["a.lua","sub/b.lua"]）；解析失败按空列表处理。
+  private parseLuaList(json: string): string[] {
+    const out: string[] = [];
+    try {
+      const parsed: string[] = JSON.parse(json) as string[];
+      for (const item of parsed) out.push('' + item);
+    } catch (e) { /* bad/absent JSON */ }
+    return out;
+  }
+
+  openModUi(mode: string): void {
+    this.modUiMode = mode;
+    this.modUiOpen = true;
+    this.refreshLuaState();
+  }
+
+  refreshLuaState(): void {
+    try {
+      this.luaScriptList = this.parseLuaList(mhrise.luaScripts());
+      this.luaErrorList = this.parseLuaList(mhrise.luaErrors());
+      this.luaReportText = '' + mhrise.luaReport();
+      this.luaUnavailable = this.luaReportText.indexOf('此版本未启用 Lua') === 0;
+    } catch (e) {
+      this.luaScriptList = [];
+      this.luaErrorList = [];
+      this.luaReportText = '此版本未启用 Lua';
+      this.luaUnavailable = true;
+    }
+  }
+
+  reloadLuaScripts(): void {
+    try { mhrise.reloadScripts(); } catch (e) { /* native not loaded */ }
+    // 脚本在下一次运行时帧内重载，3 秒后再刷新列表（与安卓 ModUi 同节奏）。
+    setTimeout(() => { this.refreshLuaState(); }, 3000);
   }
 
   toggleMod(name: string): void {

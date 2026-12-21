@@ -1453,6 +1453,12 @@ void mod_lua::clear_script_errors() {
   std::lock_guard lock(errors_mutex);
   errors.clear();
 }
+#if defined(MHRISE_OHOS)
+std::vector<std::string> rise_lua_errors() {
+  std::lock_guard lock(errors_mutex);
+  return errors;
+}
+#endif
 static void draw_errors() {
   std::lock_guard lock(errors_mutex);
   if (errors.empty()) return;

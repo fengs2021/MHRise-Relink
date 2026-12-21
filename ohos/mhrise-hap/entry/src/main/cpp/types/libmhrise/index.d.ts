@@ -32,3 +32,8 @@ export const textInput: (text: string, action: 0 | 1 | 2 | 3) => void;
 // GameControllerKit gamepad — dlopen libohgame_controller.z.so, maps to NpadButton bits.
 export const initGamepad: () => void;      // idempotent lazy registration (also called by startRuntime)
 export const gamepadStatus: () => number;  // 0 uninitialized, 1 registered, 2 failed (touch fallback)
+
+// Lua state for the ArkTS MOD UI panel / Lua-TDB report page.
+export const luaReport: () => string;   // report text: reframework reference + Lua GC stats + runtime log lines
+export const luaScripts: () => string;  // JSON array of loaded autorun scripts, e.g. '["a.lua","sub/b.lua"]'
+export const luaErrors: () => string;   // JSON array of still-happening Lua script errors
