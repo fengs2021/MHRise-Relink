@@ -85,6 +85,8 @@ struct Index {
   @State private fastTextures: boolean = false;
   @State private perfStats: boolean = false;
   @State private showFps: boolean = true;
+  @State private warmText: string = '';
+  @State private shaderCacheInfo: string = '';  // 'done/total' while the runtime warms pipelines
 
   aboutToAppear(): void {
     this.ctx = getContext(this) as common.UIAbilityContext;
@@ -102,6 +104,16 @@ struct Index {
       const cfgRoot = this.ctx.filesDir + '/config';
       if (!fs.accessSync(cfgRoot)) fs.mkdirSync(cfgRoot, true);
       this.cfgDir = cfgRoot;
+      let bytes: number = 0;
+      const names: string[] = fs.listFileSync(cfgRoot);
+      for (const n of names) {
+        if (n.startsWith('pipelines')) {
+          try { bytes += fs.statSync(cfgRoot + '/' + n).size; } catch (e1) { /* gone */ }
+        }
+      }
+      this.shaderCacheInfo = bytes > 0
+        ? (bytes / 1048576).toFixed(1) + ' MB · 启动后台预热'
+        : '暂无，游玩时自动记录';
     } catch (e) { /* ignore */ }
     void this.bootstrap();
     // Poll native for a pending text request; mount a 1x1 focused TextInput when asked.
@@ -116,6 +128,21 @@ struct Index {
         } else if (active === 0 && this.textEntry) {
           this.textEntry = false;
           this.typedName = '';
+        }
+        // Shader warm-up progress: the runtime writes <cfg>/shader_warm_status
+        // ("done total finished") atomically while it pre-builds pipelines.
+        if (this.cfgDir.length > 0) {
+          try {
+            const raw: string = fs.readTextSync(this.cfgDir + '/shader_warm_status');
+            const parts: string[] = raw.trim().split(' ');
+            if (parts.length >= 3 && parts[2] === '0' && Number(parts[1]) > 0) {
+              this.warmText = '预热着色器 ' + parts[0] + '/' + parts[1] + ' · 后台进行中';
+            } else if (this.warmText.length > 0) {
+              this.warmText = '';
+            }
+          } catch (e2) {
+            if (this.warmText.length > 0) this.warmText = '';
+          }
         }
       } catch (e) { /* native not loaded yet */ }
     }, 100);
@@ -535,6 +562,10 @@ struct Index {
       // System
       this.PadBtn('−', NPAD_MINUS, 290, 16, 44, 40, 20)
       this.PadBtn('+', NPAD_PLUS, 380, 16, 44, 40, 20)
+      // Stick clicks & sprint (aligns the Android layout: 跑 / L3 / R3)
+      this.PadBtn('跑', NPAD_LSTICK, 40, 300, 48, 44, 16)
+      this.PadBtn('L3', NPAD_LSTICK, 16, 160, 40, 36, 13)
+      this.PadBtn('R3', NPAD_RSTICK, 700, 250, 40, 36, 13)
       // D-pad (left cluster)
       this.PadBtn('▲', NPAD_DUP, 124, 200, 44, 44, 18)
       this.PadBtn('▼', NPAD_DDOWN, 124, 288, 44, 44, 18)
@@ -604,6 +635,17 @@ struct Index {
           .borderColor('#C8A560')
           .position({ x: 12, y: 12 })
           .onClick(() => { this.openSettings(); })
+        if (this.warmText.length > 0) {
+          Text(this.warmText)
+            .fontSize(11)
+            .fontColor('#E8D8B0')
+            .backgroundColor('#992A1E1E')
+            .borderRadius(12)
+            .borderWidth(1)
+            .borderColor('#C8A560')
+            .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+            .position({ x: 64, y: 16 })
+        }
       }
       if (this.showSettings) {
         this.SettingsPanel()
@@ -779,42 +821,29 @@ struct Index {
 
   @Builder
   Launcher() {
-    Column() {
-      Text('MHRise Relink OHOS')
-        .fontSize(18)
-        .fontWeight(FontWeight.Bold)
-        .height(24)
-      Text('Native port · XComponent surface → NAPI → nier_run')
-        .fontSize(11)
-        .opacity(0.7)
-        .height(16)
+    Column({ space: 6 }) {
+      Text('正在准备游戏...').fontSize(20).fontWeight(FontWeight.Bold).fontColor('#FFDF9F')
+      Text(this.gameDir.length > 0 ? this.gameDir : '(未选游戏目录)')
+        .fontSize(10).opacity(0.75).maxLines(2).width('92%')
+      Text('着色器缓存: ' + (this.shaderCacheInfo.length > 0 ? this.shaderCacheInfo : '...'))
+        .fontSize(12).fontColor('#C8A560')
+      Text(this.status).fontSize(10).opacity(0.6).maxLines(2).height(26).width('92%')
 
-      Text('surface: ' + this.surfaceId).fontSize(10).height(14)
-      Text('status: ' + this.status).fontSize(10).maxLines(2).height(30)
-      Text('game: ' + (this.gameDir.length > 0 ? this.gameDir : '(not selected)'))
-        .fontSize(9).maxLines(1).opacity(0.8).height(14)
-      Text('config: ' + (this.cfgDir.length > 0 ? this.cfgDir : '(not selected)'))
-        .fontSize(9).maxLines(1).opacity(0.8).height(14)
-
-      Row() {
-        Button('选游戏目录')
-          .onClick(() => { this.pick(true); })
-          .fontSize(12).height(32).margin(3)
-        Button('选配置目录')
-          .onClick(() => { this.pick(false); })
-          .fontSize(12).height(32).margin(3)
+      Row({ space: 8 }) {
+        Button('选游戏目录').onClick(() => { this.pick(true); }).fontSize(12).height(34)
+        Button('选配置目录').onClick(() => { this.pick(false); }).fontSize(12).height(34)
       }
-
-      Row() {
-        Button('进入游戏')
-          .fontSize(14).height(40)
+      Row({ space: 8 }) {
+        Button('进入游戏').fontSize(15).height(42).backgroundColor('#C8A560')
           .onClick(() => { this.enterGame(); })
-        Button('Stop').fontSize(12).height(36).onClick(() => { mhrise.stopRuntime(); this.status = 'stopping'; })
-      }.margin(4)
+        Button('停止').fontSize(12).height(38)
+          .onClick(() => { mhrise.stopRuntime(); this.status = 'stopping'; })
+      }
     }
     .width('100%')
     .height('100%')
     .justifyContent(FlexAlign.Center)
+    .backgroundColor('#20141008')
   }
 
   onBackPress(): boolean {

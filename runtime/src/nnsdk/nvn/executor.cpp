@@ -12822,7 +12822,27 @@ void Executor::warm_up() {
         });
         NVN_LOG("warm-up: %zu of the last session's %zu go first\n", static_cast<size_t>(mid - records.begin()), recent.size());
     }
-    if (NVN_FLAG("no_warmup") || records.empty()) return;
+    // Progress for the OHOS launcher banner: <data>/shader_warm_status holds
+    // "done total finished", written atomically (tmp + rename) every 64 items and
+    // at the end; the UI polls it and never blocks on it.
+    const size_t warm_total = records.size() > kWarmMax ? kWarmMax : records.size();
+    auto warm_status_path = [] {
+        const char* data = getenv("NIER_DATA");
+        return std::string(data ? data : "/sdcard/NieR") + "/shader_warm_status";
+    };
+    auto write_warm_status = [&](size_t done_n, bool finished) {
+        std::string tmp = warm_status_path() + ".tmp";
+        if (FILE* f = fopen(tmp.c_str(), "w")) {
+            fprintf(f, "%zu %zu %d\n", done_n, warm_total, finished ? 1 : 0);
+            fclose(f);
+            rename(tmp.c_str(), warm_status_path().c_str());
+        }
+    };
+    if (NVN_FLAG("no_warmup") || records.empty()) {
+        write_warm_status(0, true);  // nothing to warm: clear any stale unfinished banner
+        return;
+    }
+    write_warm_status(0, false);
     if (!shader_cache_ready(60000)) {
         NVN_LOG("precalentado: sin la caché de SPIR-V, no se crea nada\n");
         return;
@@ -12894,6 +12914,7 @@ void Executor::warm_up() {
         if (rec.kind == 0 && vk()->vertex_input_dynamic_state) normalize_vertex_input(rec.key);
         if (done++ % 64 == 0) {
             const long kb = available_kb();
+            write_warm_status(done, false);
             if (kb >= 0 && kb < kWarmMinAvailableKb) {
                 low_memory = true;
                 break;
@@ -12957,6 +12978,7 @@ void Executor::warm_up() {
         driver_cache_.merge(cache, slow);
         vkDestroyPipelineCache(device, cache, nullptr);
     }
+    write_warm_status(done, true);
     NVN_LOG("precalentado: %zu pipelines creadas de %zu apuntadas en %.1f s (%zu compiladas por el driver, %.0f ms), "
             "%zu sin su SPIR-V en la caché, %zu ya las tenía el ejecutor, %zu fallidas%s\n",
             created, records.size(),
