@@ -798,11 +798,11 @@ struct Index {
   PadBtn(label: string, bit: number, x: number, y: number, w: number, h: number, fs: number) {
     Text(label)
       .fontSize(fs)
-      .fontColor(this.editLayout ? '#FFDF9F' : '#E8D8B0')
-      .backgroundColor(this.editLayout ? '#99C8A560' : '#7A2A1E1E')
+      .fontColor(this.editLayout ? '#E2B65C' : '#F0E4C8')
+      .backgroundColor(this.editLayout ? '#99C49646' : '#7A2A1E1E')
       .borderRadius(8)
       .borderWidth(1.5)
-      .borderColor(this.editLayout ? '#FFDF9F' : '#C8A560')
+      .borderColor(this.editLayout ? '#E2B65C' : '#C49646')
       .textAlign(TextAlign.Center)
       .width(w)
       .height(h)
@@ -840,7 +840,7 @@ struct Index {
   StickBase() {
     // Left virtual stick: outer ring + inner knob.
     Stack() {
-      Circle({ width: 120, height: 120 }).fill('#33FFFFFF').stroke('#99C8A560').strokeWidth(2)
+      Circle({ width: 120, height: 120 }).fill('#33FFFFFF').stroke('#99C49646').strokeWidth(2)
       Circle({ width: 40, height: 40 }).fill('#CCE8D8B0')
         .translate({ x: this.stickX * this.stickRadius, y: this.stickY * this.stickRadius })
     }
@@ -894,11 +894,11 @@ struct Index {
         Stack() {
           Circle({ width: WHEEL_RING * 2, height: WHEEL_RING * 2 })
             .fill('#22000000')
-            .stroke('#99C8A560')
+            .stroke('#99C49646')
             .strokeWidth(2)
           if (this.wheelSector >= 0) {
             Circle({ width: 18, height: 18 })
-              .fill('#FFDF9F')
+              .fill('#E2B65C')
               .position({
                 x: WHEEL_RING + Math.cos(this.wheelSector * Math.PI / 4) * WHEEL_RING - 9,
                 y: WHEEL_RING + Math.sin(this.wheelSector * Math.PI / 4) * WHEEL_RING - 9
@@ -916,7 +916,7 @@ struct Index {
       if (this.sprintLocked) {
         Text('LOCK')
           .fontSize(11)
-          .fontColor('#FFDF9F')
+          .fontColor('#E2B65C')
           .backgroundColor('#992A1E1E')
           .borderRadius(6)
           .padding({ left: 6, right: 6, top: 2, bottom: 2 })
@@ -986,17 +986,17 @@ struct Index {
           .backgroundColor('#7A2A1E1E')
           .borderRadius(22)
           .borderWidth(1.5)
-          .borderColor('#C8A560')
+          .borderColor('#C49646')
           .position({ x: 12, y: 12 })
           .onClick(() => { this.openSettings(); })
         if (this.warmText.length > 0) {
           Text(this.warmText)
             .fontSize(11)
-            .fontColor('#E8D8B0')
+            .fontColor('#F0E4C8')
             .backgroundColor('#992A1E1E')
             .borderRadius(12)
             .borderWidth(1)
-            .borderColor('#C8A560')
+            .borderColor('#C49646')
             .padding({ left: 10, right: 10, top: 5, bottom: 5 })
             .position({ x: 64, y: 16 })
         }
@@ -1096,9 +1096,9 @@ struct Index {
   @Builder
   FlagRow(item: FlagItem) {
     Row() {
-      Text(item.label).fontSize(13).fontColor('#E8D8B0').layoutWeight(1)
+      Text(item.label).fontSize(13).fontColor('#F0E4C8').layoutWeight(1)
       Toggle({ type: ToggleType.Switch, isOn: item.on })
-        .selectedColor('#C8A560')
+        .selectedColor('#C49646')
         .onChange((v: boolean) => { if (v !== item.on) this.toggleFlag(item); })
     }
     .width('100%')
@@ -1109,11 +1109,11 @@ struct Index {
   Chip(label: string, on: boolean, tap: () => void) {
     Text(label)
       .fontSize(12)
-      .fontColor(on ? '#FFDF9F' : '#C8A560')
-      .backgroundColor(on ? '#66C8A560' : '#552A1E1E')
+      .fontColor(on ? '#E2B65C' : '#C49646')
+      .backgroundColor(on ? '#66C49646' : '#552C1614')
       .borderRadius(6)
       .borderWidth(1)
-      .borderColor(on ? '#FFDF9F' : '#C8A560')
+      .borderColor(on ? '#E2B65C' : '#C49646')
       .padding({ left: 9, right: 9, top: 4, bottom: 4 })
       .onClick(() => { tap(); })
   }
@@ -1121,7 +1121,7 @@ struct Index {
   @Builder
   RadioGroup(title: string, group: string, items: FlagItem[]) {
     Column({ space: 4 }) {
-      Text(title).fontSize(12).fontColor('#FFDF9F').width('100%')
+      Text(title).fontSize(12).fontColor('#E2B65C').width('100%')
       Row({ space: 6 }) {
         this.Chip('默认', this.radioCurrent(group) === '', () => { this.pickRadio(group, ''); })
         ForEach(items, (o: FlagItem) => {
@@ -1135,7 +1135,7 @@ struct Index {
   @Builder
   ChoiceRow(title: string, key: string, values: ChoiceVal[]) {
     Column({ space: 4 }) {
-      Text(title).fontSize(12).fontColor('#FFDF9F').width('100%')
+      Text(title).fontSize(12).fontColor('#E2B65C').width('100%')
       Row({ space: 6 }) {
         ForEach(values, (c: ChoiceVal) => {
           this.Chip(c.label, this.currentValue(key) === c.value,
@@ -1166,11 +1166,11 @@ struct Index {
         ForEach(SECTION_NAMES, (name: string, idx: number) => {
           Text(name)
             .fontSize(13)
-            .fontColor(this.settingsSection === idx ? '#FFDF9F' : '#C8A560')
-            .backgroundColor(this.settingsSection === idx ? '#663E2616' : '#552A1E1E')
+            .fontColor(this.settingsSection === idx ? '#E2B65C' : '#C49646')
+            .backgroundColor(this.settingsSection === idx ? '#663E2616' : '#552C1614')
             .borderRadius(8)
             .borderWidth(this.settingsSection === idx ? 2 : 1)
-            .borderColor('#C8A560')
+            .borderColor('#C49646')
             .padding({ left: 10, right: 8, top: 9, bottom: 9 })
             .width('100%')
             .onClick(() => {
@@ -1191,8 +1191,8 @@ struct Index {
       Column() {
         Row() {
           Text('设置 ◆ ' + SECTION_NAMES[this.settingsSection])
-            .fontSize(15).fontWeight(FontWeight.Bold).fontColor('#FFDF9F').layoutWeight(1)
-          Text('关闭').fontSize(13).fontColor('#C8A560').onClick(() => { this.showSettings = false; })
+            .fontSize(15).fontWeight(FontWeight.Bold).fontColor('#E2B65C').layoutWeight(1)
+          Text('关闭').fontSize(13).fontColor('#C49646').onClick(() => { this.showSettings = false; })
         }
         .width('100%')
         .height(34)
@@ -1200,29 +1200,29 @@ struct Index {
         Scroll() {
           Column({ space: 8 }) {
             if (this.settingsSection === 0) {
-              Text('分辨率').fontSize(12).fontColor('#FFDF9F').width('100%')
+              Text('分辨率').fontSize(12).fontColor('#E2B65C').width('100%')
               this.RadioGroup('基础分辨率', 'res', this.groupItems('res'))
               this.RadioGroup('宽高比', 'aspect', this.groupItems('aspect'))
               this.RadioGroup('动态分辨率', 'dynres', this.groupItems('dynres'))
               this.RadioGroup('帧率上限', 'fpscap', this.groupItems('fpscap'))
               this.ChoiceRow('画面滤镜', 'filter', FILTER_VALUES)
               this.ChoiceRow('滤镜强度', 'filter_strength', FILTER_STRENGTH)
-              Divider().color('#55C8A560')
-              Text('窗口').fontSize(12).fontColor('#FFDF9F').width('100%')
+              Divider().color('#55C49646')
+              Text('窗口').fontSize(12).fontColor('#E2B65C').width('100%')
               Row() {
-                Text('使用摄像头挖孔区域').fontSize(13).fontColor('#E8D8B0').layoutWeight(1)
+                Text('使用摄像头挖孔区域').fontSize(13).fontColor('#F0E4C8').layoutWeight(1)
                 Toggle({ type: ToggleType.Switch, isOn: this.winCutout })
-                  .selectedColor('#C8A560')
+                  .selectedColor('#C49646')
                   .onChange((v: boolean) => { this.setWinCutout(v); })
               }.width('100%').height(34)
               Row() {
-                Text('显示系统栏').fontSize(13).fontColor('#E8D8B0').layoutWeight(1)
+                Text('显示系统栏').fontSize(13).fontColor('#F0E4C8').layoutWeight(1)
                 Toggle({ type: ToggleType.Switch, isOn: this.winBars })
-                  .selectedColor('#C8A560')
+                  .selectedColor('#C49646')
                   .onChange((v: boolean) => { this.setWinBars(v); })
               }.width('100%').height(34)
-              Divider().color('#55C8A560')
-              Text('性能监视').fontSize(12).fontColor('#FFDF9F').width('100%')
+              Divider().color('#55C49646')
+              Text('性能监视').fontSize(12).fontColor('#E2B65C').width('100%')
               ForEach(this.flagItems, (f: FlagItem) => {
                 if (f.section === 0) { this.FlagRow(f) }
               }, (f: FlagItem) => f.key + (f.on ? '1' : '0'))
@@ -1237,7 +1237,7 @@ struct Index {
               this.RadioGroup('纹理流送', 'texture', this.groupItems('texture'))
             } else if (this.settingsSection === 2) {
               Text('帧生成开关立即生效；算法与质量在下次启动时读取。')
-                .fontSize(11).opacity(0.7).fontColor('#C8A560').width('100%')
+                .fontSize(11).opacity(0.7).fontColor('#C49646').width('100%')
               ForEach(this.flagItems, (f: FlagItem) => {
                 if (f.section === 2 && f.group === '') { this.FlagRow(f) }
               }, (f: FlagItem) => f.key + (f.on ? '1' : '0'))
@@ -1249,8 +1249,8 @@ struct Index {
                 if (f.section === 3) { this.FlagRow(f) }
               }, (f: FlagItem) => f.key + (f.on ? '1' : '0'))
               this.RadioGroup('管线编译线程数', 'pthreads', this.groupItems('pthreads'))
-              Divider().color('#55C8A560')
-              Text('预设').fontSize(12).fontColor('#FFDF9F').width('100%')
+              Divider().color('#55C49646')
+              Text('预设').fontSize(12).fontColor('#E2B65C').width('100%')
               Row({ space: 6 }) {
                 this.Chip('流畅 (480p+快速贴图+减阴影)', false, () => { this.applyPreset(true); })
                 this.Chip('还原画质', false, () => { this.applyPreset(false); })
@@ -1261,7 +1261,7 @@ struct Index {
               }, (f: FlagItem) => f.key + (f.on ? '1' : '0'))
               this.RadioGroup('GPU 遮挡剔除', 'gpuocc', this.groupItems('gpuocc'))
             } else if (this.settingsSection === 5) {
-              Text('匹配密钥（空 = 公开大厅）').fontSize(12).fontColor('#FFDF9F').width('100%')
+              Text('匹配密钥（空 = 公开大厅）').fontSize(12).fontColor('#E2B65C').width('100%')
               TextInput({ text: this.hubKey })
                 .fontSize(12).height(34).width('100%')
                 .onChange((v: string) => { this.hubKey = v; })
@@ -1269,11 +1269,11 @@ struct Index {
               Row({ space: 6 }) {
                 this.Chip('保存密钥', false, () => { this.saveHubKey(); })
               }.width('100%')
-              Divider().color('#55C8A560')
-              Text('集会区域服务器（# 开头 = 停用；即改即读，无需重启）').fontSize(12).fontColor('#FFDF9F').width('100%')
+              Divider().color('#55C49646')
+              Text('集会区域服务器（# 开头 = 停用；即改即读，无需重启）').fontSize(12).fontColor('#E2B65C').width('100%')
               ForEach(this.hubServers, (sv: string, idx: number) => {
                 Row({ space: 6 }) {
-                  Text(sv).fontSize(11).fontColor(sv.indexOf('#') === 0 ? '#88E8D8B0' : '#E8D8B0')
+                  Text(sv).fontSize(11).fontColor(sv.indexOf('#') === 0 ? '#88F0E4C8' : '#F0E4C8')
                     .layoutWeight(1).maxLines(1)
                   this.Chip(sv.indexOf('#') === 0 ? '启用' : '停用', false, () => { this.toggleHubServer(idx); })
                   this.Chip('删', false, () => { this.removeHubServer(idx); })
@@ -1286,11 +1286,11 @@ struct Index {
                 this.Chip('添加', false, () => { this.addHubServer(); })
                 this.Chip('恢复默认', false, () => { this.resetHubServers(); })
               }.width('100%')
-              Divider().color('#55C8A560')
-              Text('直接连接（点「删」移除搜索主机）').fontSize(12).fontColor('#FFDF9F').width('100%')
+              Divider().color('#55C49646')
+              Text('直接连接（点「删」移除搜索主机）').fontSize(12).fontColor('#E2B65C').width('100%')
               ForEach(this.hubHosts, (h: string, idx: number) => {
                 Row({ space: 6 }) {
-                  Text(h).fontSize(11).fontColor('#E8D8B0').layoutWeight(1).maxLines(1)
+                  Text(h).fontSize(11).fontColor('#F0E4C8').layoutWeight(1).maxLines(1)
                   this.Chip('删', false, () => { this.removeHubHost(idx); })
                 }.width('100%')
               }, (h: string, idx: number) => idx + ':' + h)
@@ -1300,7 +1300,7 @@ struct Index {
                   .onChange((v: string) => { this.newHost = v; })
                 this.Chip('添加', false, () => { this.addHubHost(); })
               }.width('100%')
-              Text('端口').fontSize(12).fontColor('#FFDF9F').width('100%')
+              Text('端口').fontSize(12).fontColor('#E2B65C').width('100%')
               Row({ space: 6 }) {
                 TextInput({ text: this.hubPort, placeholder: '39510（0 = 关闭）' })
                   .fontSize(12).height(34).layoutWeight(1)
@@ -1309,14 +1309,14 @@ struct Index {
               }.width('100%')
             } else if (this.settingsSection === 6) {
               Text('MOD 目录：游戏目录/mods/<名称>/（Eden 布局 romfs/ cheats/ …）。\n添加：把 MOD 文件夹放进该目录（本版暂无压缩包导入）。\n开关=目录名前加 #（与安卓同语义），资源类改动下次启动生效。')
-                .fontSize(11).opacity(0.8).fontColor('#C8A560').width('100%')
+                .fontSize(11).opacity(0.8).fontColor('#C49646').width('100%')
               if (this.modNames.length === 0) {
-                Text('（还没有 MOD）').fontSize(12).opacity(0.6).fontColor('#E8D8B0').width('100%')
+                Text('（还没有 MOD）').fontSize(12).opacity(0.6).fontColor('#F0E4C8').width('100%')
               }
               ForEach(this.modNames, (m: string) => {
                 Row({ space: 6 }) {
                   Text(this.modEnabled(m) ? m : m.substring(1) + '（已停用）')
-                    .fontSize(12).fontColor(this.modEnabled(m) ? '#E8D8B0' : '#88E8D8B0')
+                    .fontSize(12).fontColor(this.modEnabled(m) ? '#F0E4C8' : '#88F0E4C8')
                     .layoutWeight(1).maxLines(1)
                   this.Chip(this.modEnabled(m) ? '停用' : '启用', false, () => { this.toggleMod(m); })
                   this.Chip(this.restoreArmed === 'mod:' + m ? '再点确认' : '删', false, () => { this.deleteMod(m); })
@@ -1324,95 +1324,95 @@ struct Index {
               }, (m: string) => m)
             } else if (this.settingsSection === 7) {
               Text('存档：Switch 原生格式（<配置目录>/save）。备份保存在 config/backups/。')
-                .fontSize(11).opacity(0.8).fontColor('#C8A560').width('100%')
+                .fontSize(11).opacity(0.8).fontColor('#C49646').width('100%')
               Row({ space: 6 }) {
                 this.Chip('立即备份', false, () => { this.backupNow(); })
               }.width('100%')
-              Text('当前存档').fontSize(12).fontColor('#FFDF9F').width('100%')
+              Text('当前存档').fontSize(12).fontColor('#E2B65C').width('100%')
               ForEach(this.saveFiles, (f: string, idx: number) => {
                 Row({ space: 6 }) {
-                  Text(f).fontSize(12).fontColor('#E8D8B0').layoutWeight(1).maxLines(1)
-                  Text(this.saveSizes[idx]).fontSize(11).opacity(0.6).fontColor('#C8A560')
+                  Text(f).fontSize(12).fontColor('#F0E4C8').layoutWeight(1).maxLines(1)
+                  Text(this.saveSizes[idx]).fontSize(11).opacity(0.6).fontColor('#C49646')
                 }.width('100%')
               }, (f: string) => f)
-              Divider().color('#55C8A560')
-              Text('备份（恢复前会先让你再点一次确认）').fontSize(12).fontColor('#FFDF9F').width('100%')
+              Divider().color('#55C49646')
+              Text('备份（恢复前会先让你再点一次确认）').fontSize(12).fontColor('#E2B65C').width('100%')
               if (this.backups.length === 0) {
-                Text('（暂无备份）').fontSize(12).opacity(0.6).fontColor('#E8D8B0').width('100%')
+                Text('（暂无备份）').fontSize(12).opacity(0.6).fontColor('#F0E4C8').width('100%')
               }
               ForEach(this.backups, (b: string) => {
                 Row({ space: 6 }) {
-                  Text(b).fontSize(12).fontColor('#E8D8B0').layoutWeight(1).maxLines(1)
+                  Text(b).fontSize(12).fontColor('#F0E4C8').layoutWeight(1).maxLines(1)
                   this.Chip(this.restoreArmed === 'bak:' + b ? '再点确认恢复' : '恢复', false, () => { this.restoreBackup(b); })
                   this.Chip(this.restoreArmed === 'del:' + b ? '再点确认删' : '删', false, () => { this.deleteBackup(b); })
                 }.width('100%')
               }, (b: string) => b)
             } else if (this.settingsSection === 8) {
-              Text('虚拟手柄（立即生效并保存）').fontSize(12).fontColor('#FFDF9F').width('100%')
+              Text('虚拟手柄（立即生效并保存）').fontSize(12).fontColor('#E2B65C').width('100%')
               Row() {
-                Text('不透明度 ' + this.padOpacity + '%').fontSize(13).fontColor('#E8D8B0').layoutWeight(1)
+                Text('不透明度 ' + this.padOpacity + '%').fontSize(13).fontColor('#F0E4C8').layoutWeight(1)
                 Slider({ value: this.padOpacity, min: 20, max: 100, step: 5, style: SliderStyle.OutSet })
                   .width('52%')
-                  .selectedColor('#C8A560')
+                  .selectedColor('#C49646')
                   .onChange((v: number) => {
                     this.padOpacity = Math.round(v);
                     this.padPref('opacidad', '' + this.padOpacity);
                   })
               }.width('100%').height(36)
               Row() {
-                Text('整体大小 ' + this.padScale + '%').fontSize(13).fontColor('#E8D8B0').layoutWeight(1)
+                Text('整体大小 ' + this.padScale + '%').fontSize(13).fontColor('#F0E4C8').layoutWeight(1)
                 Slider({ value: this.padScale, min: 60, max: 160, step: 5, style: SliderStyle.OutSet })
                   .width('52%')
-                  .selectedColor('#C8A560')
+                  .selectedColor('#C49646')
                   .onChange((v: number) => {
                     this.padScale = Math.round(v);
                     this.padPref('tamano', '' + this.padScale);
                   })
               }.width('100%').height(36)
               Row() {
-                Text('摇杆死区 ' + this.padDead + '%').fontSize(13).fontColor('#E8D8B0').layoutWeight(1)
+                Text('摇杆死区 ' + this.padDead + '%').fontSize(13).fontColor('#F0E4C8').layoutWeight(1)
                 Slider({ value: this.padDead, min: 0, max: 30, step: 1, style: SliderStyle.OutSet })
                   .width('52%')
-                  .selectedColor('#C8A560')
+                  .selectedColor('#C49646')
                   .onChange((v: number) => {
                     this.padDead = Math.round(v);
                     this.padPref('zona_tactil', '' + this.padDead);
                   })
               }.width('100%').height(36)
               Row() {
-                Text('显示十字键').fontSize(13).fontColor('#E8D8B0').layoutWeight(1)
+                Text('显示十字键').fontSize(13).fontColor('#F0E4C8').layoutWeight(1)
                 Toggle({ type: ToggleType.Switch, isOn: this.showDpad })
-                  .selectedColor('#C8A560')
+                  .selectedColor('#C49646')
                   .onChange((v: boolean) => { this.showDpad = v; this.padPref('show_dpad', v ? '1' : '0'); })
               }.width('100%').height(34)
-              Divider().color('#55C8A560')
-              Text('手势（对齐安卓触屏版）').fontSize(12).fontColor('#FFDF9F').width('100%')
+              Divider().color('#55C49646')
+              Text('手势（对齐安卓触屏版）').fontSize(12).fontColor('#E2B65C').width('100%')
               Row() {
-                Text('单指冲刺（前推摇杆自动按住 R）').fontSize(13).fontColor('#E8D8B0').layoutWeight(1)
+                Text('单指冲刺（前推摇杆自动按住 R）').fontSize(13).fontColor('#F0E4C8').layoutWeight(1)
                 Toggle({ type: ToggleType.Switch, isOn: this.sprintOn })
-                  .selectedColor('#C8A560')
+                  .selectedColor('#C49646')
                   .onChange((v: boolean) => { this.sprintOn = v; this.padPref('touch_sprint', v ? '1' : '0'); })
               }.width('100%').height(34)
               Row() {
-                Text('跑动锁定（抬手继续跑）').fontSize(13).fontColor('#E8D8B0').layoutWeight(1)
+                Text('跑动锁定（抬手继续跑）').fontSize(13).fontColor('#F0E4C8').layoutWeight(1)
                 Toggle({ type: ToggleType.Switch, isOn: this.runLockOn })
-                  .selectedColor('#C8A560')
+                  .selectedColor('#C49646')
                   .onChange((v: boolean) => { this.runLockOn = v; this.padPref('touch_runlock', v ? '1' : '0'); })
               }.width('100%').height(34)
               Row() {
-                Text('滑动道具轮盘（按住 L 滑动）').fontSize(13).fontColor('#E8D8B0').layoutWeight(1)
+                Text('滑动道具轮盘（按住 L 滑动）').fontSize(13).fontColor('#F0E4C8').layoutWeight(1)
                 Toggle({ type: ToggleType.Switch, isOn: this.wheelSlideOn })
-                  .selectedColor('#C8A560')
+                  .selectedColor('#C49646')
                   .onChange((v: boolean) => { this.wheelSlideOn = v; this.padPref('touch_wheel', v ? '1' : '0'); })
               }.width('100%').height(34)
               Row() {
-                Text('ZL 引线组合（A/X/B 一键组合技）').fontSize(13).fontColor('#E8D8B0').layoutWeight(1)
+                Text('ZL 引线组合（A/X/B 一键组合技）').fontSize(13).fontColor('#F0E4C8').layoutWeight(1)
                 Toggle({ type: ToggleType.Switch, isOn: this.wireOn })
-                  .selectedColor('#C8A560')
+                  .selectedColor('#C49646')
                   .onChange((v: boolean) => { this.wireOn = v; this.padPref('touch_wire', v ? '1' : '0'); })
               }.width('100%').height(34)
-              Divider().color('#55C8A560')
-              Text('布局编辑').fontSize(12).fontColor('#FFDF9F').width('100%')
+              Divider().color('#55C49646')
+              Text('布局编辑').fontSize(12).fontColor('#E2B65C').width('100%')
               Row({ space: 6 }) {
                 this.Chip(this.editLayout ? '拖动按键中…' : '编辑布局', this.editLayout, () => {
                   if (this.editLayout) { this.saveLayout(); }
@@ -1425,13 +1425,13 @@ struct Index {
                 })
               }.width('100%')
               Text(this.editLayout ? '编辑中：直接拖动按键到想要的位置，点「编辑布局」保存并退出。' : '编辑时按键高亮，拖动调整位置；布局保存在本机。')
-                .fontSize(11).opacity(0.7).fontColor('#C8A560').width('100%')
+                .fontSize(11).opacity(0.7).fontColor('#C49646').width('100%')
             } else if (this.settingsSection === 9) {
               Text('实体手柄映射：点目标键循环切换（默认 → A → B → … → 关闭）。写入 mhr.ini，下次游戏启动时生效。')
-                .fontSize(11).opacity(0.8).fontColor('#C8A560').width('100%')
+                .fontSize(11).opacity(0.8).fontColor('#C49646').width('100%')
               ForEach(MAP_PHYS, (p: MapTarget, idx: number) => {
                 Row({ space: 6 }) {
-                  Text(p.label).fontSize(12).fontColor('#E8D8B0').layoutWeight(1).maxLines(1)
+                  Text(p.label).fontSize(12).fontColor('#F0E4C8').layoutWeight(1).maxLines(1)
                   this.Chip(this.mapTargetLabel(this.mapValues[idx] === undefined ? '' : this.mapValues[idx]),
                     (this.mapValues[idx] === undefined ? '' : this.mapValues[idx]) !== '', () => { this.cycleMap(idx); })
                 }.width('100%')
@@ -1446,7 +1446,7 @@ struct Index {
               }.width('100%')
             }
             Text('改动写入 mhr.ini，runtime 每秒轮询实时生效；标注"启动生效"的项下次启动读取。')
-              .fontSize(10).opacity(0.6).fontColor('#E8D8B0').width('100%')
+              .fontSize(10).opacity(0.6).fontColor('#F0E4C8').width('100%')
           }
           .width('100%')
           .padding({ bottom: 12 })
@@ -1459,10 +1459,10 @@ struct Index {
     .width('96%')
     .height('72%')
     .padding(10)
-    .backgroundColor('#E6201410')
+    .backgroundColor('#F0201010')
     .borderRadius(12)
     .borderWidth(1.5)
-    .borderColor('#C8A560')
+    .borderColor('#C49646')
   }
 
   // ---- 窗口偏好（'window' store；EntryAbility 启动时读取应用）----
@@ -1821,13 +1821,13 @@ struct Index {
   @Builder
   Launcher() {
     Column({ space: 6 }) {
-      Text('正在准备游戏...').fontSize(20).fontWeight(FontWeight.Bold).fontColor('#FFDF9F')
+      Text('正在准备游戏...').fontSize(20).fontWeight(FontWeight.Bold).fontColor('#E2B65C')
       Text(this.gameDir.length > 0 ? this.gameDir : '(未选游戏目录)')
         .fontSize(10).opacity(0.75).maxLines(2).width('92%')
       Text('着色器缓存: ' + (this.shaderCacheInfo.length > 0 ? this.shaderCacheInfo : '...'))
-        .fontSize(12).fontColor('#C8A560')
+        .fontSize(12).fontColor('#C49646')
       if (this.gameDirStatus.length > 0) {
-        Text(this.gameDirStatus).fontSize(11).fontColor('#C8A560')
+        Text(this.gameDirStatus).fontSize(11).fontColor('#C49646')
       }
       Text(this.status).fontSize(10).opacity(0.6).maxLines(2).height(26).width('92%')
 
@@ -1836,7 +1836,7 @@ struct Index {
         Button('选配置目录').onClick(() => { this.pick(false); }).fontSize(12).height(34)
       }
       Row({ space: 8 }) {
-        Button('进入游戏').fontSize(15).height(42).backgroundColor('#C8A560')
+        Button('进入游戏').fontSize(15).height(42).backgroundColor('#C49646')
           .onClick(() => { this.enterGame(); })
         Button('停止').fontSize(12).height(38)
           .onClick(() => { mhrise.stopRuntime(); this.status = 'stopping'; })
