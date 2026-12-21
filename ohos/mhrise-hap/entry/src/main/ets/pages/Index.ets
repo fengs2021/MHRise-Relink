@@ -3,6 +3,7 @@ import { common } from '@kit.AbilityKit';
 import { picker, fileIo as fs, fileUri, fileShare } from '@kit.CoreFileKit';
 import { window } from '@kit.ArkUI';
 import { preferences } from '@kit.ArkData';
+import { vibrator } from '@kit.SensorServiceKit';
 import mhrise from 'libmhrise.so';
 
 const PREF_STORE: string = 'mhrise_prefs';
@@ -126,6 +127,15 @@ const ALL_FLAGS: FlagDef[] = [
   { key: 'model_detail_high', help: '', label: '高', section: 1, group: 'model', inverted: false },
   { key: 'texture_bias_1', help: '跳过最高的若干级纹理。较小的纹理在近处更模糊，但可节省内存和带宽。加载纹理时生效。', label: '缩小一级', section: 1, group: 'texture', inverted: false },
   { key: 'texture_bias_2', help: '', label: '缩小两级', section: 1, group: 'texture', inverted: false },
+  { key: 'bindless_arrays', help: '', label: '绑定贴图数组', section: 1, group: '', inverted: false },
+  { key: 'short_subgroups', help: '', label: '短子组', section: 1, group: '', inverted: false },
+  { key: 'precise_trig', help: '', label: '精确三角函数', section: 1, group: '', inverted: false },
+  { key: 'finite_colors', help: '', label: '有限浮点颜色', section: 1, group: '', inverted: false },
+  { key: 'pack_half_fix', help: '', label: '半精度打包修复', section: 1, group: '', inverted: false },
+  { key: 'demote_reorder', help: '', label: '着色器降级重排', section: 1, group: '', inverted: false },
+  { key: 'bc_astc', help: '', label: 'BC 纹理直读', section: 1, group: '', inverted: false },
+  { key: 'dynamic_state', help: '', label: '扩展动态状态 (启动生效)', section: 1, group: '', inverted: false },
+  { key: 'vertex_input_state', help: '', label: '顶点输入动态状态 (启动生效)', section: 1, group: '', inverted: false },
   // 帧生成（2）
   { key: 'lsfg', help: '游戏中可随时开关，与游戏内面板的选项相同。', label: '帧生成', section: 2, group: '', inverted: false },
   { key: 'fg_target_60', help: '设定目标后按需插帧，例如从 20 帧到 60 帧需插入两帧，最高不超过屏幕刷新率。每多插一帧都会增加 GPU 负载，可能拉低实际帧率。', label: '60 FPS', section: 2, group: 'fgtarget', inverted: false },
@@ -153,6 +163,9 @@ const ALL_FLAGS: FlagDef[] = [
   { key: 'pipeline_threads_1', help: '可用于编译 GPU 管线的线程数。增加线程可加快预热；绘制仍会等待正在构建的管线。下次启动生效。', label: '1', section: 3, group: 'pthreads', inverted: false },
   { key: 'pipeline_threads_3', help: '可用于编译 GPU 管线的线程数。增加线程可加快预热；绘制仍会等待正在构建的管线。下次启动生效。', label: '3', section: 3, group: 'pthreads', inverted: false },
   { key: 'pipeline_threads_4', help: '可用于编译 GPU 管线的线程数。增加线程可加快预热；绘制仍会等待正在构建的管线。下次启动生效。', label: '4', section: 3, group: 'pthreads', inverted: false },
+  { key: 'templates', help: '', label: '管线模板', section: 3, group: '', inverted: false },
+  { key: 'parallel_pipelines', help: '', label: 'PowerVR 并行建管线', section: 3, group: '', inverted: false },
+  { key: 'fast_pipeline_save', help: '', label: '管线缓存快速保存', section: 3, group: '', inverted: false },
   // 调试（4）
   { key: 'verbose_log', help: '将每次绘制的状态、纹理等写入 log.txt，会降低性能。仅建议在收集报告时开启。', label: '详细日志', section: 4, group: '', inverted: false },
   { key: 'perf_stats', help: '每 10 秒将 CPU 耗时分布写入日志，开启后游玩一分钟再保存报告即可。', label: '性能统计', section: 4, group: '', inverted: false },
@@ -162,7 +175,12 @@ const ALL_FLAGS: FlagDef[] = [
   { key: 'no_safe_translation', help: '驱动拒绝管线时，使用更保守的选项重新翻译着色器。', label: '重试被拒绝的管线', section: 4, group: '', inverted: true },
   { key: 'no_shader_warmup', help: '仅在内存充足时于小核后台翻译。关闭即暂停后台工作，立即生效。', label: '着色器包预热', section: 4, group: '', inverted: true },
   { key: 'gpu_occlusion', help: '', label: '开', section: 4, group: 'gpuocc', inverted: false },
-  { key: 'no_gpu_occlusion', help: '', label: '关', section: 4, group: 'gpuocc', inverted: false }
+  { key: 'no_gpu_occlusion', help: '', label: '关', section: 4, group: 'gpuocc', inverted: false },
+  { key: 'count_check', help: '', label: '间接绘制计数校验', section: 4, group: '', inverted: false },
+  { key: 'no_count_check', help: '', label: '跳过计数校验', section: 4, group: '', inverted: true },
+  { key: 'upload_v1', help: '', label: '旧版贴图上传路径', section: 4, group: '', inverted: false },
+  { key: 'return_by_value', help: '', label: '按值返回（调试）', section: 4, group: '', inverted: false },
+  { key: 'log_lines', help: '', label: '日志逐行刷新 (启动生效)', section: 4, group: '', inverted: false }
 ];
 
 const FILTER_VALUES: ChoiceVal[] = [
@@ -184,6 +202,13 @@ const FILTER_STRENGTH: ChoiceVal[] = [
   { value: '', label: '中 (默认)' },
   { value: '100', label: '强' }
 ];
+const VIB_OPTS: ChoiceVal[] = [
+  { value: '0', label: '关' },
+  { value: '1', label: '弱' },
+  { value: '2', label: '中' },
+  { value: '3', label: '强' }
+];
+const VIB_MS: number[] = [0, 10, 18, 30];  // 震动时长：弱 10ms / 中 18ms / 强 30ms
 
 interface MapTarget {
   v: string;
@@ -316,6 +341,7 @@ struct Index {
   @State private runLockOn: boolean = true;
   @State private wheelSlideOn: boolean = true;
   @State private wireOn: boolean = false;
+  @State private vibLevel: number = 0;   // 按键震动反馈：0 关 1 弱 2 中 3 强
   @State private sprintLocked: boolean = false;
   @State private wheelOpen: boolean = false;
   @State private wheelSector: number = -1;
@@ -679,7 +705,7 @@ struct Index {
       this.sprintArmed = this.runLockOn && next && travel >= th + 0.5 && Math.abs(x) < -y * 0.40;
       if (next !== this.sprint) {
         this.sprint = next;
-        if (this.sprint) this.press(NPAD_R); else this.release(NPAD_R);
+        if (this.sprint) this.pressQuiet(NPAD_R); else this.release(NPAD_R);
       }
     }
   }
@@ -775,6 +801,13 @@ struct Index {
   }
 
   private press(bit: number): void {
+    try { mhrise.setButton(bit, true); } catch (e) { /* ignore */ }
+    if (this.vibLevel > 0) {
+      try { vibrator.startVibration({ type: 'time', duration: VIB_MS[this.vibLevel] }, { id: 0, usage: 'touch' }); } catch (e) { /* ignore */ }
+    }
+  }
+  // 手势触发的按键（单指冲刺自动按 R）不震动。
+  private pressQuiet(bit: number): void {
     try { mhrise.setButton(bit, true); } catch (e) { /* ignore */ }
   }
   private release(bit: number): void {
@@ -1573,8 +1606,14 @@ struct Index {
                 this.Chip('保存端口', false, () => { this.saveHubPort(); })
               }.width('100%')
             } else if (this.settingsSection === 6) {
-              Text('MOD 目录：游戏目录/mods/<名称>/（Eden 布局 romfs/ cheats/ …）。\n添加：把 MOD 文件夹放进该目录（本版暂无压缩包导入）。\n开关=目录名前加 #（与安卓同语义），资源类改动下次启动生效。')
+              Text('MOD 目录：游戏目录/mods/<名称>/（Eden 布局 romfs/ cheats/ …）。\n添加：把 MOD 文件夹放进该目录（本版暂无压缩包导入）。\n开关=目录名前加 #（与安卓同语义），资源类改动下次启动生效。\n金手指（cheats）与 Lossless.dll 按安卓约定手动放入游戏目录 mods/<名称>/ 与数据目录即可生效。')
                 .fontSize(11).opacity(0.8).fontColor('#C49646').width('100%')
+              Row({ space: 8 }) {
+                this.Chip(this.restoreArmed === 'restart' ? '再点一次确认重启' : '重启以应用更改', this.restoreArmed === 'restart',
+                  () => { this.restartRuntime(); })
+                Text('停止运行时，1.5 秒后自动重新进入游戏（MOD/资源改动生效）')
+                  .fontSize(10).opacity(0.6).fontColor('#F0E4C8').layoutWeight(1)
+              }.width('100%')
               if (this.modNames.length === 0) {
                 Text('（还没有 MOD）').fontSize(12).opacity(0.6).fontColor('#F0E4C8').width('100%')
               }
@@ -1649,6 +1688,15 @@ struct Index {
                 Toggle({ type: ToggleType.Switch, isOn: this.showDpad })
                   .selectedColor('#C49646')
                   .onChange((v: boolean) => { this.showDpad = v; this.padPref('show_dpad', v ? '1' : '0'); })
+              }.width('100%').height(34)
+              Row({ space: 6 }) {
+                Text('震动反馈').fontSize(13).fontColor('#F0E4C8').layoutWeight(1)
+                ForEach(VIB_OPTS, (c: ChoiceVal) => {
+                  this.Chip(c.label, this.vibLevel.toString() === c.value, () => {
+                    this.vibLevel = Number(c.value);
+                    this.padPref('vibracion', c.value);
+                  })
+                }, (c: ChoiceVal) => c.value)
               }.width('100%').height(34)
               Divider().color('#55C49646')
               Text('手势（对齐安卓触屏版）').fontSize(12).fontColor('#E2B65C').width('100%')
@@ -1783,6 +1831,7 @@ struct Index {
       const rl = await store.get('touch_runlock', '1') as string;
       const ws = await store.get('touch_wheel', '1') as string;
       const wr = await store.get('touch_wire', '0') as string;
+      const vb = await store.get('vibracion', '0') as string;
       this.sprintOn = sp !== '0';
       this.runLockOn = rl !== '0';
       this.wheelSlideOn = ws !== '0';
@@ -1791,6 +1840,7 @@ struct Index {
       this.padScale = Number(sc);
       this.padDead = Number(dz);
       this.showDpad = dp !== '0';
+      this.vibLevel = Math.min(3, Math.max(0, Number(vb)));
     } catch (e) { /* ignore */ }
   }
 
@@ -2001,6 +2051,17 @@ struct Index {
       fs.renameSync(this.modsDir() + '/' + name, this.modsDir() + '/' + to);
       this.loadMods();
     } catch (e) { /* ignore */ }
+  }
+
+  // 一键重启：两段确认。停运行时后延时走正常进入游戏路径（playing=false 回启动器，
+  // 1.5s 后 enterGame 重新建 XComponent/surface 启动，与首次进入同一代码路径）。
+  restartRuntime(): void {
+    if (this.restoreArmed !== 'restart') { this.restoreArmed = 'restart'; return; }
+    this.restoreArmed = '';
+    try { mhrise.stopRuntime(); } catch (e) { /* ignore */ }
+    this.playing = false;
+    this.status = '重启中...';
+    setTimeout(() => { this.enterGame(); }, 1500);
   }
 
   deleteMod(name: string): void {
