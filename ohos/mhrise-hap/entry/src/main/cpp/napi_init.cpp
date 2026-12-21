@@ -587,6 +587,23 @@ napi_value SetIni(napi_env env, napi_callback_info info) {
     return out;
 }
 
+napi_value SetEnvVar(napi_env env, napi_callback_info info) {
+    size_t argc = 2;
+    napi_value argv[2] = {nullptr};
+    if (napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr) != napi_ok || argc < 2)
+        return ThrowErr(env, "setEnv expects (name, value)");
+    std::string name, value;
+    if (GetStringArg(env, info, 0, &name) != napi_ok || GetStringArg(env, info, 1, &value) != napi_ok)
+        return ThrowErr(env, "setEnv expects (name, value)");
+    if (name.empty() || name.find('=') != std::string::npos) return ThrowErr(env, "setEnv bad name");
+    // Runtime env settings (Mesa TU_DEBUG and the like): the game thread reads
+    // them at start, so the UI asks for a restart after changing one.
+    setenv(name.c_str(), value.c_str(), 1);
+    napi_value out = nullptr;
+    napi_get_undefined(env, &out);
+    return out;
+}
+
 napi_value GetIni(napi_env env, napi_callback_info info) {
     size_t argc = 1;
     napi_value argv[1] = {nullptr};
@@ -899,6 +916,7 @@ napi_value Init(napi_env env, napi_value exports) {
         {"setButton", nullptr, SetButton, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"setIni", nullptr, SetIni, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"getIni", nullptr, GetIni, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"setEnv", nullptr, SetEnvVar, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"setStick", nullptr, SetStick, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"setTouch", nullptr, SetTouch, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"isTextInput", nullptr, IsTextInput, nullptr, nullptr, nullptr, napi_default, nullptr},

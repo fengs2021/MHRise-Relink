@@ -51,6 +51,136 @@ const ASPECT_OPTS: Opt[] = [
   { tag: 'stretch', label: '拉伸', flag: 'aspect_stretch' }
 ];
 
+interface FlagItem {
+  key: string;
+  label: string;
+  section: number;
+  group: string;
+  inverted: boolean;
+  on: boolean;
+}
+interface FlagDef {
+  key: string;
+  label: string;
+  section: number;
+  group: string;
+  inverted: boolean;
+}
+interface ChoiceVal {
+  value: string;
+  label: string;
+}
+
+const SECTION_NAMES: string[] = ['显示', '图形', '帧生成', '性能', '调试'];
+
+// 语义对齐安卓 SettingsMenu：inverted=true 即 no_* 族（键存在=关闭）。
+// group 相同的候选构成单选组（exclusive），''=默认全删行。
+const ALL_FLAGS: FlagDef[] = [
+  // 显示（0）
+  { key: 'no_fps', label: 'FPS 计数器', section: 0, group: '', inverted: true },
+  { key: 'no_hud_frametime', label: '帧时间', section: 0, group: '', inverted: true },
+  { key: 'no_hud_cpu', label: 'CPU 占用', section: 0, group: '', inverted: true },
+  { key: 'no_hud_gpu', label: 'GPU 占用', section: 0, group: '', inverted: true },
+  { key: 'no_hud_ram', label: '内存', section: 0, group: '', inverted: true },
+  { key: 'no_hud_shaders', label: '着色器编译提示', section: 0, group: '', inverted: true },
+  { key: 'dock_mode', label: '底座模式 (1080p, 启动生效)', section: 0, group: '', inverted: false },
+  { key: 'resolution_240', label: '240p', section: 0, group: 'res', inverted: false },
+  { key: 'resolution_360', label: '360p', section: 0, group: 'res', inverted: false },
+  { key: 'resolution_432', label: '432p', section: 0, group: 'res', inverted: false },
+  { key: 'resolution_480', label: '480p', section: 0, group: 'res', inverted: false },
+  { key: 'resolution_576', label: '576p', section: 0, group: 'res', inverted: false },
+  { key: 'resolution_648', label: '648p', section: 0, group: 'res', inverted: false },
+  { key: 'resolution_720', label: '720p', section: 0, group: 'res', inverted: false },
+  { key: 'aspect_4_3', label: '4:3', section: 0, group: 'aspect', inverted: false },
+  { key: 'aspect_16_10', label: '16:10', section: 0, group: 'aspect', inverted: false },
+  { key: 'aspect_21_9', label: '21:9', section: 0, group: 'aspect', inverted: false },
+  { key: 'aspect_stretch', label: '铺满', section: 0, group: 'aspect', inverted: false },
+  { key: 'dynres_wide', label: '宽范围', section: 0, group: 'dynres', inverted: false },
+  { key: 'no_dynamic_resolution', label: '关闭', section: 0, group: 'dynres', inverted: false },
+  { key: 'fps_20', label: '20', section: 0, group: 'fpscap', inverted: false },
+  { key: 'fps_25', label: '25', section: 0, group: 'fpscap', inverted: false },
+  { key: 'fps_40', label: '40', section: 0, group: 'fpscap', inverted: false },
+  { key: 'fps_45', label: '45', section: 0, group: 'fpscap', inverted: false },
+  { key: '60fps', label: '60', section: 0, group: 'fpscap', inverted: false },
+  // 图形（1）
+  { key: 'no_shadows', label: '阴影', section: 1, group: '', inverted: true },
+  { key: 'no_dynamic_shadows', label: '动态阴影', section: 1, group: '', inverted: true },
+  { key: 'no_foliage_sway', label: '植被摆动', section: 1, group: '', inverted: true },
+  { key: 'no_ao', label: '环境光遮蔽 (实验)', section: 1, group: '', inverted: true },
+  { key: 'fast_depth', label: '快速深度测试', section: 1, group: '', inverted: false },
+  { key: 'no_readback_copies', label: '遮挡查询结果', section: 1, group: '', inverted: true },
+  { key: 'no_af', label: '各向异性过滤', section: 1, group: '', inverted: true },
+  { key: 'shadow_half', label: '二分之一', section: 1, group: 'shadowq', inverted: false },
+  { key: 'shadow_quarter', label: '四分之一', section: 1, group: 'shadowq', inverted: false },
+  { key: 'tess_accurate', label: '精确 (启动生效)', section: 1, group: 'tess', inverted: false },
+  { key: 'no_tess', label: '关闭 (启动生效)', section: 1, group: 'tess', inverted: false },
+  { key: 'effects_lower', label: '低一级', section: 1, group: 'effects', inverted: false },
+  { key: 'effects_lowest', label: '低两级', section: 1, group: 'effects', inverted: false },
+  { key: 'model_detail_low', label: '低', section: 1, group: 'model', inverted: false },
+  { key: 'model_detail_lowest', label: '更低', section: 1, group: 'model', inverted: false },
+  { key: 'model_detail_min', label: '最低', section: 1, group: 'model', inverted: false },
+  { key: 'model_detail_high', label: '高', section: 1, group: 'model', inverted: false },
+  { key: 'texture_bias_1', label: '缩小一级', section: 1, group: 'texture', inverted: false },
+  { key: 'texture_bias_2', label: '缩小两级', section: 1, group: 'texture', inverted: false },
+  // 帧生成（2）
+  { key: 'lsfg', label: '帧生成', section: 2, group: '', inverted: false },
+  { key: 'fg_target_60', label: '60 FPS', section: 2, group: 'fgtarget', inverted: false },
+  { key: 'fg_target_90', label: '90 FPS', section: 2, group: 'fgtarget', inverted: false },
+  { key: 'fg_target_120', label: '120 FPS', section: 2, group: 'fgtarget', inverted: false },
+  { key: 'lsfg_flow_50', label: '均衡', section: 2, group: 'fgquality', inverted: false },
+  { key: 'lsfg_flow_100', label: '清晰', section: 2, group: 'fgquality', inverted: false },
+  { key: 'fg_builtin', label: '内置 (启动生效)', section: 2, group: 'fgalgo', inverted: false },
+  { key: 'fg_mako', label: 'MAKO 实验 (启动生效)', section: 2, group: 'fgalgo', inverted: false },
+  // 性能（3）
+  { key: 'tight_barriers', label: '跳过空 GPU 屏障', section: 3, group: '', inverted: false },
+  { key: 'barrier_bits', label: '轻量 GPU 屏障', section: 3, group: '', inverted: false },
+  { key: 'fast_textures', label: '快速纹理', section: 3, group: '', inverted: false },
+  { key: 'no_core_tiers', label: '自动 CPU 核心分配', section: 3, group: '', inverted: true },
+  { key: 'thread_priority_map', label: '降低后台线程优先级', section: 3, group: '', inverted: false },
+  { key: 'async_present', label: '异步呈现', section: 3, group: '', inverted: false },
+  { key: 'gpu_unswizzle', label: 'GPU 纹理重排', section: 3, group: '', inverted: false },
+  { key: 'no_affinity', label: '游戏线程绑定大核', section: 3, group: '', inverted: true },
+  { key: 'low_memory', label: '低内存模式 (启动生效)', section: 3, group: '', inverted: false },
+  { key: 'memory_saver', label: '内存回收', section: 3, group: '', inverted: false },
+  { key: 'no_warmup', label: '着色器预热', section: 3, group: '', inverted: true },
+  { key: 'no_async_shaders', label: '异步着色器', section: 3, group: '', inverted: true },
+  { key: 'sync_spirv_opt', label: '异步 SPIR-V 优化', section: 3, group: '', inverted: true },
+  { key: 'single_thread_pipelines', label: '单线程管线编译 (启动生效)', section: 3, group: '', inverted: false },
+  { key: 'pipeline_threads_1', label: '1', section: 3, group: 'pthreads', inverted: false },
+  { key: 'pipeline_threads_3', label: '3', section: 3, group: 'pthreads', inverted: false },
+  { key: 'pipeline_threads_4', label: '4', section: 3, group: 'pthreads', inverted: false },
+  // 调试（4）
+  { key: 'verbose_log', label: '详细日志', section: 4, group: '', inverted: false },
+  { key: 'perf_stats', label: '性能统计', section: 4, group: '', inverted: false },
+  { key: 'breadcrumbs', label: 'GPU 执行标记 (启动生效)', section: 4, group: '', inverted: false },
+  { key: 'keep_dead_functions', label: '移除未用着色器函数 (启动生效)', section: 4, group: '', inverted: true },
+  { key: 'no_spirv_opt_brx', label: 'switch 着色器 spirv-opt (启动生效)', section: 4, group: '', inverted: true },
+  { key: 'no_safe_translation', label: '重试被拒绝的管线', section: 4, group: '', inverted: true },
+  { key: 'no_shader_warmup', label: '着色器包预热', section: 4, group: '', inverted: true },
+  { key: 'gpu_occlusion', label: '开', section: 4, group: 'gpuocc', inverted: false },
+  { key: 'no_gpu_occlusion', label: '关', section: 4, group: 'gpuocc', inverted: false }
+];
+
+const FILTER_VALUES: ChoiceVal[] = [
+  { value: '', label: '关闭' },
+  { value: '1', label: '游戏清晰' },
+  { value: '2', label: '电影' },
+  { value: '3', label: '鲜艳' },
+  { value: '4', label: '竞技' },
+  { value: '5', label: '自适应锐化' },
+  { value: '6', label: '胶片' },
+  { value: '7', label: '街机' },
+  { value: '8', label: '复古 CRT' },
+  { value: '9', label: '放大锐化' },
+  { value: '10', label: '像素净' },
+  { value: '11', label: '动漫边缘' }
+];
+const FILTER_STRENGTH: ChoiceVal[] = [
+  { value: '35', label: '弱' },
+  { value: '', label: '中 (默认)' },
+  { value: '100', label: '强' }
+];
+
 @Entry
 @Component
 struct Index {
@@ -73,18 +203,8 @@ struct Index {
 
   // ---- 设置面板（对齐安卓版设置菜单：实时写 mhr.ini，runtime 每秒轮询生效）----
   @State private showSettings: boolean = false;
-  @State private resMode: string = '';      // ''=默认, '240'..'720'
-  @State private aspectMode: string = '';   // ''=默认16:9, '4_3','16_10','21_9','stretch'
-  @State private fgMode: string = '';       // ''=关, 'builtin', 'mako'
-  @State private fgTarget: string = '';     // ''=60, '90','120'
-  @State private fpsCap: string = '';       // ''=默认30, '60','45','40'
-  @State private effectsL: boolean = false;
-  @State private effectsLL: boolean = false;
-  @State private shadowHalf: boolean = false;
-  @State private shadowQuarter: boolean = false;
-  @State private fastTextures: boolean = false;
-  @State private perfStats: boolean = false;
-  @State private showFps: boolean = true;
+  @State private settingsSection: number = 0;
+  @State private flagItems: FlagItem[] = [];   // 全部开关与单选候选（数据驱动渲染）
   @State private warmText: string = '';
   @State private shaderCacheInfo: string = '';
   @State private gameDirStatus: string = '';  // 'done/total' while the runtime warms pipelines
@@ -455,78 +575,6 @@ struct Index {
     return v.length > 0 && v != '0';
   }
 
-  private loadSettings(): void {
-    const g = (name: string): string => {
-      try { return mhrise.getIni(name); } catch (e) { return ''; }
-    };
-    this.resMode = '';
-    for (const r of RES_OPTS) {
-      if (r.flag.length > 0 && this.iniOn(g(r.flag))) { this.resMode = r.tag; break; }
-    }
-    this.aspectMode = '';
-    for (const r of ASPECT_OPTS) {
-      if (r.flag.length > 0 && this.iniOn(g(r.flag))) { this.aspectMode = r.tag; break; }
-    }
-    this.fgMode = this.iniOn(g('fg_builtin')) ? 'builtin' : (this.iniOn(g('fg_mako')) ? 'mako' : '');
-    this.fgTarget = this.iniOn(g('fg_target_120')) ? '120' : (this.iniOn(g('fg_target_90')) ? '90' : (this.iniOn(g('fg_target_60')) ? '60' : ''));
-    this.fpsCap = this.iniOn(g('60fps')) ? '60' : (this.iniOn(g('fps_45')) ? '45' : (this.iniOn(g('fps_40')) ? '40' : ''));
-    this.effectsL = this.iniOn(g('effects_lower'));
-    this.effectsLL = this.iniOn(g('effects_lowest'));
-    this.shadowHalf = this.iniOn(g('shadow_half'));
-    this.shadowQuarter = this.iniOn(g('shadow_quarter'));
-    this.fastTextures = this.iniOn(g('fast_textures'));
-    this.perfStats = this.iniOn(g('perf_stats'));
-    this.showFps = !this.iniOn(g('no_fps'));
-  }
-
-  private openSettings(): void {
-    this.loadSettings();
-    this.showSettings = true;
-  }
-
-  private pickRes(tag: string): void {
-    for (const r of RES_OPTS) {
-      try { mhrise.setIni(r.flag, r.tag === tag && r.flag.length > 0 ? '1' : ''); } catch (e) { /* ignore */ }
-    }
-    this.resMode = tag;
-  }
-
-  private pickAspect(tag: string): void {
-    for (const r of ASPECT_OPTS) {
-      try { mhrise.setIni(r.flag, r.tag === tag && r.flag.length > 0 ? '1' : ''); } catch (e) { /* ignore */ }
-    }
-    this.aspectMode = tag;
-  }
-
-  private pickFg(tag: string): void {
-    try {
-      mhrise.setIni('fg_builtin', tag === 'builtin' ? '1' : '');
-      mhrise.setIni('fg_mako', tag === 'mako' ? '1' : '');
-    } catch (e) { /* ignore */ }
-    this.fgMode = tag;
-  }
-
-  private pickFgTarget(tag: string): void {
-    const fgs: string[] = ['60', '90', '120'];
-    for (const t of fgs) {
-      try { mhrise.setIni('fg_target_' + t, t === tag ? '1' : ''); } catch (e) { /* ignore */ }
-    }
-    this.fgTarget = tag;
-  }
-
-  private pickFpsCap(tag: string): void {
-    const caps: string[] = ['60', '45', '40'];
-    const names: string[] = ['60fps', 'fps_45', 'fps_40'];
-    for (let i = 0; i < caps.length; i++) {
-      try { mhrise.setIni(names[i], caps[i] === tag ? '1' : ''); } catch (e) { /* ignore */ }
-    }
-    this.fpsCap = tag;
-  }
-
-  private setFlag(name: string, on: boolean): void {
-    try { mhrise.setIni(name, on ? '1' : ''); } catch (e) { /* ignore */ }
-  }
-
   // Compact translucent button. `bit` is the NpadButton index.
   @Builder
   PadBtn(label: string, bit: number, x: number, y: number, w: number, h: number, fs: number) {
@@ -698,171 +746,248 @@ struct Index {
     .height('100%')
   }
 
+  // ---- 数据驱动的设置面板（对齐安卓 SettingsMenu.java 的可移植项）----
+  // 语义与安卓一致：inverted=true 表示 ini 键存在=功能关闭（no_* 族）；
+  // 单选组（radios）每个候选是独立键，选中写 1、其余删行；valueKeys 是值键。
+  loadSettings(): void {
+    const items: FlagItem[] = [];
+    for (const f of ALL_FLAGS) {
+      let v = '';
+      try { v = mhrise.getIni(f.key); } catch (e) { /* ignore */ }
+      items.push({ key: f.key, label: f.label, section: f.section, group: f.group,
+                   inverted: f.inverted, on: (v.length > 0 && v !== '0') !== f.inverted });
+    }
+    this.flagItems = items;
+  }
+
+  setIniValue(name: string, value: string): void {
+    try { mhrise.setIni(name, value); } catch (e) { /* ignore */ }
+  }
+
+  openSettings(): void {
+    this.loadSettings();
+    this.showSettings = true;
+  }
+
+  // 开关翻转；inverted 时实际写入取反。
+  toggleFlag(item: FlagItem): void {
+    const on = !item.on;
+    const write = item.inverted ? !on : on;
+    this.setIniValue(item.key, write ? '1' : '');
+    const items = this.flagItems.slice();
+    for (let i = 0; i < items.length; i++) {
+      if (items[i].key === item.key) {
+        items[i] = { key: item.key, label: item.label, section: item.section,
+                     group: item.group, inverted: item.inverted, on: on };
+      }
+    }
+    this.flagItems = items;
+  }
+
+  // 单选组：选中的候选写 1，同组其余删行；'' = 全部删行（默认）。
+  pickRadio(group: string, tag: string): void {
+    const items = this.flagItems.slice();
+    for (let i = 0; i < items.length; i++) {
+      if (items[i].group !== group) continue;
+      const chosen = items[i].key === tag;
+      this.setIniValue(items[i].key, chosen ? '1' : '');
+      items[i] = { key: items[i].key, label: items[i].label, section: items[i].section,
+                   group: items[i].group, inverted: false, on: chosen };
+    }
+    this.flagItems = items;
+  }
+
+  radioCurrent(group: string): string {
+    let cur = '';
+    for (const it of this.flagItems) {
+      if (it.group === group && it.on) cur = it.key;
+    }
+    return cur;
+  }
+
+  currentValue(key: string): string {
+    try { return mhrise.getIni(key); } catch (e) { return ''; }
+  }
+
+  setChoice(key: string, value: string): void {
+    this.setIniValue(key, value);
+    this.flagItems = this.flagItems.slice();  // 触发重渲染
+  }
+
   @Builder
-  IniToggle(label: string, name: string, on: boolean) {
+  FlagRow(item: FlagItem) {
     Row() {
-      Text(label).fontSize(13).fontColor('#E8D8B0').layoutWeight(1)
-      Toggle({ type: ToggleType.Switch, isOn: on })
+      Text(item.label).fontSize(13).fontColor('#E8D8B0').layoutWeight(1)
+      Toggle({ type: ToggleType.Switch, isOn: item.on })
         .selectedColor('#C8A560')
-        .onChange((v: boolean) => { this.setFlag(name, v); })
+        .onChange((v: boolean) => { if (v !== item.on) this.toggleFlag(item); })
     }
     .width('100%')
     .height(34)
   }
 
   @Builder
-  RadioRow(key: string, opts: Opt[], current: string, showDefault: boolean) {
-    Row({ space: 6 }) {
-      if (showDefault) {
-        Text('默认')
-          .fontSize(12)
-          .fontColor(current === '' ? '#FFDF9F' : '#C8A560')
-          .backgroundColor(current === '' ? '#66C8A560' : '#552A1E1E')
-          .borderRadius(6)
-          .borderWidth(1)
-          .borderColor(current === '' ? '#FFDF9F' : '#C8A560')
-          .padding({ left: 8, right: 8, top: 4, bottom: 4 })
-          .onClick(() => { this.pickBy(key, ''); })
-      }
-      ForEach(opts, (o: Opt) => {
-        Text(o.label)
-          .fontSize(12)
-          .fontColor(current === o.tag ? '#FFDF9F' : '#C8A560')
-          .backgroundColor(current === o.tag ? '#66C8A560' : '#552A1E1E')
-          .borderRadius(6)
-          .borderWidth(1)
-          .borderColor(current === o.tag ? '#FFDF9F' : '#C8A560')
-          .padding({ left: 8, right: 8, top: 4, bottom: 4 })
-          .onClick(() => { this.pickBy(key, o.tag); })
-      }, (o: Opt) => o.tag)
+  Chip(label: string, on: boolean, tap: () => void) {
+    Text(label)
+      .fontSize(12)
+      .fontColor(on ? '#FFDF9F' : '#C8A560')
+      .backgroundColor(on ? '#66C8A560' : '#552A1E1E')
+      .borderRadius(6)
+      .borderWidth(1)
+      .borderColor(on ? '#FFDF9F' : '#C8A560')
+      .padding({ left: 9, right: 9, top: 4, bottom: 4 })
+      .onClick(() => { tap(); })
+  }
+
+  @Builder
+  RadioGroup(title: string, group: string, items: FlagItem[]) {
+    Column({ space: 4 }) {
+      Text(title).fontSize(12).fontColor('#FFDF9F').width('100%')
+      Row({ space: 6 }) {
+        this.Chip('默认', this.radioCurrent(group) === '', () => { this.pickRadio(group, ''); })
+        ForEach(items, (o: FlagItem) => {
+          this.Chip(o.label, this.radioCurrent(group) === o.key, () => { this.pickRadio(group, o.key); })
+        }, (o: FlagItem) => o.key)
+      }.width('100%')
     }
     .width('100%')
   }
 
-  private pickBy(key: string, tag: string): void {
-    if (key === 'res') { this.pickRes(tag); }
-    else if (key === 'aspect') { this.pickAspect(tag); }
+  @Builder
+  ChoiceRow(title: string, key: string, values: ChoiceVal[]) {
+    Column({ space: 4 }) {
+      Text(title).fontSize(12).fontColor('#FFDF9F').width('100%')
+      Row({ space: 6 }) {
+        ForEach(values, (c: ChoiceVal) => {
+          this.Chip(c.label, this.currentValue(key) === c.value,
+            () => { this.setChoice(key, c.value); })
+        }, (c: ChoiceVal) => c.value)
+      }.width('100%')
+    }
+    .width('100%')
+  }
+
+  @Builder
+  SectionFlagList(section: number) {
+    Column({ space: 8 }) {
+      ForEach(this.flagItems, (f: FlagItem) => {
+        if (f.section === section && f.group === '') {
+          this.FlagRow(f)
+        }
+      }, (f: FlagItem) => f.key + (f.on ? '1' : '0'))
+    }
+    .width('100%')
   }
 
   @Builder
   SettingsPanel() {
-    Column() {
-      Row() {
-        Text('设置').fontSize(16).fontWeight(FontWeight.Bold).fontColor('#FFDF9F').layoutWeight(1)
-        Text('关闭').fontSize(13).fontColor('#C8A560').onClick(() => { this.showSettings = false; })
+    Row() {
+      // 左列：分类
+      Column({ space: 4 }) {
+        ForEach(SECTION_NAMES, (name: string, idx: number) => {
+          Text(name)
+            .fontSize(13)
+            .fontColor(this.settingsSection === idx ? '#FFDF9F' : '#C8A560')
+            .backgroundColor(this.settingsSection === idx ? '#663E2616' : '#552A1E1E')
+            .borderRadius(8)
+            .borderWidth(this.settingsSection === idx ? 2 : 1)
+            .borderColor('#C8A560')
+            .padding({ left: 10, right: 8, top: 9, bottom: 9 })
+            .width('100%')
+            .onClick(() => { this.settingsSection = idx; })
+        }, (name: string) => name)
       }
-      .width('100%')
-      .height(36)
+      .width(104)
+      .alignItems(HorizontalAlign.Start)
 
-      Scroll() {
-        Column({ space: 8 }) {
-          Text('显示 · 基础分辨率').fontSize(12).fontColor('#FFDF9F').width('100%')
-          this.RadioRow('res', RES_OPTS, this.resMode, true)
-          Text('显示 · 宽高比').fontSize(12).fontColor('#FFDF9F').width('100%')
-          this.RadioRow('aspect', ASPECT_OPTS, this.aspectMode, true)
-
-          Text('预设').fontSize(12).fontColor('#FFDF9F').width('100%')
-          Row({ space: 6 }) {
-            Text('流畅 (480p+快速贴图+减阴影)')
-              .fontSize(12)
-              .fontColor('#C8A560')
-              .backgroundColor('#552A1E1E')
-              .borderRadius(6).borderWidth(1).borderColor('#C8A560')
-              .padding({ left: 8, right: 8, top: 4, bottom: 4 })
-              .onClick(() => { this.applyPreset(true); })
-            Text('还原画质')
-              .fontSize(12)
-              .fontColor('#C8A560')
-              .backgroundColor('#552A1E1E')
-              .borderRadius(6).borderWidth(1).borderColor('#C8A560')
-              .padding({ left: 8, right: 8, top: 4, bottom: 4 })
-              .onClick(() => { this.applyPreset(false); })
-          }.width('100%')
-
-          Text('帧生成').fontSize(12).fontColor('#FFDF9F').width('100%')
-          Row({ space: 6 }) {
-            Text('关')
-              .fontSize(12)
-              .fontColor(this.fgMode === '' ? '#FFDF9F' : '#C8A560')
-              .backgroundColor(this.fgMode === '' ? '#66C8A560' : '#552A1E1E')
-              .borderRadius(6).borderWidth(1)
-              .borderColor(this.fgMode === '' ? '#FFDF9F' : '#C8A560')
-              .padding({ left: 8, right: 8, top: 4, bottom: 4 })
-              .onClick(() => { this.pickFg(''); })
-            Text('内置')
-              .fontSize(12)
-              .fontColor(this.fgMode === 'builtin' ? '#FFDF9F' : '#C8A560')
-              .backgroundColor(this.fgMode === 'builtin' ? '#66C8A560' : '#552A1E1E')
-              .borderRadius(6).borderWidth(1)
-              .borderColor(this.fgMode === 'builtin' ? '#FFDF9F' : '#C8A560')
-              .padding({ left: 8, right: 8, top: 4, bottom: 4 })
-              .onClick(() => { this.pickFg('builtin'); })
-          }.width('100%')
-          Text('帧生成目标').fontSize(11).opacity(0.8).fontColor('#C8A560').width('100%')
-          Row({ space: 6 }) {
-            ForEach(['60', '90', '120'], (t: string) => {
-              Text(t + ' FPS')
-                .fontSize(12)
-                .fontColor(this.fgTarget === t ? '#FFDF9F' : '#C8A560')
-                .backgroundColor(this.fgTarget === t ? '#66C8A560' : '#552A1E1E')
-                .borderRadius(6).borderWidth(1)
-                .borderColor(this.fgTarget === t ? '#FFDF9F' : '#C8A560')
-                .padding({ left: 8, right: 8, top: 4, bottom: 4 })
-                .onClick(() => { this.pickFgTarget(t); })
-            }, (t: string) => t)
-          }.width('100%')
-
-          Text('性能 · 目标帧率').fontSize(12).fontColor('#FFDF9F').width('100%')
-          Row({ space: 6 }) {
-            Text('默认')
-              .fontSize(12)
-              .fontColor(this.fpsCap === '' ? '#FFDF9F' : '#C8A560')
-              .backgroundColor(this.fpsCap === '' ? '#66C8A560' : '#552A1E1E')
-              .borderRadius(6).borderWidth(1)
-              .borderColor(this.fpsCap === '' ? '#FFDF9F' : '#C8A560')
-              .padding({ left: 8, right: 8, top: 4, bottom: 4 })
-              .onClick(() => { this.pickFpsCap(''); })
-            ForEach(['60', '45', '40'], (t: string) => {
-              Text(t)
-                .fontSize(12)
-                .fontColor(this.fpsCap === t ? '#FFDF9F' : '#C8A560')
-                .backgroundColor(this.fpsCap === t ? '#66C8A560' : '#552A1E1E')
-                .borderRadius(6).borderWidth(1)
-                .borderColor(this.fpsCap === t ? '#FFDF9F' : '#C8A560')
-                .padding({ left: 8, right: 8, top: 4, bottom: 4 })
-                .onClick(() => { this.pickFpsCap(t); })
-            }, (t: string) => t)
-          }.width('100%')
-
-          this.IniToggle('降低画质 (effects_lower)', 'effects_lower', this.effectsL)
-          this.IniToggle('最低画质 (effects_lowest)', 'effects_lowest', this.effectsLL)
-          this.IniToggle('阴影减半 (shadow_half)', 'shadow_half', this.shadowHalf)
-          this.IniToggle('阴影 1/4 (shadow_quarter)', 'shadow_quarter', this.shadowQuarter)
-          this.IniToggle('快速贴图上传 (fast_textures)', 'fast_textures', this.fastTextures)
-          this.IniToggle('性能统计 (perf_stats)', 'perf_stats', this.perfStats)
-          Row() {
-            Text('显示 FPS 计数').fontSize(13).fontColor('#E8D8B0').layoutWeight(1)
-            Toggle({ type: ToggleType.Switch, isOn: this.showFps })
-              .selectedColor('#C8A560')
-              .onChange((v: boolean) => { this.setFlag('no_fps', !v); this.showFps = v; })
-          }
-          .width('100%')
-          .height(34)
-
-          Text('改动写入 mhr.ini，runtime 每秒轮询，实时生效。').fontSize(10).opacity(0.6).fontColor('#E8D8B0').width('100%')
+      // 右侧：当前分类内容
+      Column() {
+        Row() {
+          Text('设置 ◆ ' + SECTION_NAMES[this.settingsSection])
+            .fontSize(15).fontWeight(FontWeight.Bold).fontColor('#FFDF9F').layoutWeight(1)
+          Text('关闭').fontSize(13).fontColor('#C8A560').onClick(() => { this.showSettings = false; })
         }
         .width('100%')
+        .height(34)
+
+        Scroll() {
+          Column({ space: 8 }) {
+            if (this.settingsSection === 0) {
+              Text('分辨率').fontSize(12).fontColor('#FFDF9F').width('100%')
+              this.RadioGroup('基础分辨率', 'res', this.groupItems('res'))
+              this.RadioGroup('宽高比', 'aspect', this.groupItems('aspect'))
+              this.RadioGroup('动态分辨率', 'dynres', this.groupItems('dynres'))
+              this.RadioGroup('帧率上限', 'fpscap', this.groupItems('fpscap'))
+              this.ChoiceRow('画面滤镜', 'filter', FILTER_VALUES)
+              this.ChoiceRow('滤镜强度', 'filter_strength', FILTER_STRENGTH)
+              Divider().color('#55C8A560')
+              Text('性能监视').fontSize(12).fontColor('#FFDF9F').width('100%')
+              ForEach(this.flagItems, (f: FlagItem) => {
+                if (f.section === 0) { this.FlagRow(f) }
+              }, (f: FlagItem) => f.key + (f.on ? '1' : '0'))
+            } else if (this.settingsSection === 1) {
+              ForEach(this.flagItems, (f: FlagItem) => {
+                if (f.section === 1) { this.FlagRow(f) }
+              }, (f: FlagItem) => f.key + (f.on ? '1' : '0'))
+              this.RadioGroup('阴影质量', 'shadowq', this.groupItems('shadowq'))
+              this.RadioGroup('曲面细分', 'tess', this.groupItems('tess'))
+              this.RadioGroup('特效分辨率', 'effects', this.groupItems('effects'))
+              this.RadioGroup('模型细节', 'model', this.groupItems('model'))
+              this.RadioGroup('纹理流送', 'texture', this.groupItems('texture'))
+            } else if (this.settingsSection === 2) {
+              Text('帧生成开关立即生效；算法与质量在下次启动时读取。')
+                .fontSize(11).opacity(0.7).fontColor('#C8A560').width('100%')
+              ForEach(this.flagItems, (f: FlagItem) => {
+                if (f.section === 2 && f.group === '') { this.FlagRow(f) }
+              }, (f: FlagItem) => f.key + (f.on ? '1' : '0'))
+              this.RadioGroup('目标帧率', 'fgtarget', this.groupItems('fgtarget'))
+              this.RadioGroup('质量预设', 'fgquality', this.groupItems('fgquality'))
+              this.RadioGroup('生成算法', 'fgalgo', this.groupItems('fgalgo'))
+            } else if (this.settingsSection === 3) {
+              ForEach(this.flagItems, (f: FlagItem) => {
+                if (f.section === 3) { this.FlagRow(f) }
+              }, (f: FlagItem) => f.key + (f.on ? '1' : '0'))
+              this.RadioGroup('管线编译线程数', 'pthreads', this.groupItems('pthreads'))
+              Divider().color('#55C8A560')
+              Text('预设').fontSize(12).fontColor('#FFDF9F').width('100%')
+              Row({ space: 6 }) {
+                this.Chip('流畅 (480p+快速贴图+减阴影)', false, () => { this.applyPreset(true); })
+                this.Chip('还原画质', false, () => { this.applyPreset(false); })
+              }.width('100%')
+            } else {
+              ForEach(this.flagItems, (f: FlagItem) => {
+                if (f.section === 4) { this.FlagRow(f) }
+              }, (f: FlagItem) => f.key + (f.on ? '1' : '0'))
+              this.RadioGroup('GPU 遮挡剔除', 'gpuocc', this.groupItems('gpuocc'))
+            }
+            Text('改动写入 mhr.ini，runtime 每秒轮询实时生效；标注"启动生效"的项下次启动读取。')
+              .fontSize(10).opacity(0.6).fontColor('#E8D8B0').width('100%')
+          }
+          .width('100%')
+          .padding({ bottom: 12 })
+        }
+        .layoutWeight(1)
       }
       .layoutWeight(1)
+      .alignItems(HorizontalAlign.Start)
     }
-    .width('86%')
-    .height('70%')
-    .padding(12)
+    .width('96%')
+    .height('72%')
+    .padding(10)
     .backgroundColor('#E6201410')
     .borderRadius(12)
     .borderWidth(1.5)
     .borderColor('#C8A560')
   }
+
+  private groupItems(group: string): FlagItem[] {
+    const out: FlagItem[] = [];
+    for (const f of this.flagItems) {
+      if (f.group === group) out.push(f);
+    }
+    return out;
+  }
+
 
   @Builder
   Launcher() {
