@@ -5,7 +5,11 @@
 #include "loader/lua_values.h"
 #include "loader/mod_ui.h"
 #include <algorithm>
+#if defined(MHRISE_OHOS)
+#include "loader/loader_log.h"
+#else
 #include <android/log.h>
+#endif
 #include <atomic>
 #include <cstring>
 #include <lua.hpp>

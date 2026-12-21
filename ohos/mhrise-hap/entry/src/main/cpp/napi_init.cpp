@@ -83,6 +83,7 @@ int nier_run(const RunConfig& cfg);
 // domains are filtered out. Written next to the app files (always writable).
 #include <fcntl.h>
 #include <dirent.h>
+#include <sys/stat.h>
 inline void Trace(const char* stage, const std::string& detail = {}) {
     const char* path = "/data/storage/el2/base/haps/entry/files/mhrise_trace.log";
     int fd = open(path, O_WRONLY | O_CREAT | O_APPEND, 0666);
@@ -126,6 +127,13 @@ void position(int part, float x, float y) __attribute__((weak));
 namespace rise_menu_pointer {
 void point(int action, float x, float y, void (*confirm)(bool)) __attribute__((weak));
 void item_pouch_point(int action, float x, float y, void (*confirm)(bool)) __attribute__((weak));
+}
+// Lua MOD UI (runtime loader mod_ui.cpp). Weak so a runtime built with
+// MHRISE_LUA_DEBUG=OFF still loads this NAPI shell; the calls then report the
+// same "no script runtime" state as an Android build without scripts.
+namespace mod_lua {
+void set_menu(bool open) __attribute__((weak));
+bool ui_visible() __attribute__((weak));
 }
 
 namespace {
@@ -1161,6 +1169,76 @@ napi_value AppEvent(napi_env env, napi_callback_info info) {
     return out;
 }
 
+// ---- Lua MOD UI bridge (mirror of GameActivity.showModUi/modsChanged/reloadScripts) ----
+// Scripts reload in place through <data>/reframework/reload.request, the flag file
+// tdb_lua.cpp's player probe looks for each frame. Game files still wait for a restart.
+std::atomic<bool> g_mods_restart_pending{false};
+
+std::string ModsDir() {
+    const char* data = getenv("NIER_DATA");
+    const char* internal = getenv("NIER_INTERNO");
+    const std::string home = !g_data_dir.empty() ? g_data_dir
+                              : (data ? data : (internal ? internal : "."));
+    return home + "/reframework";
+}
+
+bool RequestScriptReload() {
+    // No Lua runtime in this libnier.so: nothing would consume reload.request.
+    if (mod_lua::set_menu == nullptr) return false;
+    const std::string dir = ModsDir();
+    mkdir(dir.c_str(), 0700);
+    const std::string request = dir + "/reload.request";
+    if (FILE* f = fopen(request.c_str(), "wb")) {
+        fclose(f);
+        LOGI("reloadScripts: request=%{public}s", request.c_str());
+        return true;
+    }
+    LOGE("reloadScripts: cannot create %{public}s", request.c_str());
+    return false;
+}
+
+napi_value ShowModUi(napi_env env, napi_callback_info /*info*/) {
+    if (mod_lua::set_menu) {
+        mod_lua::set_menu(true);
+    } else {
+        LOGI("showModUi: no Lua runtime in this build");
+    }
+    napi_value out = nullptr;
+    napi_get_undefined(env, &out);
+    return out;
+}
+
+napi_value ModsChanged(napi_env env, napi_callback_info info) {
+    size_t argc = 2;
+    napi_value argv[2] = {nullptr};
+    bool game_files = false, scripts = false;
+    if (napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr) == napi_ok) {
+        if (argc >= 1) napi_get_value_bool(env, argv[0], &game_files);
+        if (argc >= 2) napi_get_value_bool(env, argv[1], &scripts);
+    }
+    if (scripts && !RequestScriptReload()) game_files = true;
+    if (game_files) g_mods_restart_pending.store(true);
+    napi_value out = nullptr;
+    napi_get_boolean(env, game_files, &out);
+    return out;
+}
+
+napi_value ReloadScripts(napi_env env, napi_callback_info /*info*/) {
+    napi_value out = nullptr;
+    napi_get_boolean(env, RequestScriptReload(), &out);
+    return out;
+}
+
+napi_value RestartGame(napi_env env, napi_callback_info /*info*/) {
+    // TODO(OHOS): restarting needs EntryAbility.terminateSelf()+startAbility from the
+    // ArkTS shell (Index.ets is owned by another change). Keep the request observable.
+    g_mods_restart_pending.store(true);
+    LOGI("restartGame: restart deferred to the ArkTS shell");
+    napi_value out = nullptr;
+    napi_get_undefined(env, &out);
+    return out;
+}
+
 napi_value Init(napi_env env, napi_value exports) {
     napi_property_descriptor desc[] = {
         {"setSurface", nullptr, SetSurface, nullptr, nullptr, nullptr, napi_default, nullptr},
@@ -1188,6 +1266,10 @@ napi_value Init(napi_env env, napi_value exports) {
         {"textInput", nullptr, TextInput, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"initGamepad", nullptr, InitGamepadNApi, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"gamepadStatus", nullptr, GamepadStatus, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"showModUi", nullptr, ShowModUi, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"modsChanged", nullptr, ModsChanged, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"reloadScripts", nullptr, ReloadScripts, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"restartGame", nullptr, RestartGame, nullptr, nullptr, nullptr, napi_default, nullptr},
     };
     napi_define_properties(env, exports, sizeof(desc) / sizeof(desc[0]), desc);
     return exports;

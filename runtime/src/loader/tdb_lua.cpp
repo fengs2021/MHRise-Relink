@@ -41,7 +41,11 @@
 #include "loader/tls.h"
 #include <algorithm>
 #include <set>
+#if defined(MHRISE_OHOS)
+#include "loader/loader_log.h"
+#else
 #include <android/log.h>
+#endif
 #include <atomic>
 #include <cstdio>
 #include <cstring>

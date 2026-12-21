@@ -6,7 +6,11 @@
 #include "loader/mod_ui.h"
 #include "loader/nso.h"
 #include "loader/tdb71.h"
+#if defined(MHRISE_OHOS)
+#include "loader/loader_log.h"
+#else
 #include <android/log.h>
+#endif
 #include <array>
 #include <atomic>
 #include <cstring>

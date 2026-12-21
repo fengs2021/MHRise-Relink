@@ -230,12 +230,22 @@ if(MHRISE_LUA_DEBUG)
                        "optional_gameplay/${module}")
     endif()
   endforeach()
-  if(sound_sources)
+  # Action Sound FX's native backend relies on C++20 std::ranges algorithms the
+  # OHOS libc++ shim cannot express (member-function projections). Android keeps
+  # it; OHOS builds the Lua stack without it until the shim grows projections.
+  if(sound_sources AND NOT OHOS_SDK_NATIVE)
     target_compile_definitions(loader_core PUBLIC RISE_ACTION_SOUND_FX)
     target_sources(loader_core PRIVATE ${sound_sources})
     target_link_libraries(loader_core PUBLIC aaudio mediandk z)
   endif()
-  target_link_libraries(loader_core PUBLIC rise_lua rise_imgui_ui nlohmann_json::nlohmann_json log jnigraphics)  # (jnigraphics: d2d images)
+  if(OHOS_SDK_NATIVE)
+    # OHOS has no jnigraphics: mod_ui's AImageDecoder references are satisfied by
+    # the local stub, and hilog replaces Android's log library.
+    target_sources(loader_core PRIVATE src/loader/ohos_jnigraphics_stub.cpp)
+    target_link_libraries(loader_core PUBLIC rise_lua rise_imgui_ui nlohmann_json::nlohmann_json log hilog_ndk.z)
+  else()
+    target_link_libraries(loader_core PUBLIC rise_lua rise_imgui_ui nlohmann_json::nlohmann_json log jnigraphics)  # (jnigraphics: d2d images)
+  endif()
 endif()
 
 # nier_loader: desde la terminal de la Flip, sin ventana.
@@ -264,8 +274,10 @@ endif()
 # (rise_touch_ohos.cpp — same data path, atomics and signatures as the Android loader
 # files, with the Lua sampling consumers degraded; see the file header). MHRISE_OHOS
 # switches the loader files' logging to hilog. Android builds are untouched.
-if(OHOS_SDK_NATIVE AND NOT MHRISE_LUA_DEBUG)
-  target_sources(nier PRIVATE src/loader/rise_touch_ohos.cpp)
+if(OHOS_SDK_NATIVE)
   target_compile_definitions(nier PRIVATE MHRISE_OHOS=1)
   target_link_libraries(nier PRIVATE hilog_ndk.z)
+  if(NOT MHRISE_LUA_DEBUG)
+    target_sources(nier PRIVATE src/loader/rise_touch_ohos.cpp)
+  endif()
 endif()

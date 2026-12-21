@@ -4,7 +4,11 @@
 #include "loader/tdb71.h"
 #include "nnsdk/ini.h"
 #include <algorithm>
+#if defined(MHRISE_OHOS)
+#include "loader/loader_log.h"
+#else
 #include <android/log.h>
+#endif
 #include <cctype>
 #include <initializer_list>
 #include <lua.hpp>

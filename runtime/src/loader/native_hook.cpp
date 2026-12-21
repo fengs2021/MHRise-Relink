@@ -1,5 +1,9 @@
 #include "loader/native_hook.h"
+#if defined(MHRISE_OHOS)
+#include "loader/loader_log.h"
+#else
 #include <android/log.h>
+#endif
 #include <array>
 #include <cerrno>
 #include <cstring>

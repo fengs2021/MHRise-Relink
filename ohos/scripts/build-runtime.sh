@@ -10,6 +10,9 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 BUILD_DIR="${BUILD_DIR:-$BUILD_ROOT/runtime}"
 LOG_DIR="${LOG_DIR:-$BUILD_ROOT/logs}"
 JOBS="${JOBS:-4}"
+# Lua MOD stack (lua54 + imgui + freetype + Lua loaders). OFF restores the old
+# lean runtime; Android release builds are unaffected by this script.
+LUA_DEBUG="${LUA_DEBUG:-ON}"
 
 die() { echo "ERROR: $*" >&2; exit 1; }
 print_missing() {
@@ -44,6 +47,7 @@ cmake -S "$RUNTIME_SOURCE" -B "$BUILD_DIR" \
   -DCMAKE_SHARED_LINKER_FLAGS="$LDFLAGS_TARGET" \
   -DSPIRV_TOOLS_DIR="$SPIRV_TOOLS_DIR" -DANDROID_NDK="$FAKE_NDK" \
   -DMHRISE_OS_AUDIO_SRC="$WS/ohos/audio/ohos_audio.cpp" -DMHRISE_OHOS_AUDIO=1 \
+  -DMHRISE_LUA_DEBUG="$LUA_DEBUG" \
   "$@" 2>&1 | tee "$LOG_DIR/runtime-configure.log"
 configure_rc=${PIPESTATUS[0]}
 set -e

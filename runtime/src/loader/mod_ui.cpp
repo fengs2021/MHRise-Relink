@@ -14,7 +14,11 @@
 #include <cstdlib>
 #include <filesystem>
 #include <unordered_map>
+#if defined(MHRISE_OHOS)
+#include "loader/loader_log.h"
+#else
 #include <android/log.h>
+#endif
 #include <atomic>
 #include <cfloat>
 #include <backends/imgui_impl_opengl3.h>
@@ -1480,6 +1484,7 @@ bool mod_lua::script_section(const char *name) {
   return open;
 }
 bool mod_lua::ui_visible() { return visible.load(); }
+void mod_lua::set_menu(bool open) { visible = open; }
 void mod_lua::service_ui_frame() {
   frame_camera.reset();
   // BeginRendering owns script execution. The GLES thread consumes only completed

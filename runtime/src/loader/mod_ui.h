@@ -7,6 +7,7 @@ void service_ui_frame();
 int call_ui_callback(lua_State *, const char *id = nullptr);
 bool script_section(const char *name);
 bool ui_visible();
+void set_menu(bool open);
 // Shown at the top of the MOD UI, since a script that fails while loading draws nothing
 void script_error(const std::string &message);
 void clear_script_errors();
