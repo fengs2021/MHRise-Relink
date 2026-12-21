@@ -1747,16 +1747,17 @@ struct Index {
           .hitTestBehavior(HitTestMode.None)
       } else if (this.padShape(label) === 'trigger') {
         // Glyphs.shoulder(trigger)：外侧抬起 h*0.35 的扳机形（ZL 外侧在左、ZR 外侧在右）
-        Path({ width: w, height: h * 1.35 }).commands(this.triggerPath(w, h, label === 'ZL'))
+        // 扳机形受外层 Stack 的 h 高裁剪：把形状高度压到 h/1.35，让抬起的外侧完整落在框内。
+        Path({ width: w, height: h }).commands(this.triggerPath(w, h / 1.35, label === 'ZL'))
           .fill(this.plateFill(label))
           .stroke(this.padStroke(label))
           .strokeWidth(h * 0.08)
-          .position({ x: 0, y: -h * 0.35 })
+          .position({ x: 0, y: 0 })
         Text(label)
-          .fontSize(h * 0.62)
+          .fontSize(h * 0.46)
           .fontColor(this.padInk(label))
           .textAlign(TextAlign.Center)
-          .translate({ y: h * 0.32 })
+          .translate({ y: h * 0.12 })
           .hitTestBehavior(HitTestMode.None)
       } else if (this.padShape(label) === 'small') {
         // Glyphs.small：圆盘 + −/＋ 横竖杠（bar=r*0.5, thick=r*0.16）

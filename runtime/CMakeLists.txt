@@ -9,7 +9,12 @@ add_compile_options(-Wall -Wextra)
 # símbolos (la dinámica, la que enlaza el juego, se queda). Sin LTO: con lo que el juego enlaza por nombre, sin probar.
 if(CMAKE_BUILD_TYPE STREQUAL "Release")
   add_compile_options(-ffunction-sections -fdata-sections)
-  add_link_options(-Wl,--gc-sections -Wl,--icf=safe -s)
+  if(OHOS_SDK_NATIVE)
+    # OHOS's crtn.o carries SHT_LLVM_ADDRSIG and lld refuses --icf=safe there; keep section GC.
+    add_link_options(-Wl,--gc-sections)
+  else()
+    add_link_options(-Wl,--gc-sections -Wl,--icf=safe -s)
+  endif()
 endif()
 
 option(MHRISE_LUA_DEBUG "Build the read-only Lua/TDB startup debugger" OFF)
