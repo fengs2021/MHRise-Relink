@@ -4,6 +4,8 @@ import { picker, fileIo as fs, fileUri, fileShare } from '@kit.CoreFileKit';
 import { window } from '@kit.ArkUI';
 import { preferences } from '@kit.ArkData';
 import { vibrator } from '@kit.SensorServiceKit';
+import { zlib } from '@kit.BasicServicesKit';
+import { util } from '@kit.ArkTS';
 import mhrise from 'libmhrise.so';
 
 const PREF_STORE: string = 'mhrise_prefs';
@@ -341,6 +343,277 @@ const COMBO_LANE_VALUES: ChoiceVal[] = [{ value: '0', label: '基础栏' }];
 // 布局预设 20 槽（'controles'/layout_preset_<N>）。
 const PRESET_SLOTS: number[] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19];
 
+// 金手指文件（<gameDir>/mods/<MOD>/cheats/<name>.txt，关闭时文件名为 <name>.txt.off）
+interface CheatFile {
+  mod: string;   // 显示用 MOD 名（去掉停用前缀 #）
+  dir: string;   // mods 下真实目录名（可能是 #xxx）
+  file: string;  // 显示用文件名（不含 .off）
+  off: boolean;
+}
+
+// ---- 最小 ZIP（store，不压缩）实现：zlib 不可用或调用失败时兜底 ----
+// 只支持 store 解包；遇到 deflate 条目返回明确错误，由调用方提示格式不支持。
+interface ZipEntryMeta {
+  name: string;
+  method: number;
+  compSize: number;
+  uncompSize: number;
+  dataOffset: number;
+}
+
+const ZIP_CHUNK: number = 1 << 20;
+
+function zipUtf8(s: string): Uint8Array {
+  return new util.TextEncoder().encodeInto(s);
+}
+
+function zipDecode(b: Uint8Array): string {
+  return new util.TextDecoder().decodeToString(b);
+}
+
+function zipU16(v: number): number[] {
+  return [v & 0xFF, (v >>> 8) & 0xFF];
+}
+
+function zipU32(v: number): number[] {
+  return [v & 0xFF, (v >>> 8) & 0xFF, (v >>> 16) & 0xFF, (v >>> 24) & 0xFF];
+}
+
+function zipPush(head: number[], tail: number[]): void {
+  for (let i = 0; i < tail.length; i++) head.push(tail[i]);
+}
+
+function zipWriteBytes(fd: number, bytes: number[]): void {
+  const ab: ArrayBuffer = new ArrayBuffer(bytes.length);
+  const u8: Uint8Array = new Uint8Array(ab);
+  for (let i = 0; i < bytes.length; i++) u8[i] = bytes[i];
+  fs.writeSync(fd, ab);
+}
+
+function zipCrcUpdate(crc: number, data: Uint8Array, len: number): number {
+  let c: number = crc;
+  for (let i = 0; i < len; i++) {
+    c = c ^ data[i];
+    for (let j = 0; j < 8; j++) {
+      if ((c & 1) === 1) c = (c >>> 1) ^ 0xEDB88320;
+      else c = c >>> 1;
+    }
+  }
+  return c >>> 0;
+}
+
+function zipFileCrc(path: string): number {
+  let crc: number = 0xFFFFFFFF;
+  const f: fs.File = fs.openSync(path, fs.OpenMode.READ_ONLY);
+  try {
+    const buf: ArrayBuffer = new ArrayBuffer(ZIP_CHUNK);
+    while (true) {
+      const n: number = fs.readSync(f.fd, buf);
+      if (n <= 0) break;
+      crc = zipCrcUpdate(crc, new Uint8Array(buf), n);
+    }
+  } finally {
+    fs.closeSync(f.fd);
+  }
+  return (crc ^ 0xFFFFFFFF) >>> 0;
+}
+
+function zipWriteFileData(fd: number, path: string): void {
+  const src: fs.File = fs.openSync(path, fs.OpenMode.READ_ONLY);
+  try {
+    const buf: ArrayBuffer = new ArrayBuffer(ZIP_CHUNK);
+    while (true) {
+      const n: number = fs.readSync(src.fd, buf);
+      if (n <= 0) break;
+      const out: ArrayBuffer = new ArrayBuffer(n);
+      new Uint8Array(out).set(new Uint8Array(buf).subarray(0, n));
+      fs.writeSync(fd, out);
+    }
+  } finally {
+    fs.closeSync(src.fd);
+  }
+}
+
+function zipReadFile(path: string): Uint8Array {
+  const st = fs.statSync(path);
+  const size: number = st.size;
+  const out: Uint8Array = new Uint8Array(size);
+  const f: fs.File = fs.openSync(path, fs.OpenMode.READ_ONLY);
+  let off: number = 0;
+  try {
+    const buf: ArrayBuffer = new ArrayBuffer(ZIP_CHUNK);
+    while (off < size) {
+      const want: number = Math.min(ZIP_CHUNK, size - off);
+      const n: number = fs.readSync(f.fd, buf, { length: want });
+      if (n <= 0) break;
+      out.set(new Uint8Array(buf).subarray(0, n), off);
+      off += n;
+    }
+  } finally {
+    fs.closeSync(f.fd);
+  }
+  return out;
+}
+
+// 把 srcDir 顶层文件打成 store ZIP（不压缩），返回文件数。
+function zipWriteStore(srcDir: string, outPath: string): number {
+  const names: string[] = fs.listFileSync(srcDir);
+  const files: string[] = [];
+  for (const n of names) {
+    const p: string = srcDir + '/' + n;
+    try {
+      if (fs.statSync(p).isFile()) files.push(n);
+    } catch (e) { /* skip */ }
+  }
+  if (files.length === 0) throw new Error('源目录没有可打包文件: ' + srcDir);
+  files.sort();
+  const fd: fs.File = fs.openSync(outPath, fs.OpenMode.CREATE | fs.OpenMode.READ_WRITE | fs.OpenMode.TRUNC);
+  try {
+    const central: number[] = [];
+    let offset: number = 0;
+    let count: number = 0;
+    for (const name of files) {
+      const p: string = srcDir + '/' + name;
+      const size: number = fs.statSync(p).size;
+      const crc: number = zipFileCrc(p);
+      const nameBytes: Uint8Array = zipUtf8(name);
+      const head: number[] = [];
+      zipPush(head, zipU32(0x04034B50));
+      zipPush(head, zipU16(20));
+      zipPush(head, zipU16(0x0800));
+      zipPush(head, zipU16(0));
+      zipPush(head, zipU16(0));
+      zipPush(head, zipU16(0));
+      zipPush(head, zipU32(crc));
+      zipPush(head, zipU32(size));
+      zipPush(head, zipU32(size));
+      zipPush(head, zipU16(nameBytes.length));
+      zipPush(head, zipU16(0));
+      for (let i = 0; i < nameBytes.length; i++) head.push(nameBytes[i]);
+      zipWriteBytes(fd.fd, head);
+      zipWriteFileData(fd.fd, p);
+      const rec: number[] = [];
+      zipPush(rec, zipU32(0x02014B50));
+      zipPush(rec, zipU16(20));
+      zipPush(rec, zipU16(20));
+      zipPush(rec, zipU16(0x0800));
+      zipPush(rec, zipU16(0));
+      zipPush(rec, zipU16(0));
+      zipPush(rec, zipU16(0));
+      zipPush(rec, zipU32(crc));
+      zipPush(rec, zipU32(size));
+      zipPush(rec, zipU32(size));
+      zipPush(rec, zipU16(nameBytes.length));
+      zipPush(rec, zipU16(0));
+      zipPush(rec, zipU16(0));
+      zipPush(rec, zipU16(0));
+      zipPush(rec, zipU16(0));
+      zipPush(rec, zipU32(0));
+      zipPush(rec, zipU32(offset));
+      for (let i = 0; i < nameBytes.length; i++) rec.push(nameBytes[i]);
+      zipPush(central, rec);
+      offset += 30 + nameBytes.length + size;
+      count++;
+    }
+    const cdOffset: number = offset;
+    zipWriteBytes(fd.fd, central);
+    const end: number[] = [];
+    zipPush(end, zipU32(0x06054B50));
+    zipPush(end, zipU16(0));
+    zipPush(end, zipU16(0));
+    zipPush(end, zipU16(count));
+    zipPush(end, zipU16(count));
+    zipPush(end, zipU32(central.length));
+    zipPush(end, zipU32(cdOffset));
+    zipPush(end, zipU16(0));
+    zipWriteBytes(fd.fd, end);
+    return count;
+  } finally {
+    fs.closeSync(fd.fd);
+  }
+}
+
+function zipParseEntries(buf: Uint8Array): ZipEntryMeta[] {
+  const len: number = buf.length;
+  if (len < 22) throw new Error('不是有效的 ZIP（文件过小）');
+  const dv: DataView = new DataView(buf.buffer);
+  let eocd: number = -1;
+  const first: number = Math.max(0, len - 65557);
+  for (let i = len - 22; i >= first; i--) {
+    if (dv.getUint32(i, true) === 0x06054B50) { eocd = i; break; }
+  }
+  if (eocd < 0) throw new Error('不是有效的 ZIP（缺少 EOCD）');
+  const count: number = dv.getUint16(eocd + 10, true);
+  const cdOff: number = dv.getUint32(eocd + 16, true);
+  const out: ZipEntryMeta[] = [];
+  let p: number = cdOff;
+  for (let i = 0; i < count; i++) {
+    if (p + 46 > len) throw new Error('ZIP 中央目录越界');
+    if (dv.getUint32(p, true) !== 0x02014B50) throw new Error('ZIP 中央目录损坏');
+    const method: number = dv.getUint16(p + 10, true);
+    const comp: number = dv.getUint32(p + 20, true);
+    const uncomp: number = dv.getUint32(p + 24, true);
+    const nameLen: number = dv.getUint16(p + 28, true);
+    const extraLen: number = dv.getUint16(p + 30, true);
+    const commentLen: number = dv.getUint16(p + 32, true);
+    const localOff: number = dv.getUint32(p + 42, true);
+    if (p + 46 + nameLen > len) throw new Error('ZIP 文件名越界');
+    const name: string = zipDecode(buf.subarray(p + 46, p + 46 + nameLen));
+    if (localOff + 30 > len) throw new Error('ZIP 本地头越界');
+    if (dv.getUint32(localOff, true) !== 0x04034B50) throw new Error('ZIP 本地头损坏');
+    const lNameLen: number = dv.getUint16(localOff + 26, true);
+    const lExtraLen: number = dv.getUint16(localOff + 28, true);
+    const dataOffset: number = localOff + 30 + lNameLen + lExtraLen;
+    if (dataOffset + comp > len) throw new Error('ZIP 数据越界');
+    out.push({ name: name, method: method, compSize: comp, uncompSize: uncomp, dataOffset: dataOffset });
+    p += 46 + nameLen + extraLen + commentLen;
+  }
+  return out;
+}
+
+// store ZIP 解包；flatten=true 时只取 basename（存档导入），否则保留相对目录（MOD 导入）。
+function zipExtractStore(zipPath: string, destDir: string, flatten: boolean): number {
+  const buf: Uint8Array = zipReadFile(zipPath);
+  const entries: ZipEntryMeta[] = zipParseEntries(buf);
+  let written: number = 0;
+  for (const e of entries) {
+    const name: string = e.name.split('\\').join('/');
+    if (name.length === 0 || name.endsWith('/')) continue;
+    if (e.method !== 0) throw new Error('ZIP 条目使用 deflate 压缩，当前环境不支持该格式');
+    const parts: string[] = name.split('/');
+    const safe: string[] = [];
+    for (const part of parts) {
+      if (part.length === 0 || part === '.') continue;
+      if (part === '..') throw new Error('ZIP 包含非法路径: ' + e.name);
+      safe.push(part);
+    }
+    if (safe.length === 0) continue;
+    let dst: string;
+    if (flatten) {
+      dst = destDir + '/' + safe[safe.length - 1];
+    } else {
+      let cur: string = destDir;
+      for (let i = 0; i < safe.length - 1; i++) {
+        cur += '/' + safe[i];
+        fs.mkdirSync(cur, true);
+      }
+      dst = cur + '/' + safe[safe.length - 1];
+    }
+    const data: Uint8Array = buf.subarray(e.dataOffset, e.dataOffset + e.compSize);
+    const ab: ArrayBuffer = new ArrayBuffer(data.length);
+    new Uint8Array(ab).set(data);
+    const f: fs.File = fs.openSync(dst, fs.OpenMode.CREATE | fs.OpenMode.READ_WRITE | fs.OpenMode.TRUNC);
+    try {
+      fs.writeSync(f.fd, ab);
+    } finally {
+      fs.closeSync(f.fd);
+    }
+    written++;
+  }
+  if (written === 0) throw new Error('ZIP 内没有文件');
+  return written;
+}
+
 @Entry
 @Component
 struct Index {
@@ -388,9 +661,12 @@ struct Index {
   @State private newServer: string = '';
   @State private newHost: string = '';
   @State private modNames: string[] = [];
+  @State private cheatFiles: CheatFile[] = [];
+  @State private modMsg: string = '';
   @State private saveFiles: string[] = [];
   @State private saveSizes: string[] = [];
   @State private backups: string[] = [];
+  @State private saveMsg: string = '';
   @State private restoreArmed: string = '';
   @State private restoreAllArmed: boolean = false;  // 恢复默认设置的两段确认
   @State private helpKey: string = '';              // 当前展开帮助文本的开关 key
@@ -2074,6 +2350,8 @@ struct Index {
   openSettings(): void {
     this.loadSettings();
     this.showSettings = true;
+    if (this.settingsSection === 6) this.loadMods();
+    else if (this.settingsSection === 7) this.loadSaves();
   }
 
   // 开关翻转；inverted 时实际写入取反。
@@ -2594,8 +2872,16 @@ struct Index {
                 this.Chip('保存端口', false, () => { this.saveHubPort(); })
               }.width('100%')
             } else if (this.settingsSection === 6) {
-              Text('MOD 目录：游戏目录/mods/<名称>/（Eden 布局 romfs/ cheats/ …）。\n添加：把 MOD 文件夹放进该目录（本版暂无压缩包导入）。\n开关=目录名前加 #（与安卓同语义），资源类改动下次启动生效。\n金手指（cheats）与 Lossless.dll 按安卓约定手动放入游戏目录 mods/<名称>/ 与数据目录即可生效。')
+              Text('MOD 目录：游戏目录/mods/<名称>/（Eden 布局 romfs/ cheats/ …）。\n添加：用下方「添加 MOD 压缩包」选择 .zip，或把 MOD 文件夹放进该目录。\n开关=目录名前加 #（与安卓同语义），资源类改动下次启动生效。')
                 .fontSize(11).opacity(0.8).fontColor('#C49646').width('100%')
+              Row({ space: 8 }) {
+                this.Chip('添加 MOD 压缩包', false, () => { void this.importModZip(); })
+                Text('解压到 游戏目录/mods/<zip 文件名>/，资源类 MOD 下次启动生效')
+                  .fontSize(10).opacity(0.6).fontColor('#F0E4C8').layoutWeight(1)
+              }.width('100%')
+              if (this.modMsg.length > 0) {
+                Text(this.modMsg).fontSize(11).fontColor('#E2B65C').width('100%')
+              }
               Row({ space: 8 }) {
                 this.Chip(this.restoreArmed === 'restart' ? '再点一次确认重启' : '重启以应用更改', this.restoreArmed === 'restart',
                   () => { this.restartRuntime(); })
@@ -2614,12 +2900,32 @@ struct Index {
                   this.Chip(this.restoreArmed === 'mod:' + m ? '再点确认' : '删', false, () => { this.deleteMod(m); })
                 }.width('100%')
               }, (m: string) => m)
+              Divider().color('#55C49646')
+              Text('金手指（mods/<MOD>/cheats/*.txt；.off = 关闭）').fontSize(12).fontColor('#E2B65C').width('100%')
+              if (this.cheatFiles.length === 0) {
+                Text('（未发现金手指文件）').fontSize(12).opacity(0.6).fontColor('#F0E4C8').width('100%')
+              }
+              ForEach(this.cheatFiles, (c: CheatFile) => {
+                Row({ space: 6 }) {
+                  Text(c.mod + ' / ' + c.file).fontSize(12).fontColor('#F0E4C8').layoutWeight(1).maxLines(1)
+                  this.Chip(c.off ? '关' : '开', !c.off, () => { this.toggleCheat(c); })
+                }.width('100%')
+              }, (c: CheatFile) => c.dir + '/' + c.file)
             } else if (this.settingsSection === 7) {
               Text('存档：Switch 原生格式（<配置目录>/save）。备份保存在 config/backups/。')
                 .fontSize(11).opacity(0.8).fontColor('#C49646').width('100%')
               Row({ space: 6 }) {
                 this.Chip('立即备份', false, () => { this.backupNow(); })
+                this.Chip('导出存档（ZIP）', false, () => { void this.exportSaveZip(); })
               }.width('100%')
+              Row({ space: 6 }) {
+                this.Chip('导入存档（ZIP）', false, () => { void this.importSaveZip(); })
+                Text('导入前会自动备份当前存档')
+                  .fontSize(10).opacity(0.6).fontColor('#F0E4C8').layoutWeight(1)
+              }.width('100%')
+              if (this.saveMsg.length > 0) {
+                Text(this.saveMsg).fontSize(11).fontColor('#E2B65C').width('100%')
+              }
               Text('当前存档').fontSize(12).fontColor('#E2B65C').width('100%')
               ForEach(this.saveFiles, (f: string, idx: number) => {
                 Row({ space: 6 }) {
@@ -3411,6 +3717,7 @@ struct Index {
     } catch (e) { /* no mods dir */ }
     names.sort();
     this.modNames = names;
+    this.scanCheats();
   }
 
   modEnabled(name: string): boolean {
@@ -3477,18 +3784,304 @@ struct Index {
     this.backups = bs;
   }
 
-  backupNow(): void {
+  private stampNow(): string {
     const d = new Date();
     const pad = (n: number): string => (n < 10 ? '0' : '') + n;
-    const stamp = '' + d.getFullYear() + pad(d.getMonth() + 1) + pad(d.getDate()) + '_' + pad(d.getHours()) + pad(d.getMinutes()) + pad(d.getSeconds());
-    const dst = this.backupRoot() + '/' + stamp;
+    return '' + d.getFullYear() + pad(d.getMonth() + 1) + pad(d.getDate()) + '_' + pad(d.getHours()) + pad(d.getMinutes()) + pad(d.getSeconds());
+  }
+
+  private workDir(sub: string): string {
+    const ctx = this.ctx;
+    if (ctx === null) return '';
+    const d = ctx.filesDir + '/' + sub;
+    try { fs.mkdirSync(d, true); } catch (e) { /* exists */ }
+    return d;
+  }
+
+  // picker 返回的 URI 读入沙箱文件（picker 授权范围内按 URI 打开）。
+  private copyUriToFile(uri: string, dstPath: string): void {
+    const src: fs.File = fs.openSync(uri, fs.OpenMode.READ_ONLY);
+    const dst: fs.File = fs.openSync(dstPath, fs.OpenMode.CREATE | fs.OpenMode.READ_WRITE | fs.OpenMode.TRUNC);
     try {
-      fs.mkdirSync(dst, true);
-      for (const n of fs.listFileSync(this.saveDir())) {
-        fs.copyFileSync(this.saveDir() + '/' + n, dst + '/' + n);
+      const buf: ArrayBuffer = new ArrayBuffer(ZIP_CHUNK);
+      while (true) {
+        const n: number = fs.readSync(src.fd, buf);
+        if (n <= 0) break;
+        const out: ArrayBuffer = new ArrayBuffer(n);
+        new Uint8Array(out).set(new Uint8Array(buf).subarray(0, n));
+        fs.writeSync(dst.fd, out);
       }
+    } finally {
+      fs.closeSync(src.fd);
+      fs.closeSync(dst.fd);
+    }
+  }
+
+  private copyFileToUri(srcPath: string, uri: string): void {
+    const src: fs.File = fs.openSync(srcPath, fs.OpenMode.READ_ONLY);
+    const dst: fs.File = fs.openSync(uri, fs.OpenMode.READ_WRITE | fs.OpenMode.TRUNC);
+    try {
+      const buf: ArrayBuffer = new ArrayBuffer(ZIP_CHUNK);
+      while (true) {
+        const n: number = fs.readSync(src.fd, buf);
+        if (n <= 0) break;
+        const out: ArrayBuffer = new ArrayBuffer(n);
+        new Uint8Array(out).set(new Uint8Array(buf).subarray(0, n));
+        fs.writeSync(dst.fd, out);
+      }
+    } finally {
+      fs.closeSync(src.fd);
+      fs.closeSync(dst.fd);
+    }
+  }
+
+  private clearDir(dir: string): void {
+    let names: string[] = [];
+    try { names = fs.listFileSync(dir); } catch (e) { return; }
+    for (const n of names) {
+      const p: string = dir + '/' + n;
+      try {
+        if (fs.statSync(p).isDirectory()) this.clearDir(p);
+        else fs.unlinkSync(p);
+      } catch (e0) { /* skip */ }
+    }
+  }
+
+  // 把 srcDir 下所有文件（递归）按 basename 拷到 dstDir（存档目录是平铺结构）。
+  private copyTreeFlatten(srcDir: string, dstDir: string): number {
+    let count: number = 0;
+    let names: string[] = [];
+    try { names = fs.listFileSync(srcDir); } catch (e) { return 0; }
+    for (const n of names) {
+      const p: string = srcDir + '/' + n;
+      let isDir: boolean = false;
+      try { isDir = fs.statSync(p).isDirectory(); } catch (e0) { continue; }
+      if (isDir) {
+        count += this.copyTreeFlatten(p, dstDir);
+      } else {
+        fs.copyFileSync(p, dstDir + '/' + n);
+        count++;
+      }
+    }
+    return count;
+  }
+
+  private backupSaves(): string {
+    const stamp: string = this.stampNow();
+    const dst: string = this.backupRoot() + '/' + stamp;
+    try { fs.mkdirSync(dst, true); } catch (e) { /* exists */ }
+    let count: number = 0;
+    let names: string[] = [];
+    try { names = fs.listFileSync(this.saveDir()); } catch (e0) { return ''; }
+    for (const n of names) {
+      const p: string = this.saveDir() + '/' + n;
+      try {
+        if (fs.statSync(p).isFile()) {
+          fs.copyFileSync(p, dst + '/' + n);
+          count++;
+        }
+      } catch (e1) { /* skip */ }
+    }
+    return count > 0 ? stamp : '';
+  }
+
+  backupNow(): void {
+    try {
+      this.backupSaves();
       this.loadSaves();
     } catch (e) { /* ignore */ }
+  }
+
+  // A1：导出 <cfg>/save 全部文件为 ZIP。优先 zlib.compressFile；失败时自写 store ZIP。
+  async exportSaveZip(): Promise<void> {
+    const ctx = this.ctx;
+    if (ctx === null || this.busy) return;
+    if (this.cfgDir.length === 0) { this.saveMsg = '请先选择数据文件夹'; return; }
+    this.busy = true;
+    this.saveMsg = '正在导出...';
+    try {
+      const dir: string = this.workDir('export');
+      const zipName: string = 'save-' + this.stampNow() + '.zip';
+      const tmp: string = dir + '/' + zipName;
+      try { fs.unlinkSync(tmp); } catch (eD) { /* no stale */ }
+      // zlib.compressFile 的 inFile 要求应用沙箱路径；先把存档平铺到沙箱暂存目录。
+      const stage: string = dir + '/stage';
+      this.clearDir(stage);
+      try { fs.mkdirSync(stage, true); } catch (eS) { /* exists */ }
+      let staged: number = 0;
+      let names: string[] = [];
+      try { names = fs.listFileSync(this.saveDir()); } catch (eL) { names = []; }
+      for (const n of names) {
+        const p: string = this.saveDir() + '/' + n;
+        try {
+          if (fs.statSync(p).isFile()) {
+            fs.copyFileSync(p, stage + '/' + n);
+            staged++;
+          }
+        } catch (eC) { /* skip */ }
+      }
+      if (staged === 0) throw new Error('存档目录没有文件: ' + this.saveDir());
+      let via: string = 'zlib';
+      try {
+        await zlib.compressFile(stage, tmp, { level: zlib.CompressLevel.COMPRESS_LEVEL_DEFAULT_COMPRESSION });
+      } catch (e) {
+        via = 'store';
+        try { fs.unlinkSync(tmp); } catch (e0) { /* no partial */ }
+        zipWriteStore(stage, tmp);
+      }
+      this.clearDir(stage);
+      let where: string = tmp;
+      try {
+        const opt = new picker.DocumentSaveOptions();
+        opt.newFileNames = [zipName];
+        opt.fileSuffixChoices = ['存档压缩包|.zip'];
+        const uris: string[] = await new picker.DocumentViewPicker(ctx).save(opt);
+        if (uris.length > 0) {
+          this.copyFileToUri(tmp, uris[0]);
+          where = uris[0];
+          try { fs.unlinkSync(tmp); } catch (e1) { /* keep */ }
+        }
+      } catch (e2) { /* 保持沙箱内导出文件 */ }
+      this.saveMsg = '已导出（' + via + '）: ' + where;
+    } catch (e) {
+      this.saveMsg = '导出失败: ' + this.err(e);
+    } finally {
+      this.busy = false;
+    }
+  }
+
+  // A2：选择 .zip -> 先备份当前存档 -> 解压覆盖 <cfg>/save（zlib 优先，store 兜底）。
+  async importSaveZip(): Promise<void> {
+    const ctx = this.ctx;
+    if (ctx === null || this.busy) return;
+    if (this.cfgDir.length === 0) { this.saveMsg = '请先选择数据文件夹'; return; }
+    this.busy = true;
+    this.saveMsg = '正在导入...';
+    try {
+      const opt = new picker.DocumentSelectOptions();
+      opt.maxSelectNumber = 1;
+      opt.selectMode = picker.DocumentSelectMode.FILE;
+      opt.fileSuffixFilters = ['存档压缩包|.zip'];
+      const uris: string[] = await new picker.DocumentViewPicker(ctx).select(opt);
+      if (uris.length === 0) { this.saveMsg = '已取消导入'; return; }
+      const tmpDir: string = this.workDir('import');
+      const tmpZip: string = tmpDir + '/save-import.zip';
+      this.copyUriToFile(uris[0], tmpZip);
+      const entries: ZipEntryMeta[] = zipParseEntries(zipReadFile(tmpZip));
+      if (entries.length === 0) throw new Error('ZIP 内没有文件');
+      const bak: string = this.backupSaves();
+      this.clearDir(this.saveDir());
+      try { fs.mkdirSync(this.saveDir(), true); } catch (e0) { /* exists */ }
+      const outDir: string = tmpDir + '/save-out';
+      this.clearDir(outDir);
+      try { fs.mkdirSync(outDir, true); } catch (e1) { /* exists */ }
+      let count: number = 0;
+      let via: string = 'zlib';
+      try {
+        await zlib.decompressFile(tmpZip, outDir, { level: zlib.CompressLevel.COMPRESS_LEVEL_DEFAULT_COMPRESSION });
+        count = this.copyTreeFlatten(outDir, this.saveDir());
+        if (count === 0) throw new Error('ZIP 内没有文件');
+      } catch (e2) {
+        via = 'store';
+        this.clearDir(this.saveDir());
+        count = zipExtractStore(tmpZip, this.saveDir(), true);
+      }
+      this.loadSaves();
+      this.saveMsg = '已导入 ' + count + ' 个存档文件（' + via + '）' + (bak.length > 0 ? '，原存档备份: backups/' + bak : '');
+    } catch (e) {
+      this.saveMsg = '导入失败: ' + this.err(e);
+    } finally {
+      this.busy = false;
+    }
+  }
+
+  // C：扫描 mods/*/cheats/*.txt（.txt.off = 关闭），每次进入 MOD 页刷新。
+  scanCheats(): void {
+    const out: CheatFile[] = [];
+    let mods: string[] = [];
+    try { mods = fs.listFileSync(this.modsDir()); } catch (e) { /* no mods */ }
+    for (const m of mods) {
+      const cdir: string = this.modsDir() + '/' + m + '/cheats';
+      let files: string[] = [];
+      try { files = fs.listFileSync(cdir); } catch (e0) { continue; }
+      for (const f of files) {
+        const off: boolean = f.endsWith('.txt.off');
+        if (!f.endsWith('.txt') && !off) continue;
+        out.push({
+          mod: this.modEnabled(m) ? m : m.substring(1),
+          dir: m,
+          file: off ? f.substring(0, f.length - 4) : f,
+          off: off
+        });
+      }
+    }
+    out.sort((a: CheatFile, b: CheatFile): number => {
+      const ka: string = a.dir + '/' + a.file;
+      const kb: string = b.dir + '/' + b.file;
+      if (ka < kb) return -1;
+      if (ka > kb) return 1;
+      return 0;
+    });
+    this.cheatFiles = out;
+  }
+
+  toggleCheat(c: CheatFile): void {
+    const base: string = this.modsDir() + '/' + c.dir + '/cheats/' + c.file;
+    try {
+      if (c.off) fs.renameSync(base + '.off', base);
+      else fs.renameSync(base, base + '.off');
+      this.scanCheats();
+      this.modMsg = '金手指 ' + c.file + (c.off ? ' 已启用' : ' 已关闭');
+    } catch (e) {
+      this.modMsg = '金手指切换失败: ' + this.err(e);
+    }
+  }
+
+  // B：选择 .zip -> 解压到 <gameDir>/mods/<zip 文件名去扩展名>/。
+  async importModZip(): Promise<void> {
+    const ctx = this.ctx;
+    if (ctx === null || this.busy) return;
+    if (this.gameDir.length === 0) { this.modMsg = '请先选择游戏目录'; return; }
+    this.busy = true;
+    this.modMsg = '正在导入 MOD...';
+    try {
+      const opt = new picker.DocumentSelectOptions();
+      opt.maxSelectNumber = 1;
+      opt.selectMode = picker.DocumentSelectMode.FILE;
+      opt.fileSuffixFilters = ['MOD 压缩包|.zip'];
+      const uris: string[] = await new picker.DocumentViewPicker(ctx).select(opt);
+      if (uris.length === 0) { this.modMsg = '已取消'; return; }
+      const tmpDir: string = this.workDir('import');
+      const tmpZip: string = tmpDir + '/mod-import.zip';
+      this.copyUriToFile(uris[0], tmpZip);
+      let base: string = 'mod';
+      try {
+        const p: string = new fileUri.FileUri(uris[0]).path;
+        base = p.split('\\').join('/');
+        base = base.substring(base.lastIndexOf('/') + 1);
+      } catch (e0) { base = 'mod-' + this.stampNow(); }
+      if (base.toLowerCase().endsWith('.zip')) base = base.substring(0, base.length - 4);
+      if (base.length === 0) base = 'mod-' + this.stampNow();
+      const dest: string = this.modsDir() + '/' + base;
+      let exists: boolean = false;
+      try { exists = fs.accessSync(dest); } catch (e0) { exists = false; }
+      if (exists) throw new Error('同名 MOD 已存在: ' + base);
+      try { fs.mkdirSync(dest, true); } catch (e1) { /* exists */ }
+      let via: string = 'zlib';
+      try {
+        await zlib.decompressFile(tmpZip, dest, { level: zlib.CompressLevel.COMPRESS_LEVEL_DEFAULT_COMPRESSION });
+      } catch (e2) {
+        via = 'store';
+        this.clearDir(dest);
+        zipExtractStore(tmpZip, dest, false);
+      }
+      this.loadMods();
+      this.modMsg = '已添加 MOD: ' + base + '（' + via + '；资源类 MOD 下次启动生效）';
+    } catch (e) {
+      this.modMsg = '添加失败: ' + this.err(e);
+    } finally {
+      this.busy = false;
+    }
   }
 
   restoreBackup(name: string): void {
