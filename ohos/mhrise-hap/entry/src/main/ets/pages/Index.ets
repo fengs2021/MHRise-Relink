@@ -205,6 +205,39 @@ const MAP_PHYS: MapTarget[] = [
   { v: 'STICK_L', label: 'L3（左摇杆按下）' }, { v: 'STICK_R', label: 'R3（右摇杆按下）' }
 ];
 
+interface LayoutPos {
+  label: string;
+  x: number;
+  y: number;
+}
+interface PadGeom {
+  label: string;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+// 声明式布局表：PadBtn 全部从这里取坐标（编辑器改这张表）。
+const PAD_GEOM: PadGeom[] = [
+  { label: 'A', x: 620, y: 210, w: 56, h: 56 },
+  { label: 'B', x: 548, y: 210, w: 56, h: 56 },
+  { label: 'X', x: 548, y: 138, w: 56, h: 56 },
+  { label: 'Y', x: 620, y: 138, w: 56, h: 56 },
+  { label: 'L', x: 40, y: 16, w: 64, h: 40 },
+  { label: 'R', x: 656, y: 16, w: 64, h: 40 },
+  { label: 'ZL', x: 16, y: 60, w: 56, h: 36 },
+  { label: 'ZR', x: 688, y: 60, w: 56, h: 36 },
+  { label: '−', x: 290, y: 16, w: 44, h: 40 },
+  { label: '+', x: 380, y: 16, w: 44, h: 40 },
+  { label: '跑', x: 40, y: 300, w: 48, h: 44 },
+  { label: 'L3', x: 16, y: 160, w: 40, h: 36 },
+  { label: 'R3', x: 700, y: 250, w: 40, h: 36 },
+  { label: '▲', x: 124, y: 200, w: 44, h: 44 },
+  { label: '▼', x: 124, y: 288, w: 44, h: 44 },
+  { label: '◀', x: 76, y: 244, w: 44, h: 44 },
+  { label: '▶', x: 172, y: 244, w: 44, h: 44 }
+];
+
 @Entry
 @Component
 struct Index {
@@ -251,7 +284,9 @@ struct Index {
   @State private padScale: number = 100;
   @State private padDead: number = 8;
   @State private showDpad: boolean = true;
-  @State private mapValues: string[] = [];  // 'done/total' while the runtime warms pipelines
+  @State private mapValues: string[] = [];
+  @State private editLayout: boolean = false;
+  @State private layoutPos: LayoutPos[] = [];  // 'done/total' while the runtime warms pipelines
 
   aboutToAppear(): void {
     this.ctx = getContext(this) as common.UIAbilityContext;
@@ -631,20 +666,36 @@ struct Index {
   }
 
   // Compact translucent button. `bit` is the NpadButton index.
+  private dragLastX: number = 0;
+  private dragLastY: number = 0;
+
   @Builder
   PadBtn(label: string, bit: number, x: number, y: number, w: number, h: number, fs: number) {
     Text(label)
       .fontSize(fs)
-      .fontColor('#E8D8B0')
-      .backgroundColor('#7A2A1E1E')
+      .fontColor(this.editLayout ? '#FFDF9F' : '#E8D8B0')
+      .backgroundColor(this.editLayout ? '#99C8A560' : '#7A2A1E1E')
       .borderRadius(8)
       .borderWidth(1.5)
-      .borderColor('#C8A560')
+      .borderColor(this.editLayout ? '#FFDF9F' : '#C8A560')
       .textAlign(TextAlign.Center)
       .width(w)
       .height(h)
-      .position({ x: x, y: y })
+      .position({ x: this.padX(label, x), y: this.padY(label, y) })
       .onTouch((e: TouchEvent) => {
+        if (this.editLayout) {
+          if (e.type === TouchType.Down) {
+            this.dragLastX = e.touches[0].x;
+            this.dragLastY = e.touches[0].y;
+          } else if (e.type === TouchType.Move) {
+            const dx = e.touches[0].x - this.dragLastX;
+            const dy = e.touches[0].y - this.dragLastY;
+            this.dragLastX = e.touches[0].x;
+            this.dragLastY = e.touches[0].y;
+            this.movePad(label, this.padX(label, x) + dx, this.padY(label, y) + dy);
+          }
+          return;
+        }
         if (e.type === TouchType.Down) this.press(bit);
         else if (e.type === TouchType.Up || e.type === TouchType.Cancel) this.release(bit);
       })
@@ -959,7 +1010,7 @@ struct Index {
               if (idx === 5) this.loadHub();
               else if (idx === 6) this.loadMods();
               else if (idx === 7) this.loadSaves();
-              else if (idx === 8) void this.loadPadPrefs();
+              else if (idx === 8) { void this.loadPadPrefs(); void this.loadLayout(); }
               else if (idx === 9) this.loadMapping();
             })
         }, (name: string) => name)
@@ -1165,6 +1216,21 @@ struct Index {
                   .selectedColor('#C8A560')
                   .onChange((v: boolean) => { this.showDpad = v; this.padPref('show_dpad', v ? '1' : '0'); })
               }.width('100%').height(34)
+              Divider().color('#55C8A560')
+              Text('布局编辑').fontSize(12).fontColor('#FFDF9F').width('100%')
+              Row({ space: 6 }) {
+                this.Chip(this.editLayout ? '拖动按键中…' : '编辑布局', this.editLayout, () => {
+                  if (this.editLayout) { this.saveLayout(); }
+                  this.editLayout = !this.editLayout;
+                })
+                this.Chip('保存', false, () => { this.saveLayout(); })
+                this.Chip(this.restoreArmed === 'layout' ? '再点确认重置' : '重置布局', false, () => {
+                  if (this.restoreArmed !== 'layout') { this.restoreArmed = 'layout'; return; }
+                  this.resetLayout();
+                })
+              }.width('100%')
+              Text(this.editLayout ? '编辑中：直接拖动按键到想要的位置，点「编辑布局」保存并退出。' : '编辑时按键高亮，拖动调整位置；布局保存在本机。')
+                .fontSize(11).opacity(0.7).fontColor('#C8A560').width('100%')
             } else if (this.settingsSection === 9) {
               Text('实体手柄映射：点目标键循环切换（默认 → A → B → … → 关闭）。写入 mhr.ini，下次游戏启动时生效。')
                 .fontSize(11).opacity(0.8).fontColor('#C8A560').width('100%')
@@ -1289,6 +1355,75 @@ struct Index {
     const out = this.mapValues.slice();
     out[idx] = next.v;
     this.mapValues = out;
+  }
+
+  // ---- 布局编辑器：拖拽按键，位置存 'controles'/layout（JSON）----
+  padX(label: string, def: number): number {
+    for (const p of this.layoutPos) {
+      if (p.label === label) return p.x;
+    }
+    return def;
+  }
+
+  padY(label: string, def: number): number {
+    for (const p of this.layoutPos) {
+      if (p.label === label) return p.y;
+    }
+    return def;
+  }
+
+  movePad(label: string, x: number, y: number): void {
+    const out: LayoutPos[] = this.layoutPos.slice();
+    let hit = false;
+    for (let i = 0; i < out.length; i++) {
+      if (out[i].label === label) { out[i] = { label: label, x: x, y: y }; hit = true; break; }
+    }
+    if (!hit) out.push({ label: label, x: x, y: y });
+    this.layoutPos = out;
+  }
+
+  private async saveLayout(): Promise<void> {
+    if (this.ctx === null) return;
+    let json = '[';
+    for (let i = 0; i < this.layoutPos.length; i++) {
+      const p = this.layoutPos[i];
+      json += (i > 0 ? ',' : '') + '{"label":"' + p.label + '","x":' + p.x + ',"y":' + p.y + '}';
+    }
+    json += ']';
+    try {
+      const store = await preferences.getPreferences(this.ctx, 'controles');
+      await store.put('layout', json);
+      await store.flush();
+    } catch (e) { /* ignore */ }
+  }
+
+  private async loadLayout(): Promise<void> {
+    if (this.ctx === null) return;
+    try {
+      const store = await preferences.getPreferences(this.ctx, 'controles');
+      const raw = await store.get('layout', '') as string;
+      if (raw.length === 0) { this.layoutPos = []; return; }
+      const out: LayoutPos[] = [];
+      const items: string[] = raw.replace('[', '').replace(']', '').split('{');
+      for (const it of items) {
+        if (it.length === 0) continue;
+        const lb = it.indexOf('"label":"');
+        const xs = it.indexOf('"x":');
+        const ys = it.indexOf('"y":');
+        if (lb < 0 || xs < 0 || ys < 0) continue;
+        const label = it.substring(lb + 9, it.indexOf('"', lb + 9));
+        const x = Number(it.substring(xs + 4, it.indexOf(',', xs)));
+        const y = Number(it.substring(ys + 4, it.indexOf('}', ys)));
+        if (label.length > 0 && !Number.isNaN(x) && !Number.isNaN(y)) out.push({ label: label, x: x, y: y });
+      }
+      this.layoutPos = out;
+    } catch (e) { /* ignore */ }
+  }
+
+  resetLayout(): void {
+    this.layoutPos = [];
+    this.editLayout = false;
+    this.saveLayout();
   }
 
   // ---- 文件行读写（与安卓 SettingsMenu 的 lines()/writeLines() 同构）----
