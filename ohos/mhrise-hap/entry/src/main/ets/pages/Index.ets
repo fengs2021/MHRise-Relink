@@ -83,9 +83,9 @@ interface CameraFinger {
   axes: number;  // cameraSwipe 返回的 direct 轴掩码（bit0=x，bit1=y）
 }
 
-const SECTION_NAMES: string[] = ['显示', '图形', '帧生成', '性能', '调试', '多人游戏', 'MOD 与金手指', '存档', '触控', '实体手柄'];
+const SECTION_NAMES: string[] = ['显示', '图形', '帧生成', '性能', '调试', '多人游戏', 'MOD 与金手指', '存档', '触控', '实体手柄', '组合键'];
 // 显示顺序对齐安卓 SettingsMenu：显示 图形 帧生成 性能 触控 组合键 实体手柄 多人 存档 MOD 调试
-const SECTION_ORDER: number[] = [0, 1, 2, 3, 8, 9, 5, 7, 6, 4];
+const SECTION_ORDER: number[] = [0, 1, 2, 3, 8, 10, 9, 5, 7, 6, 4];
 
 // 语义对齐安卓 SettingsMenu：inverted=true 即 no_* 族（键存在=关闭）。
 // group 相同的候选构成单选组（exclusive），''=默认全删行。
@@ -336,6 +336,10 @@ const COMBO_TARGETS: ComboTarget[] = [
 ];
 const COMBO_TRIGS: string[] = ['A', 'B', 'X', 'Y', 'L', 'R', 'ZL', 'ZR'];
 const COMBO_IDX: number[] = [0, 1, 2, 3, 4, 5, 6, 7];
+// 组合键页「当前栏」：v1 仅基础栏，自定义栏 1-20 后续版本实现。
+const COMBO_LANE_VALUES: ChoiceVal[] = [{ value: '0', label: '基础栏' }];
+// 布局预设 20 槽（'controles'/layout_preset_<N>）。
+const PRESET_SLOTS: number[] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19];
 
 @Entry
 @Component
@@ -399,7 +403,10 @@ struct Index {
   @State private showPad: boolean = true;          // 'controles'/tactil（安卓 touchOn），默认开
   @State private androidBackSettings: boolean = false;  // 'controles'/android_back_settings
   @State private stickTapOn: boolean = true;       // 'controles'/toque_stick，轻点摇杆触发 L3/R3
-  @State private floatingLeftStick: boolean = false;    // 'controles'/floating_left_stick（v1 仅存档）
+  @State private floatingStickOn: boolean = false; // 'controles'/floating_left_stick，左下空白按下处浮动左摇杆
+  @State private floatCx: number = 0;              // 浮动左摇杆中心（屏幕 vp）
+  @State private floatCy: number = 0;
+  @State private floatStickVisible: boolean = false;
   @State private autoZr: boolean = false;          // 'controles'/auto_zr（v1 仅存档）
   @State private wireLead: number = 70;            // 'controles'/wireLead，0-180ms
   @State private sprintDistance: number = 170;     // 'controles'/sprintDistance，110-240%
@@ -414,6 +421,10 @@ struct Index {
   @State private hideOnPad: boolean = true;  // hide_on_pad，默认开
   @State private editLayout: boolean = false;
   @State private layoutPos: LayoutPos[] = [];
+  @State private presetOpen: boolean = false;
+  @State private presetSaved: boolean[] = [false, false, false, false, false, false, false, false, false, false,
+    false, false, false, false, false, false, false, false, false, false];
+  @State private layoutMsg: string = '';
   // ---- 手势：单指冲刺 / 滑动轮盘 / ZL 引线（对齐安卓 TouchPad）----
   @State private sprintOn: boolean = true;
   @State private runLockOn: boolean = true;
@@ -445,6 +456,7 @@ struct Index {
   private stickTapX: number = 0;
   private stickTapY: number = 0;
   private stickTapTimer: number = -1;
+  private r3TapTimer: number = -1;
   // ---- 滑动镜头（对齐安卓 TouchPad.cameraSwipe：右半屏空白拖动转镜头）----
   @State private cameraSwipeOn: boolean = true;  // 'controles'/camera_swipe，默认开
   @State private swipeSpeed: number = 100;   // 'controles'/swipe_speed（25-500%，默认 100）
@@ -490,6 +502,7 @@ struct Index {
     void this.loadWindowPrefs();
     void this.loadPadPrefs();
     void this.loadLayout();
+    void this.loadPresetFlags();
     // Poll native for a pending text request; mount a 1x1 focused TextInput when asked.
     this.textTimer = setInterval(() => {
       try {
@@ -821,6 +834,68 @@ struct Index {
       this.release(NPAD_LSTICK);
       this.stickTapTimer = -1;
     }, 70);
+  }
+
+  // 右下角 R3 触控区轻点触发 R3（与左摇杆 L3 同款 70ms 脉冲）。
+  private tapRightStick(): void {
+    if (this.r3TapTimer >= 0) clearTimeout(this.r3TapTimer);
+    this.press(NPAD_RSTICK);
+    this.r3TapTimer = setTimeout(() => {
+      this.release(NPAD_RSTICK);
+      this.r3TapTimer = -1;
+    }, 70);
+  }
+
+  // 浮动左摇杆捕获区：屏幕左下 x<40%、y>55%（vp）。
+  private floatZoneY(): number {
+    return (this.surfH > 0 ? this.surfH : 352) * 0.55;
+  }
+
+  private floatZoneW(): number {
+    return (this.surfW > 0 ? this.surfW : 760) * 0.40;
+  }
+
+  private floatZoneH(): number {
+    return (this.surfH > 0 ? this.surfH : 352) * 0.45;
+  }
+
+  private stickPosX(): number {
+    return (this.floatingStickOn && this.floatStickVisible ? this.floatCx : this.stickCenterX) - this.stickRadius;
+  }
+
+  private stickPosY(): number {
+    return (this.floatingStickOn && this.floatStickVisible ? this.floatCy : this.stickCenterY) - this.stickRadius;
+  }
+
+  private onFloatStickTouch(e: TouchEvent): void {
+    const t = e.touches[0];
+    if (t === undefined) return;
+    if (e.type === TouchType.Down) {
+      this.floatCx = t.x;
+      this.floatCy = t.y + this.floatZoneY();
+      this.floatStickVisible = true;
+      this.leftStickDown = true;
+      this.stickTapEligible = this.stickTapOn;
+      this.stickTapX = t.x;
+      this.stickTapY = t.y;
+      if (this.sprintLocked) this.sprintLocked = false;
+      this.updateStick(0, 0);
+    } else if (e.type === TouchType.Move && this.floatStickVisible) {
+      if (this.stickTapEligible && Math.hypot(t.x - this.stickTapX, t.y - this.stickTapY) > 8) {
+        this.stickTapEligible = false;
+      }
+      this.updateStick(t.x - this.floatCx, t.y + this.floatZoneY() - this.floatCy);
+    } else if (e.type === TouchType.Up) {
+      const tap: boolean = this.stickTapEligible && this.stickTapOn;
+      this.stickTapEligible = false;
+      this.releaseStick();
+      this.floatStickVisible = false;
+      if (tap) this.tapLeftStick();
+    } else if (e.type === TouchType.Cancel) {
+      this.stickTapEligible = false;
+      this.releaseStick();
+      this.floatStickVisible = false;
+    }
   }
 
   private releaseStick(): void {
@@ -1490,7 +1565,8 @@ struct Index {
     }
     .width(this.stickRadius * 2)
     .height(this.stickRadius * 2)
-    .position({ x: this.stickCenterX - this.stickRadius, y: this.stickCenterY - this.stickRadius })
+    .position({ x: this.stickPosX(), y: this.stickPosY() })
+    .visibility(this.floatingStickOn && !this.floatStickVisible ? Visibility.Hidden : Visibility.Visible)
     .onTouch((e: TouchEvent) => {
       const t = e.touches[0];
       if (t === undefined) return;
@@ -1709,6 +1785,16 @@ struct Index {
     // Layout in vp; designed for a 2848x1320 landscape surface (~760x352 vp).
     // Geometry comes from PAD_GEOM (Android layout1219: centre-fraction × screen, radius formula).
     Stack() {
+      // 浮动左摇杆捕获区：左下空白按下时在该点显示摇杆（安卓 floating_left_stick）。
+      // 放在 Stack 底层，按键/D-pad 仍优先接收自己的触控。
+      if (this.floatingStickOn && !this.editLayout) {
+        Row()
+          .width(this.floatZoneW())
+          .height(this.floatZoneH())
+          .backgroundColor('#01000000')
+          .position({ x: 0, y: this.floatZoneY() })
+          .onTouch((e: TouchEvent) => { this.onFloatStickTouch(e); })
+      }
       this.StickBase()
       ForEach(PAD_GEOM, (g: PadGeom) => {
         if (g.label !== 'DPAD') {
@@ -1718,6 +1804,19 @@ struct Index {
       // 十字键是一个整体控件（Glyphs.dpad），不是四个按钮
       if (this.showDpad) {
         this.DpadView()
+      }
+      // 右下空白 44×44 R3 区：轻点触发 NPAD_RSTICK（无右摇杆控件，用触控区补 R3）。
+      if (this.stickTapOn) {
+        Row()
+          .width(44)
+          .height(44)
+          .borderRadius(22)
+          .backgroundColor('#22000000')
+          .position({
+            x: (this.surfW > 0 ? this.surfW : 760) * 0.88 - 22,
+            y: (this.surfH > 0 ? this.surfH : 352) * 0.88 - 22
+          })
+          .onClick(() => { this.tapRightStick(); })
       }
       // 安卓 DPAD_TOGGLE（屏幕上小黄圆「D-pad ±」）：切换十字键显示
       Text('D-pad ±')
@@ -2312,7 +2411,7 @@ struct Index {
                 if (idx === 5) this.loadHub();
                 else if (idx === 6) this.loadMods();
                 else if (idx === 7) this.loadSaves();
-                else if (idx === 8) { void this.loadPadPrefs(); void this.loadLayout(); }
+                else if (idx === 8) { void this.loadPadPrefs(); void this.loadLayout(); void this.loadPresetFlags(); }
                 else if (idx === 9) this.loadMapping();
               })
           }, (idx: number) => '' + idx)
@@ -2601,11 +2700,15 @@ struct Index {
               }.width('100%').height(34)
               Row() {
                 Text('浮动左摇杆').fontSize(13).fontColor('#F0E4C8').layoutWeight(1)
-                Toggle({ type: ToggleType.Switch, isOn: this.floatingLeftStick })
+                Toggle({ type: ToggleType.Switch, isOn: this.floatingStickOn })
                   .selectedColor('#C49646')
-                  .onChange((v: boolean) => { this.floatingLeftStick = v; this.padPref('floating_left_stick', v ? '1' : '0'); })
+                  .onChange((v: boolean) => {
+                    this.floatingStickOn = v;
+                    this.floatStickVisible = false;
+                    if (!v) this.releaseStick();
+                    this.padPref('floating_left_stick', v ? '1' : '0');
+                  })
               }.width('100%').height(34)
-              this.NoteRow('浮动左摇杆（v1）', '仅保存偏好；浮动摇杆交互实现复杂，后续版本实现。')
               Row() {
                 Text('自动 ZR').fontSize(13).fontColor('#F0E4C8').layoutWeight(1)
                 Toggle({ type: ToggleType.Switch, isOn: this.autoZr })
@@ -2649,43 +2752,6 @@ struct Index {
               this.StepperRow('道具轮盘取消半径', this.cancelRadius, 15, 40, 1, '%', 'cancelRadius')
               Divider().color('#55C49646')
               this.NoteRow('调整 HUD', 'v1 暂不提供 HUD 位置调整，后续版本实现。')
-              this.NoteRow('布局预设', 'v1 暂不提供布局预设切换，后续版本实现。')
-              this.NoteRow('导出布局', 'v1 暂不提供布局导出，后续版本实现。')
-              this.NoteRow('导入布局', 'v1 暂不提供布局导入，后续版本实现。')
-              Divider().color('#55C49646')
-              this.SecTitle('组合键（触发键按下时叠加按下输出位）')
-              Text('组合优先于 ZL 引线：A/X/B 绑定组合时该键引线不触发；建议把触发键自身也选入输出位（原键位总会照常发送）。')
-                .fontSize(10).opacity(0.6).fontColor('#F0E4C8').width('100%')
-              ForEach(COMBO_IDX, (i: number) => {
-                Column({ space: 4 }) {
-                  Row({ space: 6 }) {
-                    Text('组合' + (i + 1)).fontSize(13).fontColor('#F0E4C8')
-                    Text(this.comboAbbr(i) + (this.combos[i].trigger === '' ? '' : ' ← ' + this.combos[i].trigger))
-                      .fontSize(12).opacity(0.85).fontColor('#C49646').layoutWeight(1)
-                      .maxLines(1)
-                    this.Chip(this.comboOpen === i ? '收起' : '编辑', this.comboOpen === i, () => {
-                      this.comboOpen = this.comboOpen === i ? -1 : i;
-                    })
-                  }.width('100%')
-                  if (this.comboOpen === i) {
-                    Flex({ wrap: FlexWrap.Wrap }) {
-                      ForEach(COMBO_TARGETS, (t: ComboTarget) => {
-                        this.Chip(t.label, this.combos[i].bits.indexOf(t.bit) >= 0, () => {
-                          this.comboToggleBit(i, t.bit);
-                        })
-                      }, (t: ComboTarget) => '' + t.bit)
-                    }.width('100%')
-                    Row({ space: 6 }) {
-                      Text('触发键').fontSize(12).fontColor('#F0E4C8')
-                      ForEach(COMBO_TRIGS, (t: string) => {
-                        this.Chip(t, this.combos[i].trigger === t, () => {
-                          this.comboSetTrig(i, this.combos[i].trigger === t ? '' : t);
-                        })
-                      }, (t: string) => t)
-                    }.width('100%')
-                  }
-                }.width('100%')
-              }, (i: number) => '' + i)
               Divider().color('#55C49646')
               this.SecTitle('布局编辑')
               Row({ space: 6 }) {
@@ -2701,6 +2767,29 @@ struct Index {
               }.width('100%')
               Text(this.editLayout ? '编辑中：直接拖动按键到想要的位置，点「编辑布局」保存并退出。' : '编辑时按键高亮，拖动调整位置；布局保存在本机。')
                 .fontSize(11).opacity(0.7).fontColor('#C49646').width('100%')
+              this.SecTitle('布局预设')
+              Row() {
+                Text('布局预设（20 槽）').fontSize(13).fontColor('#F0E4C8').layoutWeight(1)
+                this.Chip(this.presetOpen ? '收起' : '展开', this.presetOpen, () => { this.presetOpen = !this.presetOpen; })
+              }.width('100%').height(34)
+              if (this.presetOpen) {
+                ForEach(PRESET_SLOTS, (i: number) => {
+                  Row({ space: 4 }) {
+                    Text('预设 ' + (i + 1) + (this.presetSaved[i] === true ? '（已保存）' : '（空）'))
+                      .fontSize(12).fontColor(this.presetSaved[i] === true ? '#F0E4C8' : '#88F0E4C8').layoutWeight(1)
+                    this.Chip('保存', false, () => { void this.saveLayoutPreset(i); })
+                    this.Chip('应用', false, () => { void this.applyLayoutPreset(i); })
+                    this.Chip('删除', false, () => { void this.deleteLayoutPreset(i); })
+                  }.width('100%')
+                }, (i: number) => '' + i)
+              }
+              Row({ space: 6 }) {
+                this.Chip('导出布局', false, () => { this.exportLayout(); })
+                this.Chip('导入布局', false, () => { this.importLayout(); })
+              }.width('100%')
+              if (this.layoutMsg.length > 0) {
+                Text(this.layoutMsg).fontSize(10).opacity(0.7).fontColor('#C49646').width('100%')
+              }
             } else if (this.settingsSection === 9) {
               this.StepperRow('死区', this.padDeadzone, 0, 40, 1, '%', 'padDeadzone')
               this.StepperRow('模拟扳机', this.trigger, 10, 90, 5, '%', 'trigger')
@@ -2755,6 +2844,48 @@ struct Index {
                   this.loadMapping();
                 })
               }.width('100%')
+            } else if (this.settingsSection === 10) {
+              this.SecTitle('自定义栏')
+              Text('每套触控布局内有 1 个基础栏和 20 个自定义栏；每栏分别保存按键位置和组合键。')
+                .fontSize(11).opacity(0.7).fontColor('#C49646').width('100%')
+              this.ChoiceRow('当前栏', 'combo_lane', COMBO_LANE_VALUES)
+              this.ActionRow('重命名当前栏', '说明',
+                'v1 仅提供基础栏；自定义栏 1-20 与重命名后续版本实现。',
+                () => { this.helpKey = this.helpKey === 'act:重命名当前栏' ? '' : 'act:重命名当前栏'; })
+              Divider().color('#55C49646')
+              this.SecTitle('组合键（触发键按下时叠加按下输出位）')
+              Text('组合优先于 ZL 引线：A/X/B 绑定组合时该键引线不触发；建议把触发键自身也选入输出位（原键位总会照常发送）。')
+                .fontSize(10).opacity(0.6).fontColor('#F0E4C8').width('100%')
+              ForEach(COMBO_IDX, (i: number) => {
+                Column({ space: 4 }) {
+                  Row({ space: 6 }) {
+                    Text('组合' + (i + 1)).fontSize(13).fontColor('#F0E4C8')
+                    Text(this.comboAbbr(i) + (this.combos[i].trigger === '' ? '' : ' ← ' + this.combos[i].trigger))
+                      .fontSize(12).opacity(0.85).fontColor('#C49646').layoutWeight(1)
+                      .maxLines(1)
+                    this.Chip(this.comboOpen === i ? '收起' : '编辑', this.comboOpen === i, () => {
+                      this.comboOpen = this.comboOpen === i ? -1 : i;
+                    })
+                  }.width('100%')
+                  if (this.comboOpen === i) {
+                    Flex({ wrap: FlexWrap.Wrap }) {
+                      ForEach(COMBO_TARGETS, (t: ComboTarget) => {
+                        this.Chip(t.label, this.combos[i].bits.indexOf(t.bit) >= 0, () => {
+                          this.comboToggleBit(i, t.bit);
+                        })
+                      }, (t: ComboTarget) => '' + t.bit)
+                    }.width('100%')
+                    Row({ space: 6 }) {
+                      Text('触发键').fontSize(12).fontColor('#F0E4C8')
+                      ForEach(COMBO_TRIGS, (t: string) => {
+                        this.Chip(t, this.combos[i].trigger === t, () => {
+                          this.comboSetTrig(i, this.combos[i].trigger === t ? '' : t);
+                        })
+                      }, (t: string) => t)
+                    }.width('100%')
+                  }
+                }.width('100%')
+              }, (i: number) => '' + i)
             }
             Text('改动写入 mhr.ini，runtime 每秒轮询实时生效；标注"启动生效"的项下次启动读取。')
               .fontSize(10).opacity(0.6).fontColor('#F0E4C8').width('100%')
@@ -2874,7 +3005,7 @@ struct Index {
       this.showPad = tp !== '0';
       this.androidBackSettings = ab === '1';
       this.stickTapOn = ts !== '0';
-      this.floatingLeftStick = fl === '1';
+      this.floatingStickOn = fl === '1';
       this.autoZr = az === '1';
       const wln = Number(wl);
       if (!Number.isNaN(wln) && wln >= 0 && wln <= 180) this.wireLead = Math.round(wln);
@@ -3047,17 +3178,40 @@ struct Index {
     this.layoutPos = out;
   }
 
-  private async saveLayout(): Promise<void> {
-    if (this.ctx === null) return;
+  // 当前 layoutPos → JSON（与 'controles'/layout 同格式）。
+  private layoutJson(): string {
     let json = '[';
     for (let i = 0; i < this.layoutPos.length; i++) {
       const p = this.layoutPos[i];
       json += (i > 0 ? ',' : '') + '{"label":"' + p.label + '","x":' + p.x + ',"y":' + p.y + '}';
     }
     json += ']';
+    return json;
+  }
+
+  private parseLayout(raw: string): LayoutPos[] {
+    if (raw.length === 0) return [];
+    const out: LayoutPos[] = [];
+    const items: string[] = raw.replace('[', '').replace(']', '').split('{');
+    for (const it of items) {
+      if (it.length === 0) continue;
+      const lb = it.indexOf('"label":"');
+      const xs = it.indexOf('"x":');
+      const ys = it.indexOf('"y":');
+      if (lb < 0 || xs < 0 || ys < 0) continue;
+      const label = it.substring(lb + 9, it.indexOf('"', lb + 9));
+      const x = Number(it.substring(xs + 4, it.indexOf(',', xs)));
+      const y = Number(it.substring(ys + 4, it.indexOf('}', ys)));
+      if (label.length > 0 && !Number.isNaN(x) && !Number.isNaN(y)) out.push({ label: label, x: x, y: y });
+    }
+    return out;
+  }
+
+  private async saveLayout(): Promise<void> {
+    if (this.ctx === null) return;
     try {
       const store = await preferences.getPreferences(this.ctx, 'controles');
-      await store.put('layout', json);
+      await store.put('layout', this.layoutJson());
       await store.flush();
     } catch (e) { /* ignore */ }
   }
@@ -3067,22 +3221,87 @@ struct Index {
     try {
       const store = await preferences.getPreferences(this.ctx, 'controles');
       const raw = await store.get('layout', '') as string;
-      if (raw.length === 0) { this.layoutPos = []; return; }
-      const out: LayoutPos[] = [];
-      const items: string[] = raw.replace('[', '').replace(']', '').split('{');
-      for (const it of items) {
-        if (it.length === 0) continue;
-        const lb = it.indexOf('"label":"');
-        const xs = it.indexOf('"x":');
-        const ys = it.indexOf('"y":');
-        if (lb < 0 || xs < 0 || ys < 0) continue;
-        const label = it.substring(lb + 9, it.indexOf('"', lb + 9));
-        const x = Number(it.substring(xs + 4, it.indexOf(',', xs)));
-        const y = Number(it.substring(ys + 4, it.indexOf('}', ys)));
-        if (label.length > 0 && !Number.isNaN(x) && !Number.isNaN(y)) out.push({ label: label, x: x, y: y });
-      }
-      this.layoutPos = out;
+      this.layoutPos = this.parseLayout(raw);
     } catch (e) { /* ignore */ }
+  }
+
+  // 布局预设 20 槽：'controles'/layout_preset_<N>（JSON，同 layout 格式）。
+  private async loadPresetFlags(): Promise<void> {
+    if (this.ctx === null) return;
+    try {
+      const store = await preferences.getPreferences(this.ctx, 'controles');
+      const flags: boolean[] = [];
+      for (let i = 0; i < PRESET_SLOTS.length; i++) {
+        const raw = await store.get('layout_preset_' + (i + 1), '') as string;
+        flags.push(raw.length > 0);
+      }
+      this.presetSaved = flags;
+    } catch (e) { /* ignore */ }
+  }
+
+  private async saveLayoutPreset(i: number): Promise<void> {
+    if (this.ctx === null) return;
+    try {
+      const store = await preferences.getPreferences(this.ctx, 'controles');
+      await store.put('layout_preset_' + (i + 1), this.layoutJson());
+      await store.flush();
+      const flags: boolean[] = this.presetSaved.slice();
+      flags[i] = true;
+      this.presetSaved = flags;
+      this.layoutMsg = '已保存到预设 ' + (i + 1);
+    } catch (e) { /* ignore */ }
+  }
+
+  private async applyLayoutPreset(i: number): Promise<void> {
+    if (this.ctx === null) return;
+    try {
+      const store = await preferences.getPreferences(this.ctx, 'controles');
+      const raw = await store.get('layout_preset_' + (i + 1), '') as string;
+      if (raw.length === 0) { this.layoutMsg = '预设 ' + (i + 1) + ' 为空'; return; }
+      this.layoutPos = this.parseLayout(raw);
+      await this.saveLayout();
+      this.layoutMsg = '已应用预设 ' + (i + 1);
+    } catch (e) { /* ignore */ }
+  }
+
+  private async deleteLayoutPreset(i: number): Promise<void> {
+    if (this.ctx === null) return;
+    try {
+      const store = await preferences.getPreferences(this.ctx, 'controles');
+      await store.delete('layout_preset_' + (i + 1));
+      await store.flush();
+      const flags: boolean[] = this.presetSaved.slice();
+      flags[i] = false;
+      this.presetSaved = flags;
+      this.layoutMsg = '已删除预设 ' + (i + 1);
+    } catch (e) { /* ignore */ }
+  }
+
+  // 导出/导入布局：v1 固定使用 <cfgDir>/layout_export.json（无文件选择器）。
+  private exportLayout(): void {
+    if (this.cfgDir.length === 0) { this.layoutMsg = '配置目录未就绪'; return; }
+    const path: string = this.cfgDir + '/layout_export.json';
+    this.writeLines(path, [this.layoutJson()]);
+    try {
+      fs.accessSync(path);
+      this.layoutMsg = '已导出：' + path;
+    } catch (e) {
+      this.layoutMsg = '导出失败：' + path;
+    }
+  }
+
+  private importLayout(): void {
+    if (this.cfgDir.length === 0) { this.layoutMsg = '配置目录未就绪'; return; }
+    const path: string = this.cfgDir + '/layout_export.json';
+    try {
+      const raw: string = fs.readTextSync(path).trim();
+      if (raw.length === 0) { this.layoutMsg = '导入失败：文件为空'; return; }
+      this.layoutPos = this.parseLayout(raw);
+      void this.saveLayout();
+      this.layoutMsg = '已导入：' + path;
+    } catch (e) {
+      this.layoutMsg = '未找到：' + path;
+    }
   }
 
   resetLayout(): void {
