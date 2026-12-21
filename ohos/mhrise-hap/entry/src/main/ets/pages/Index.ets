@@ -71,7 +71,7 @@ interface ChoiceVal {
   label: string;
 }
 
-const SECTION_NAMES: string[] = ['显示', '图形', '帧生成', '性能', '调试'];
+const SECTION_NAMES: string[] = ['显示', '图形', '帧生成', '性能', '调试', '多人', 'MOD', '存档'];
 
 // 语义对齐安卓 SettingsMenu：inverted=true 即 no_* 族（键存在=关闭）。
 // group 相同的候选构成单选组（exclusive），''=默认全删行。
@@ -207,7 +207,19 @@ struct Index {
   @State private flagItems: FlagItem[] = [];   // 全部开关与单选候选（数据驱动渲染）
   @State private warmText: string = '';
   @State private shaderCacheInfo: string = '';
-  @State private gameDirStatus: string = '';  // 'done/total' while the runtime warms pipelines
+  @State private gameDirStatus: string = '';
+  // ---- 多人 / MOD / 存档 ----
+  @State private hubKey: string = '';
+  @State private hubPort: string = '';
+  @State private hubServers: string[] = [];
+  @State private hubHosts: string[] = [];
+  @State private newServer: string = '';
+  @State private newHost: string = '';
+  @State private modNames: string[] = [];
+  @State private saveFiles: string[] = [];
+  @State private saveSizes: string[] = [];
+  @State private backups: string[] = [];
+  @State private restoreArmed: string = '';  // 'done/total' while the runtime warms pipelines
 
   aboutToAppear(): void {
     this.ctx = getContext(this) as common.UIAbilityContext;
@@ -894,7 +906,13 @@ struct Index {
             .borderColor('#C8A560')
             .padding({ left: 10, right: 8, top: 9, bottom: 9 })
             .width('100%')
-            .onClick(() => { this.settingsSection = idx; })
+            .onClick(() => {
+              this.settingsSection = idx;
+              this.restoreArmed = '';
+              if (idx === 5) this.loadHub();
+              else if (idx === 6) this.loadMods();
+              else if (idx === 7) this.loadSaves();
+            })
         }, (name: string) => name)
       }
       .width(104)
@@ -954,11 +972,98 @@ struct Index {
                 this.Chip('流畅 (480p+快速贴图+减阴影)', false, () => { this.applyPreset(true); })
                 this.Chip('还原画质', false, () => { this.applyPreset(false); })
               }.width('100%')
-            } else {
+            } else if (this.settingsSection === 4) {
               ForEach(this.flagItems, (f: FlagItem) => {
                 if (f.section === 4) { this.FlagRow(f) }
               }, (f: FlagItem) => f.key + (f.on ? '1' : '0'))
               this.RadioGroup('GPU 遮挡剔除', 'gpuocc', this.groupItems('gpuocc'))
+            } else if (this.settingsSection === 5) {
+              Text('匹配密钥（空 = 公开大厅）').fontSize(12).fontColor('#FFDF9F').width('100%')
+              TextInput({ text: this.hubKey })
+                .fontSize(12).height(34).width('100%')
+                .onChange((v: string) => { this.hubKey = v; })
+                .onSubmit(() => { this.saveHubKey(); })
+              Row({ space: 6 }) {
+                this.Chip('保存密钥', false, () => { this.saveHubKey(); })
+              }.width('100%')
+              Divider().color('#55C8A560')
+              Text('集会区域服务器（# 开头 = 停用；即改即读，无需重启）').fontSize(12).fontColor('#FFDF9F').width('100%')
+              ForEach(this.hubServers, (sv: string, idx: number) => {
+                Row({ space: 6 }) {
+                  Text(sv).fontSize(11).fontColor(sv.indexOf('#') === 0 ? '#88E8D8B0' : '#E8D8B0')
+                    .layoutWeight(1).maxLines(1)
+                  this.Chip(sv.indexOf('#') === 0 ? '启用' : '停用', false, () => { this.toggleHubServer(idx); })
+                  this.Chip('删', false, () => { this.removeHubServer(idx); })
+                }.width('100%')
+              }, (sv: string, idx: number) => idx + ':' + sv)
+              Row({ space: 6 }) {
+                TextInput({ text: this.newServer, placeholder: 'host:port (默认 39510)' })
+                  .fontSize(12).height(34).layoutWeight(1)
+                  .onChange((v: string) => { this.newServer = v; })
+                this.Chip('添加', false, () => { this.addHubServer(); })
+                this.Chip('恢复默认', false, () => { this.resetHubServers(); })
+              }.width('100%')
+              Divider().color('#55C8A560')
+              Text('直接连接（点「删」移除搜索主机）').fontSize(12).fontColor('#FFDF9F').width('100%')
+              ForEach(this.hubHosts, (h: string, idx: number) => {
+                Row({ space: 6 }) {
+                  Text(h).fontSize(11).fontColor('#E8D8B0').layoutWeight(1).maxLines(1)
+                  this.Chip('删', false, () => { this.removeHubHost(idx); })
+                }.width('100%')
+              }, (h: string, idx: number) => idx + ':' + h)
+              Row({ space: 6 }) {
+                TextInput({ text: this.newHost, placeholder: 'IP 或 IP:port' })
+                  .fontSize(12).height(34).layoutWeight(1)
+                  .onChange((v: string) => { this.newHost = v; })
+                this.Chip('添加', false, () => { this.addHubHost(); })
+              }.width('100%')
+              Text('端口').fontSize(12).fontColor('#FFDF9F').width('100%')
+              Row({ space: 6 }) {
+                TextInput({ text: this.hubPort, placeholder: '39510（0 = 关闭）' })
+                  .fontSize(12).height(34).layoutWeight(1)
+                  .onChange((v: string) => { this.hubPort = v; })
+                this.Chip('保存端口', false, () => { this.saveHubPort(); })
+              }.width('100%')
+            } else if (this.settingsSection === 6) {
+              Text('MOD 目录：游戏目录/mods/<名称>/（Eden 布局 romfs/ cheats/ …）。\n添加：把 MOD 文件夹放进该目录（本版暂无压缩包导入）。\n开关=目录名前加 #（与安卓同语义），资源类改动下次启动生效。')
+                .fontSize(11).opacity(0.8).fontColor('#C8A560').width('100%')
+              if (this.modNames.length === 0) {
+                Text('（还没有 MOD）').fontSize(12).opacity(0.6).fontColor('#E8D8B0').width('100%')
+              }
+              ForEach(this.modNames, (m: string) => {
+                Row({ space: 6 }) {
+                  Text(this.modEnabled(m) ? m : m.substring(1) + '（已停用）')
+                    .fontSize(12).fontColor(this.modEnabled(m) ? '#E8D8B0' : '#88E8D8B0')
+                    .layoutWeight(1).maxLines(1)
+                  this.Chip(this.modEnabled(m) ? '停用' : '启用', false, () => { this.toggleMod(m); })
+                  this.Chip(this.restoreArmed === 'mod:' + m ? '再点确认' : '删', false, () => { this.deleteMod(m); })
+                }.width('100%')
+              }, (m: string) => m)
+            } else if (this.settingsSection === 7) {
+              Text('存档：Switch 原生格式（<配置目录>/save）。备份保存在 config/backups/。')
+                .fontSize(11).opacity(0.8).fontColor('#C8A560').width('100%')
+              Row({ space: 6 }) {
+                this.Chip('立即备份', false, () => { this.backupNow(); })
+              }.width('100%')
+              Text('当前存档').fontSize(12).fontColor('#FFDF9F').width('100%')
+              ForEach(this.saveFiles, (f: string, idx: number) => {
+                Row({ space: 6 }) {
+                  Text(f).fontSize(12).fontColor('#E8D8B0').layoutWeight(1).maxLines(1)
+                  Text(this.saveSizes[idx]).fontSize(11).opacity(0.6).fontColor('#C8A560')
+                }.width('100%')
+              }, (f: string) => f)
+              Divider().color('#55C8A560')
+              Text('备份（恢复前会先让你再点一次确认）').fontSize(12).fontColor('#FFDF9F').width('100%')
+              if (this.backups.length === 0) {
+                Text('（暂无备份）').fontSize(12).opacity(0.6).fontColor('#E8D8B0').width('100%')
+              }
+              ForEach(this.backups, (b: string) => {
+                Row({ space: 6 }) {
+                  Text(b).fontSize(12).fontColor('#E8D8B0').layoutWeight(1).maxLines(1)
+                  this.Chip(this.restoreArmed === 'bak:' + b ? '再点确认恢复' : '恢复', false, () => { this.restoreBackup(b); })
+                  this.Chip(this.restoreArmed === 'del:' + b ? '再点确认删' : '删', false, () => { this.deleteBackup(b); })
+                }.width('100%')
+              }, (b: string) => b)
             }
             Text('改动写入 mhr.ini，runtime 每秒轮询实时生效；标注"启动生效"的项下次启动读取。')
               .fontSize(10).opacity(0.6).fontColor('#E8D8B0').width('100%')
@@ -978,6 +1083,186 @@ struct Index {
     .borderRadius(12)
     .borderWidth(1.5)
     .borderColor('#C8A560')
+  }
+
+  // ---- 文件行读写（与安卓 SettingsMenu 的 lines()/writeLines() 同构）----
+  private fileLines(path: string): string[] {
+    try {
+      const raw: string = fs.readTextSync(path);
+      const out: string[] = [];
+      for (const ln of raw.split('\n')) {
+        const t = ln.trim();
+        if (t.length > 0) out.push(t);
+      }
+      return out;
+    } catch (e) { return []; }
+  }
+
+  private writeLines(path: string, lines: string[]): void {
+    let data = '';
+    for (const ln of lines) data += ln + '\n';
+    try {
+      const f: fs.File = fs.openSync(path, fs.OpenMode.CREATE | fs.OpenMode.READ_WRITE | fs.OpenMode.TRUNC);
+      fs.writeSync(f.fd, data);
+      fs.closeSync(f.fd);
+    } catch (e) { /* ignore */ }
+  }
+
+  private hubPath(name: string): string {
+    return this.cfgDir + '/' + name;
+  }
+
+  loadHub(): void {
+    this.hubKey = this.fileLines(this.hubPath('hub_key')).join('\n');
+    this.hubPort = this.fileLines(this.hubPath('hub_port')).join('\n');
+    this.hubServers = this.fileLines(this.hubPath('hub_servers'));
+    this.hubHosts = this.fileLines(this.hubPath('hub_hosts'));
+  }
+
+  saveHubKey(): void {
+    const v = this.hubKey.trim();
+    if (v.length === 0) { try { fs.unlinkSync(this.hubPath('hub_key')); } catch (e) { /* gone */ } }
+    else this.writeLines(this.hubPath('hub_key'), [v]);
+  }
+
+  saveHubPort(): void {
+    const v = this.hubPort.trim();
+    if (v.length === 0) { try { fs.unlinkSync(this.hubPath('hub_port')); } catch (e) { /* gone */ } }
+    else this.writeLines(this.hubPath('hub_port'), [v]);
+  }
+
+  addHubServer(): void {
+    const v = this.newServer.trim();
+    if (v.length === 0) return;
+    this.hubServers.push(v.indexOf('#') === 0 ? v : v);
+    this.writeLines(this.hubPath('hub_servers'), this.hubServers);
+    this.newServer = '';
+  }
+
+  toggleHubServer(idx: number): void {
+    const ln = this.hubServers[idx];
+    this.hubServers[idx] = ln.indexOf('#') === 0 ? ln.substring(1) : '#' + ln;
+    this.writeLines(this.hubPath('hub_servers'), this.hubServers);
+  }
+
+  removeHubServer(idx: number): void {
+    this.hubServers.splice(idx, 1);
+    this.writeLines(this.hubPath('hub_servers'), this.hubServers);
+  }
+
+  resetHubServers(): void {
+    this.hubServers = [];
+    try { fs.unlinkSync(this.hubPath('hub_servers')); } catch (e) { /* gone */ }
+  }
+
+  addHubHost(): void {
+    const v = this.newHost.trim();
+    if (v.length === 0) return;
+    this.hubHosts.push(v);
+    this.writeLines(this.hubPath('hub_hosts'), this.hubHosts);
+    this.newHost = '';
+  }
+
+  removeHubHost(idx: number): void {
+    this.hubHosts.splice(idx, 1);
+    this.writeLines(this.hubPath('hub_hosts'), this.hubHosts);
+  }
+
+  // ---- MOD：游戏目录 mods/<名>/，开=原名，关=名称前加 #（与 ModFiles.java 同语义）----
+  modsDir(): string {
+    return this.gameDir + '/mods';
+  }
+
+  loadMods(): void {
+    const names: string[] = [];
+    try {
+      for (const n of fs.listFileSync(this.modsDir())) names.push(n);
+    } catch (e) { /* no mods dir */ }
+    names.sort();
+    this.modNames = names;
+  }
+
+  modEnabled(name: string): boolean {
+    return name.indexOf('#') !== 0;
+  }
+
+  toggleMod(name: string): void {
+    const to = this.modEnabled(name) ? '#' + name : (name.indexOf('#') === 0 ? name.substring(1) : name);
+    try {
+      fs.renameSync(this.modsDir() + '/' + name, this.modsDir() + '/' + to);
+      this.loadMods();
+    } catch (e) { /* ignore */ }
+  }
+
+  deleteMod(name: string): void {
+    if (this.restoreArmed !== 'mod:' + name) { this.restoreArmed = 'mod:' + name; return; }
+    this.restoreArmed = '';
+    try {
+      fs.rmdirSync(this.modsDir() + '/' + name);
+      this.loadMods();
+    } catch (e) { /* ignore */ }
+  }
+
+  // ---- 存档：<cfg>/save 的备份与恢复 ----
+  saveDir(): string {
+    return this.cfgDir + '/save';
+  }
+
+  backupRoot(): string {
+    return this.cfgDir + '/backups';
+  }
+
+  loadSaves(): void {
+    const names: string[] = [];
+    const sizes: string[] = [];
+    try {
+      for (const n of fs.listFileSync(this.saveDir())) {
+        try {
+          const st = fs.statSync(this.saveDir() + '/' + n);
+          names.push(n);
+          sizes.push((st.size / 1024).toFixed(0) + ' KB');
+        } catch (e1) { /* gone */ }
+      }
+    } catch (e) { /* no save dir yet */ }
+    this.saveFiles = names;
+    this.saveSizes = sizes;
+    const bs: string[] = [];
+    try {
+      for (const n of fs.listFileSync(this.backupRoot())) bs.push(n);
+    } catch (e0) { /* none */ }
+    bs.sort();
+    bs.reverse();
+    this.backups = bs;
+  }
+
+  backupNow(): void {
+    const d = new Date();
+    const pad = (n: number): string => (n < 10 ? '0' : '') + n;
+    const stamp = '' + d.getFullYear() + pad(d.getMonth() + 1) + pad(d.getDate()) + '_' + pad(d.getHours()) + pad(d.getMinutes()) + pad(d.getSeconds());
+    const dst = this.backupRoot() + '/' + stamp;
+    try {
+      fs.mkdirSync(dst, true);
+      for (const n of fs.listFileSync(this.saveDir())) {
+        fs.copyFileSync(this.saveDir() + '/' + n, dst + '/' + n);
+      }
+      this.loadSaves();
+    } catch (e) { /* ignore */ }
+  }
+
+  restoreBackup(name: string): void {
+    if (this.restoreArmed !== 'bak:' + name) { this.restoreArmed = 'bak:' + name; return; }
+    this.restoreArmed = '';
+    try {
+      for (const n of fs.listFileSync(this.backupRoot() + '/' + name)) {
+        fs.copyFileSync(this.backupRoot() + '/' + name + '/' + n, this.saveDir() + '/' + n);
+      }
+    } catch (e) { /* ignore */ }
+  }
+
+  deleteBackup(name: string): void {
+    if (this.restoreArmed !== 'del:' + name) { this.restoreArmed = 'del:' + name; return; }
+    this.restoreArmed = '';
+    try { fs.rmdirSync(this.backupRoot() + '/' + name); this.loadSaves(); } catch (e) { /* ignore */ }
   }
 
   private groupItems(group: string): FlagItem[] {
