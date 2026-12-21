@@ -97,6 +97,8 @@ const ALL_FLAGS: FlagDef[] = [
   { key: 'no_hud_gpu', help: '', label: 'GPU 占用', section: 0, group: '', inverted: true },
   { key: 'no_hud_ram', help: '', label: '内存', section: 0, group: '', inverted: true },
   { key: 'no_hud_shaders', help: '仅在后台构建管线时显示其数量：表示正在准备新区域或特效，此时可能出现短暂停顿。', label: '着色器编译提示', section: 0, group: '', inverted: true },
+  { key: 'no_hud_power', help: 'EST 为电池端整机估算功耗，单位 W。插电显示 PWR PLUG，读数缺失显示 PWR N/A。', label: '功耗', section: 0, group: '', inverted: true },
+  { key: 'no_hud_heat', help: 'BATT 为电池温度，可读取芯片传感器时另显示 SOC，单位为摄氏度。', label: '温度', section: 0, group: '', inverted: true },
   { key: 'dock_mode', help: '使用主机的电视模式（1080p 输出，像素约为掌机的两倍），控制器作为玩家一的 Pro 手柄。GPU 负载较高，下次启动生效。', label: '底座模式 (1080p, 启动生效)', section: 0, group: '', inverted: false },
   { key: 'resolution_240', help: '', label: '240p', section: 0, group: 'res', inverted: false },
   { key: 'resolution_360', help: '', label: '360p', section: 0, group: 'res', inverted: false },
@@ -111,6 +113,8 @@ const ALL_FLAGS: FlagDef[] = [
   { key: 'aspect_stretch', help: '', label: '铺满', section: 0, group: 'aspect', inverted: false },
   { key: 'dynres_wide', help: '', label: '宽范围', section: 0, group: 'dynres', inverted: false },
   { key: 'no_dynamic_resolution', help: '', label: '关闭', section: 0, group: 'dynres', inverted: false },
+  { key: 'sgsr', help: '画面放大至屏幕的方式。FSR 1（AMD）：两次处理，最清晰。SGSR 1（高通骁龙游戏超分）：一次处理直接输出到屏幕，GPU 开销更低，适用于所有手机。线性：普通缩放，开销最低。立即生效。', label: 'SGSR 1', section: 0, group: 'upscale', inverted: false },
+  { key: 'no_fsr', help: '画面放大至屏幕的方式。FSR 1（AMD）：两次处理，最清晰。SGSR 1（高通骁龙游戏超分）：一次处理直接输出到屏幕，GPU 开销更低，适用于所有手机。线性：普通缩放，开销最低。立即生效。', label: '线性', section: 0, group: 'upscale', inverted: false },
   { key: 'fps_20', help: '20 至 60 帧之间游戏保持正常速度。限制帧率可降低功耗与发热。游戏默认 30 帧，加载画面请求 60 帧。', label: '20', section: 0, group: 'fpscap', inverted: false },
   { key: 'fps_25', help: '20 至 60 帧之间游戏保持正常速度。限制帧率可降低功耗与发热。游戏默认 30 帧，加载画面请求 60 帧。', label: '25', section: 0, group: 'fpscap', inverted: false },
   { key: 'fps_40', help: '40 帧适合 120 Hz 屏，在 60 Hz 屏上可能轻微抖动。游戏默认 30 帧，加载画面请求 60 帧。', label: '40', section: 0, group: 'fpscap', inverted: false },
@@ -189,7 +193,15 @@ const ALL_FLAGS: FlagDef[] = [
   { key: 'no_count_check', help: '', label: '跳过计数校验', section: 4, group: '', inverted: true },
   { key: 'upload_v1', help: '', label: '旧版贴图上传路径', section: 4, group: '', inverted: false },
   { key: 'return_by_value', help: '', label: '按值返回（调试）', section: 4, group: '', inverted: false },
-  { key: 'log_lines', help: '', label: '日志逐行刷新 (启动生效)', section: 4, group: '', inverted: false }
+  { key: 'log_lines', help: '', label: '日志逐行刷新 (启动生效)', section: 4, group: '', inverted: false },
+  { key: 'no_deferred_clear', help: '游戏请求清除时单独执行，不并入下一次渲染通道的开头。用于排查 Turnip 分块渲染时的闪烁，每项都会增加少许开销。立即生效。', label: '独立执行清除', section: 4, group: '', inverted: false },
+  { key: 'no_store_ops', help: '将每次渲染的结果写回，即使预计不会再次读取也保存。用于排查 Turnip 分块渲染时的闪烁，每项都会增加少许开销。立即生效。', label: '保存所有图像', section: 4, group: '', inverted: false },
+  { key: 'no_area', help: '每个渲染通道覆盖整张图像，而不是只覆盖实际绘制的部分。用于排查 Turnip 分块渲染时的闪烁，每项都会增加少许开销。立即生效。', label: '使用完整渲染区域', section: 4, group: '', inverted: false },
+  { key: 'no_robust', help: '越界读取返回 0，避免 GPU 故障导致整帧被丢弃、画面变黑或品红。性能开销很小。', label: 'Mali：安全缓冲区读取', section: 4, group: '', inverted: true },
+  { key: 'no_return_qualcomm', help: '在高通驱动上，switch 不可达的分支使用 return，避免猎人面部不显示。', label: '高通：switch 后返回', section: 4, group: '', inverted: true },
+  { key: 'no_shuffle_qualcomm', help: '在高通驱动上模拟动态索引的 shuffle 操作。', label: '高通：模拟 shuffle', section: 4, group: '', inverted: true },
+  { key: 'no_return_mali', help: '在 ARM 和 PanVK 驱动上使用与高通相同的 switch 返回处理。', label: 'Mali：switch 后返回', section: 4, group: '', inverted: true },
+  { key: 'int_attribs', help: '将骨骼索引等整数顶点数据以整数传给着色器。关闭可能导致 Mali 上角色拉伸成尖刺。', label: '整数顶点属性', section: 4, group: '', inverted: false }
 ];
 
 const FILTER_VALUES: ChoiceVal[] = [
@@ -217,6 +229,15 @@ const VIB_OPTS: ChoiceVal[] = [
   { value: '2', label: '中' },
   { value: '3', label: '强' }
 ];
+const LANG_VALUES: ChoiceVal[] = [
+  { value: 'zh', label: '简体中文' },
+  { value: 'en', label: 'English' }
+];
+const TOUCH_FPS_VALUES: ChoiceVal[] = [
+  { value: '', label: '15' },
+  { value: '30', label: '30' },
+  { value: '60', label: '60' }
+];
 const VIB_MS: number[] = [0, 10, 18, 30];  // 震动时长：弱 10ms / 中 18ms / 强 30ms
 
 interface MapTarget {
@@ -237,7 +258,11 @@ const MAP_PHYS: MapTarget[] = [
   { v: 'L', label: 'L' }, { v: 'R', label: 'R' }, { v: 'ZL', label: 'ZL' }, { v: 'ZR', label: 'ZR' },
   { v: 'PLUS', label: '＋' }, { v: 'MINUS', label: '−' },
   { v: 'LEFT', label: '十字←' }, { v: 'UP', label: '十字↑' }, { v: 'RIGHT', label: '十字→' }, { v: 'DOWN', label: '十字↓' },
-  { v: 'STICK_L', label: 'L3（左摇杆按下）' }, { v: 'STICK_R', label: 'R3（右摇杆按下）' }
+  { v: 'STICK_L', label: 'L3（左摇杆按下）' }, { v: 'STICK_R', label: 'R3（右摇杆按下）' },
+  { v: 'STICK_L_UP', label: '左摇杆↑' }, { v: 'STICK_L_DOWN', label: '左摇杆↓' },
+  { v: 'STICK_L_LEFT', label: '左摇杆←' }, { v: 'STICK_L_RIGHT', label: '左摇杆→' },
+  { v: 'STICK_R_UP', label: '右摇杆↑' }, { v: 'STICK_R_DOWN', label: '右摇杆↓' },
+  { v: 'STICK_R_LEFT', label: '右摇杆←' }, { v: 'STICK_R_RIGHT', label: '右摇杆→' }
 ];
 
 interface LayoutPos {
@@ -284,8 +309,7 @@ const C_BRONZE_75: string = '#BFC49646'; // BRONZE * 3/4
 const C_GOLD: string = '#FFE2B65C';
 
 // 触控手势参数（对齐安卓 touch.patch 的 layout1219 默认值）
-const SPRINT_DISTANCE: number = 170;  // 冲刺触发行程 %
-const WIRE_LEAD: number = 70;         // 引线首拍延迟 ms（ZL 先出，随后 ZL+键）
+
 const WHEEL_RING: number = 210;       // 滑动轮盘半径 vp
 
 interface ComboTarget {
@@ -329,6 +353,7 @@ struct Index {
   // ---- 设置面板（对齐安卓版设置菜单：实时写 mhr.ini，runtime 每秒轮询生效）----
   @State private showSettings: boolean = false;
   @State private menuScale: number = 80;  // 安卓 SettingsMenu scale（menu/escala，60-130，默认 80）
+  @State private menuLanguage: string = 'zh';  // 'menu'/language，仅记录偏好（不实现 UI 翻译）
   @State private settingsSection: number = 0;
   @State private flagItems: FlagItem[] = [];   // 全部开关与单选候选（数据驱动渲染）
   @State private warmText: string = '';
@@ -354,14 +379,27 @@ struct Index {
   @State private restoreAllArmed: boolean = false;  // 恢复默认设置的两段确认
   @State private helpKey: string = '';              // 当前展开帮助文本的开关 key
   // ---- 窗口与触控偏好 ----
-  @State private winCutout: boolean = true;
+  @State private winCutout: boolean = false;
   @State private winBars: boolean = false;
-  @State private padOpacity: number = 100;
+  @State private padOpacity: number = 70;
   @State private padScale: number = 100;
   @State private padDead: number = 8;
+  @State private showPad: boolean = true;          // 'controles'/tactil（安卓 touchOn），默认开
+  @State private androidBackSettings: boolean = false;  // 'controles'/android_back_settings
+  @State private stickTapOn: boolean = true;       // 'controles'/toque_stick，轻点摇杆触发 L3/R3
+  @State private floatingLeftStick: boolean = false;    // 'controles'/floating_left_stick（v1 仅存档）
+  @State private autoZr: boolean = false;          // 'controles'/auto_zr（v1 仅存档）
+  @State private wireLead: number = 70;            // 'controles'/wireLead，0-180ms
+  @State private sprintDistance: number = 170;     // 'controles'/sprintDistance，110-240%
+  @State private cancelRadius: number = 24;        // 'controles'/cancelRadius，15-40%
   @State private showDpad: boolean = true;
   @State private dpadDirs: number = 0;   // 十字键按下的臂位：bit0 上 1 下 2 左 3 右
   @State private mapValues: string[] = [];
+  // ---- 实体手柄偏好（'controles' store）----
+  @State private padDeadzone: number = 12;   // zona_mando，0-40%
+  @State private trigger: number = 35;       // gatillo，10-90%
+  @State private rightAxes: string = '';     // stick_derecho：''=按手柄识别，1=Z/RZ，2=RX/RY
+  @State private hideOnPad: boolean = true;  // hide_on_pad，默认开
   @State private editLayout: boolean = false;
   @State private layoutPos: LayoutPos[] = [];
   // ---- 手势：单指冲刺 / 滑动轮盘 / ZL 引线（对齐安卓 TouchPad）----
@@ -369,7 +407,7 @@ struct Index {
   @State private runLockOn: boolean = true;
   @State private wheelSlideOn: boolean = true;
   @State private wireOn: boolean = false;
-  @State private vibLevel: number = 0;   // 按键震动反馈：0 关 1 弱 2 中 3 强
+  @State private vibLevel: number = 2;   // 按键震动反馈：0 关 1 弱 2 中 3 强（安卓默认 2）
   // ---- 组合键（安卓 Controls.COMBO 简化版：触发键按下时叠加按下组合位集合）----
   @State private combos: ComboDef[] = [
     { bits: [], trigger: '' }, { bits: [], trigger: '' }, { bits: [], trigger: '' }, { bits: [], trigger: '' },
@@ -391,6 +429,10 @@ struct Index {
   private wheelLX: number = 0;
   private wheelLY: number = 0;
   private wheelTimer: number = -1;
+  private stickTapEligible: boolean = false;  // 本次左摇杆触摸未移动 → 抬手触发 L3
+  private stickTapX: number = 0;
+  private stickTapY: number = 0;
+  private stickTapTimer: number = -1;
   // ---- 滑动镜头（对齐安卓 TouchPad.cameraSwipe：右半屏空白拖动转镜头）----
   @State private cameraSwipeOn: boolean = true;  // 'controles'/camera_swipe，默认开
   @State private swipeSpeed: number = 100;   // 'controles'/swipe_speed（25-500%，默认 100）
@@ -433,6 +475,9 @@ struct Index {
     } catch (e) { /* ignore */ }
     void this.bootstrap();
     void this.loadMenuScale();
+    void this.loadWindowPrefs();
+    void this.loadPadPrefs();
+    void this.loadLayout();
     // Poll native for a pending text request; mount a 1x1 focused TextInput when asked.
     this.textTimer = setInterval(() => {
       try {
@@ -744,7 +789,7 @@ struct Index {
     // runLock：推满且几乎纯向前时武装，抬手后锁跑。
     if (this.sprintOn) {
       const travel = (-y) * 0.8;
-      const th = SPRINT_DISTANCE / 100;
+      const th = this.sprintDistance / 100;
       const next = this.sprint
         ? (travel >= th * 0.68 && Math.abs(x) < -y * 1.75)
         : (travel >= th && Math.abs(x) < -y * 0.80);
@@ -754,6 +799,16 @@ struct Index {
         if (this.sprint) this.pressQuiet(NPAD_R); else this.release(NPAD_R);
       }
     }
+  }
+
+  // 轻点摇杆（未移动超过 8vp）触发 L3：按下 70ms 后松开。
+  private tapLeftStick(): void {
+    if (this.stickTapTimer >= 0) clearTimeout(this.stickTapTimer);
+    this.press(NPAD_LSTICK);
+    this.stickTapTimer = setTimeout(() => {
+      this.release(NPAD_LSTICK);
+      this.stickTapTimer = -1;
+    }, 70);
   }
 
   private releaseStick(): void {
@@ -792,7 +847,7 @@ struct Index {
       this.wheelOpen = false; this.wheelReady = false; this.wheelSelecting = false;
       return;
     }
-    if (Math.hypot(px - this.wheelX0, py - this.wheelY0) < 24) return;
+    if (Math.hypot(px - this.wheelX0, py - this.wheelY0) < this.cancelRadius) return;
     const dx = px - this.wheelLX, dy = py - this.wheelLY;
     const d = Math.hypot(dx, dy);
     if (d < WHEEL_RING * 0.16) return;
@@ -833,9 +888,9 @@ struct Index {
   // ---- ZL 引线组合（一键组合技）：按下先出 ZL，WIRE_LEAD 后补上本键，抬手后按最短时长收尾 ----
   private beginWire(label: string, bit: number): void {
     try { mhrise.setButton(NPAD_ZL, true); } catch (e) { /* ignore */ }
-    const t1 = setTimeout(() => { try { mhrise.setButton(bit, true); } catch (e0) { /* ignore */ } }, WIRE_LEAD);
-    const t2 = setTimeout(() => { try { mhrise.setButton(bit, false); } catch (e1) { /* ignore */ } }, WIRE_LEAD + 100);
-    const t3 = setTimeout(() => { try { mhrise.setButton(NPAD_ZL, false); } catch (e2) { /* ignore */ } }, WIRE_LEAD + 145);
+    const t1 = setTimeout(() => { try { mhrise.setButton(bit, true); } catch (e0) { /* ignore */ } }, this.wireLead);
+    const t2 = setTimeout(() => { try { mhrise.setButton(bit, false); } catch (e1) { /* ignore */ } }, this.wireLead + 100);
+    const t3 = setTimeout(() => { try { mhrise.setButton(NPAD_ZL, false); } catch (e2) { /* ignore */ } }, this.wireLead + 145);
     this.wireTimers.push(t1, t2, t3);
   }
 
@@ -1343,11 +1398,23 @@ struct Index {
       if (t === undefined) return;
       if (e.type === TouchType.Down) {
         this.leftStickDown = true;
+        this.stickTapEligible = this.stickTapOn;
+        this.stickTapX = t.x;
+        this.stickTapY = t.y;
         if (this.sprintLocked) this.sprintLocked = false;
         this.updateStick(t.x - this.stickCenterX, t.y - this.stickCenterY);
       } else if (e.type === TouchType.Move && this.leftStickDown) {
+        if (this.stickTapEligible && Math.hypot(t.x - this.stickTapX, t.y - this.stickTapY) > 8) {
+          this.stickTapEligible = false;
+        }
         this.updateStick(t.x - this.stickCenterX, t.y - this.stickCenterY);
-      } else if (e.type === TouchType.Up || e.type === TouchType.Cancel) {
+      } else if (e.type === TouchType.Up) {
+        const tap: boolean = this.stickTapEligible && this.stickTapOn;
+        this.stickTapEligible = false;
+        this.releaseStick();
+        if (tap) this.tapLeftStick();
+      } else if (e.type === TouchType.Cancel) {
+        this.stickTapEligible = false;
         this.releaseStick();
       }
     })
@@ -1615,7 +1682,7 @@ struct Index {
         this.Launcher()
       }
       if (this.playing) {
-        this.VirtualPad()
+        if (this.showPad) { this.VirtualPad() }
         // 安卓 MENU 键位置：顶部正中 (0.50, 0.07) → (365,10) 30vp 圆盘齿轮
         Button('⚙')
           .fontSize(16)
@@ -1693,6 +1760,8 @@ struct Index {
     for (const f of ALL_FLAGS) {
       if (f.key === key) return f.help;
     }
+    if (key === 'menu_language') return '首次设置和齿轮菜单使用的语言。';
+    if (key === 'touch_fps') return '摇杆移动时触控界面每秒重绘的次数，不影响输入即时发送。较低刷新率可减少触控界面的 CPU/GPU 占用。默认 15，立即生效。';
     return '';
   }
 
@@ -1727,6 +1796,17 @@ struct Index {
       const raw = await store.get('escala', '80') as string;
       const n = Number(raw);
       if (!Number.isNaN(n) && n >= 60 && n <= 130) this.menuScale = Math.round(n);
+      const lang = await store.get('language', 'zh') as string;
+      this.menuLanguage = lang === 'en' ? 'en' : 'zh';
+    } catch (e) { /* ignore */ }
+  }
+
+  private async saveMenuLanguage(): Promise<void> {
+    if (this.ctx === null) return;
+    try {
+      const store = await preferences.getPreferences(this.ctx, 'menu');
+      await store.put('language', this.menuLanguage);
+      await store.flush();
     } catch (e) { /* ignore */ }
   }
 
@@ -1779,6 +1859,8 @@ struct Index {
                    group: items[i].group, inverted: false, on: chosen };
     }
     this.flagItems = items;
+    // 帧生成算法默认项 = Lossless Scaling（仅目录标记，不是 ini 键；runtime 侧未接）。
+    if (group === 'fgalgo') this.padPref('fg_lossless', tag === '' ? '1' : '0');
   }
 
   radioCurrent(group: string): string {
@@ -1846,6 +1928,42 @@ struct Index {
       .onClick(() => { tap(); })
   }
 
+  // 安卓 action()：左标签 + 右侧动作按钮；desc 由按钮展开说明（v1 无文件选择器的提示行也用它）。
+  @Builder
+  ActionRow(title: string, btn: string, desc: string, tap: () => void) {
+    Column({ space: this.mdp(2) }) {
+      Row() {
+        Text(title).fontSize(this.msp(16)).fontColor('#F0E4C8').layoutWeight(1)
+        this.Chip(btn, this.helpKey === 'act:' + title, () => { tap(); })
+      }.width('100%')
+      if (this.helpKey === 'act:' + title) {
+        Text(desc).fontSize(this.msp(12)).fontColor('#B09C84').width('100%')
+      }
+    }
+    .width('100%')
+    .padding({ left: this.mdp(14), right: this.mdp(8), top: this.mdp(8), bottom: this.mdp(8) })
+    .margin({ top: this.mdp(4) })
+    .backgroundColor('#FF2C1614')
+    .borderRadius(this.mdp(2))
+    .borderWidth(this.mdp(1))
+    .borderColor('#C49646')
+  }
+
+  @Builder
+  NoteRow(title: string, desc: string) {
+    Column({ space: this.mdp(2) }) {
+      Text(title).fontSize(this.msp(15)).fontColor('#F0E4C8').width('100%')
+      Text(desc).fontSize(this.msp(11)).opacity(0.65).fontColor('#C49646').width('100%')
+    }
+    .width('100%')
+    .padding({ left: this.mdp(14), right: this.mdp(8), top: this.mdp(8), bottom: this.mdp(8) })
+    .margin({ top: this.mdp(4) })
+    .backgroundColor('#FF2C1614')
+    .borderRadius(this.mdp(2))
+    .borderWidth(this.mdp(1))
+    .borderColor('#C49646')
+  }
+
   // 安卓 choice/exclusive：行内显示当前值 + ▾，点行循环切换。
   @Builder
   RadioGroup(title: string, group: string, items: FlagItem[]) {
@@ -1893,7 +2011,13 @@ struct Index {
 
   private radioLabel(group: string, items: FlagItem[]): string {
     const cur = this.radioCurrent(group);
-    if (cur === '') return '默认';
+    if (cur === '') {
+      if (group === 'upscale') return 'FSR 1';
+      if (group === 'fgtarget') return '关闭（2 倍）';
+      if (group === 'fgquality') return '轻量';
+      if (group === 'fgalgo') return 'Lossless Scaling';
+      return '默认';
+    }
     for (const it of items) {
       if (it.key === cur) return it.label;
     }
@@ -1973,6 +2097,11 @@ struct Index {
     else if (which === 'padOpacity') { this.padOpacity = v; this.padPref('opacidad', '' + v); }
     else if (which === 'padScale') { this.padScale = v; this.padPref('tamano', '' + v); }
     else if (which === 'swipeSpeed') { this.swipeSpeed = v; this.padPref('swipe_speed', '' + v); }
+    else if (which === 'wireLead') { this.wireLead = v; this.padPref('wireLead', '' + v); }
+    else if (which === 'sprintDistance') { this.sprintDistance = v; this.padPref('sprintDistance', '' + v); }
+    else if (which === 'cancelRadius') { this.cancelRadius = v; this.padPref('cancelRadius', '' + v); }
+    else if (which === 'padDeadzone') { this.padDeadzone = v; this.padPref('zona_mando', '' + v); }
+    else if (which === 'trigger') { this.trigger = v; this.padPref('gatillo', '' + v); }
   }
 
   // 安卓 header()：金色粗体分区标题 + 1dp 下划线。
@@ -2056,6 +2185,34 @@ struct Index {
           Scroll() {
             Column({ space: this.mdp(4) }) {
             if (this.settingsSection === 0) {
+              this.SecTitle('菜单')
+              // 菜单语言：ChoiceRow key 'menu_language'，仅存偏好 'menu'/language（不实现 UI 翻译）。
+              Column() {
+                Row() {
+                  Text('菜单语言').fontSize(this.msp(16)).fontColor('#F0E4C8').layoutWeight(1)
+                  Text((this.menuLanguage === 'en' ? 'English' : '简体中文') + ' ▾').fontSize(this.msp(16)).fontColor('#E2B65C')
+                  Text('?')
+                    .fontSize(this.msp(13)).fontColor('#E2B65C').fontWeight(FontWeight.Bold)
+                    .width(this.mdp(22)).height(this.mdp(22)).textAlign(TextAlign.Center)
+                    .borderRadius(this.mdp(11)).borderWidth(this.mdp(1)).borderColor('#C49646')
+                    .margin({ left: this.mdp(10) })
+                    .onClick(() => { this.helpKey = this.helpKey === 'menu_language' ? '' : 'menu_language'; })
+                }
+                .width('100%')
+                .padding({ left: this.mdp(14), right: this.mdp(8), top: this.mdp(10), bottom: this.mdp(10) })
+                .onClick(() => {
+                  this.menuLanguage = this.menuLanguage === 'zh' ? 'en' : 'zh';
+                  void this.saveMenuLanguage();
+                })
+                if (this.helpKey === 'menu_language') {
+                  Text(this.helpFor('menu_language'))
+                    .fontSize(this.msp(13)).fontColor('#B09C84').width('100%')
+                    .padding({ left: this.mdp(14), right: this.mdp(14), bottom: this.mdp(10) })
+                }
+              }
+              .width('100%').margin({ top: this.mdp(4) })
+              .backgroundColor('#FF2C1614').borderRadius(this.mdp(2))
+              .borderWidth(this.mdp(1)).borderColor('#C49646')
               this.StepperRow('菜单大小', this.menuScale, 60, 130, 5, '%', 'menuScale')
               Row({ space: 8 }) {
                 this.Chip(this.restoreAllArmed ? '再点一次恢复默认设置' : '恢复默认设置', this.restoreAllArmed,
@@ -2068,6 +2225,11 @@ struct Index {
               this.RadioGroup('基础分辨率', 'res', this.groupItems('res'))
               this.RadioGroup('宽高比', 'aspect', this.groupItems('aspect'))
               this.RadioGroup('动态分辨率', 'dynres', this.groupItems('dynres'))
+              this.RadioGroup('超分辨率', 'upscale', this.groupItems('upscale'))
+              Divider().color('#55C49646')
+              this.SecTitle('图像')
+              // 安卓 RadioGroup group 'touchfps'：值键 touch_fps，空=15（默认）/ 30 / 60。
+              this.ChoiceRow('虚拟手柄刷新率', 'touch_fps', TOUCH_FPS_VALUES)
               this.RadioGroup('帧率上限', 'fpscap', this.groupItems('fpscap'))
               this.ChoiceRow('画面滤镜', 'filter', FILTER_VALUES)
               this.ChoiceRow('滤镜强度', 'filter_strength', FILTER_STRENGTH)
@@ -2088,11 +2250,11 @@ struct Index {
               Divider().color('#55C49646')
               this.SecTitle('性能监视')
               ForEach(this.flagItems, (f: FlagItem) => {
-                if (f.section === 0) { this.FlagRow(f) }
+                if (f.section === 0 && f.group === '') { this.FlagRow(f) }
               }, (f: FlagItem) => f.key + (f.on ? '1' : '0'))
             } else if (this.settingsSection === 1) {
               ForEach(this.flagItems, (f: FlagItem) => {
-                if (f.section === 1) { this.FlagRow(f) }
+                if (f.section === 1 && f.group === '') { this.FlagRow(f) }
               }, (f: FlagItem) => f.key + (f.on ? '1' : '0'))
               this.RadioGroup('阴影质量', 'shadowq', this.groupItems('shadowq'))
               this.RadioGroup('曲面细分', 'tess', this.groupItems('tess'))
@@ -2108,9 +2270,16 @@ struct Index {
               this.RadioGroup('目标帧率', 'fgtarget', this.groupItems('fgtarget'))
               this.RadioGroup('质量预设', 'fgquality', this.groupItems('fgquality'))
               this.RadioGroup('生成算法', 'fgalgo', this.groupItems('fgalgo'))
+              Divider().color('#55C49646')
+              this.ActionRow('导入 Lossless.dll', '说明',
+                '请手动把 Lossless.dll 放到数据目录的 lossless/Lossless.dll；v1 不提供文件选择器，选择 Lossless Scaling 仅记录偏好（runtime 侧未接）。',
+                () => { this.helpKey = this.helpKey === 'act:导入 Lossless.dll' ? '' : 'act:导入 Lossless.dll'; })
+              this.ActionRow('移除 Lossless.dll', '说明',
+                '请手动删除数据目录中的 lossless/Lossless.dll；v1 不提供文件选择器。',
+                () => { this.helpKey = this.helpKey === 'act:移除 Lossless.dll' ? '' : 'act:移除 Lossless.dll'; })
             } else if (this.settingsSection === 3) {
               ForEach(this.flagItems, (f: FlagItem) => {
-                if (f.section === 3) { this.FlagRow(f) }
+                if (f.section === 3 && f.group === '') { this.FlagRow(f) }
               }, (f: FlagItem) => f.key + (f.on ? '1' : '0'))
               this.RadioGroup('管线编译线程数', 'pthreads', this.groupItems('pthreads'))
               Divider().color('#55C49646')
@@ -2120,8 +2289,18 @@ struct Index {
                 this.Chip('还原画质', false, () => { this.applyPreset(false); })
               }.width('100%')
             } else if (this.settingsSection === 4) {
+              this.ActionRow('捕获当前帧', '执行',
+                '写入一次性请求文件 <配置目录>/trazar（内容 completa），runtime 在下一帧抓取完整轨迹。',
+                () => { this.requestCfg('trazar', 'completa'); })
+              this.ActionRow('保存报告', '说明',
+                'v1 仅提供提示：报告保存功能后续版本实现。',
+                () => { this.helpKey = this.helpKey === 'act:保存报告' ? '' : 'act:保存报告'; })
+              this.ActionRow('分析一帧 GPU 耗时', '执行',
+                '写入一次性请求文件 <配置目录>/profile_gpu，runtime 会记录一帧内各渲染通道的 GPU 时间。',
+                () => { this.requestCfg('profile_gpu', '1'); })
+              Divider().color('#55C49646')
               ForEach(this.flagItems, (f: FlagItem) => {
-                if (f.section === 4) { this.FlagRow(f) }
+                if (f.section === 4 && f.group === '') { this.FlagRow(f) }
               }, (f: FlagItem) => f.key + (f.on ? '1' : '0'))
               this.RadioGroup('GPU 遮挡剔除', 'gpuocc', this.groupItems('gpuocc'))
             } else if (this.settingsSection === 5) {
@@ -2219,6 +2398,12 @@ struct Index {
               }, (b: string) => b)
             } else if (this.settingsSection === 8) {
               Text('虚拟手柄（立即生效并保存）').fontSize(12).fontColor('#E2B65C').width('100%')
+              Row() {
+                Text('显示虚拟手柄').fontSize(13).fontColor('#F0E4C8').layoutWeight(1)
+                Toggle({ type: ToggleType.Switch, isOn: this.showPad })
+                  .selectedColor('#C49646')
+                  .onChange((v: boolean) => { this.showPad = v; this.padPref('tactil', v ? '1' : '0'); })
+              }.width('100%').height(34)
               this.StepperRow('不透明度', this.padOpacity, 20, 100, 5, '%', 'padOpacity')
               this.StepperRow('大小', this.padScale, 60, 160, 5, '%', 'padScale')
               Row() {
@@ -2257,6 +2442,32 @@ struct Index {
                   })
                 }, (c: ChoiceVal) => c.value)
               }.width('100%').height(34)
+              Row() {
+                Text('安卓返回键打开设置').fontSize(13).fontColor('#F0E4C8').layoutWeight(1)
+                Toggle({ type: ToggleType.Switch, isOn: this.androidBackSettings })
+                  .selectedColor('#C49646')
+                  .onChange((v: boolean) => { this.androidBackSettings = v; this.padPref('android_back_settings', v ? '1' : '0'); })
+              }.width('100%').height(34)
+              this.NoteRow('安卓返回键打开设置（v1）', '仅保存偏好；真实返回键/左边缘手势行为后续版本实现。')
+              Row() {
+                Text('轻点摇杆触发 L3 / R3').fontSize(13).fontColor('#F0E4C8').layoutWeight(1)
+                Toggle({ type: ToggleType.Switch, isOn: this.stickTapOn })
+                  .selectedColor('#C49646')
+                  .onChange((v: boolean) => { this.stickTapOn = v; this.padPref('toque_stick', v ? '1' : '0'); })
+              }.width('100%').height(34)
+              Row() {
+                Text('浮动左摇杆').fontSize(13).fontColor('#F0E4C8').layoutWeight(1)
+                Toggle({ type: ToggleType.Switch, isOn: this.floatingLeftStick })
+                  .selectedColor('#C49646')
+                  .onChange((v: boolean) => { this.floatingLeftStick = v; this.padPref('floating_left_stick', v ? '1' : '0'); })
+              }.width('100%').height(34)
+              this.NoteRow('浮动左摇杆（v1）', '仅保存偏好；浮动摇杆交互实现复杂，后续版本实现。')
+              Row() {
+                Text('自动 ZR').fontSize(13).fontColor('#F0E4C8').layoutWeight(1)
+                Toggle({ type: ToggleType.Switch, isOn: this.autoZr })
+                  .selectedColor('#C49646')
+                  .onChange((v: boolean) => { this.autoZr = v; this.padPref('auto_zr', v ? '1' : '0'); })
+              }.width('100%').height(34)
               Divider().color('#55C49646')
               this.SecTitle('手势（对齐安卓触屏版）')
               Row() {
@@ -2289,6 +2500,14 @@ struct Index {
                   .selectedColor('#C49646')
                   .onChange((v: boolean) => { this.cameraSwipeOn = v; this.padPref('camera_swipe', v ? '1' : '0'); })
               }.width('100%').height(34)
+              this.StepperRow('翔虫组合键 ZL 提前量', this.wireLead, 0, 180, 10, 'ms', 'wireLead')
+              this.StepperRow('奔跑触发距离', this.sprintDistance, 110, 240, 10, '%', 'sprintDistance')
+              this.StepperRow('道具轮盘取消半径', this.cancelRadius, 15, 40, 1, '%', 'cancelRadius')
+              Divider().color('#55C49646')
+              this.NoteRow('调整 HUD', 'v1 暂不提供 HUD 位置调整，后续版本实现。')
+              this.NoteRow('布局预设', 'v1 暂不提供布局预设切换，后续版本实现。')
+              this.NoteRow('导出布局', 'v1 暂不提供布局导出，后续版本实现。')
+              this.NoteRow('导入布局', 'v1 暂不提供布局导入，后续版本实现。')
               Divider().color('#55C49646')
               this.SecTitle('组合键（触发键按下时叠加按下输出位）')
               Text('组合优先于 ZL 引线：A/X/B 绑定组合时该键引线不触发；建议把触发键自身也选入输出位（原键位总会照常发送）。')
@@ -2339,6 +2558,42 @@ struct Index {
               Text(this.editLayout ? '编辑中：直接拖动按键到想要的位置，点「编辑布局」保存并退出。' : '编辑时按键高亮，拖动调整位置；布局保存在本机。')
                 .fontSize(11).opacity(0.7).fontColor('#C49646').width('100%')
             } else if (this.settingsSection === 9) {
+              this.StepperRow('死区', this.padDeadzone, 0, 40, 1, '%', 'padDeadzone')
+              this.StepperRow('模拟扳机', this.trigger, 10, 90, 5, '%', 'trigger')
+              Column() {
+                Row() {
+                  Text('右摇杆').fontSize(this.msp(16)).fontColor('#F0E4C8').layoutWeight(1)
+                  Text((this.rightAxes === '1' ? 'Z / RZ' : this.rightAxes === '2' ? 'RX / RY' : '按手柄识别') + ' ▾')
+                    .fontSize(this.msp(16)).fontColor('#E2B65C')
+                  Text('?')
+                    .fontSize(this.msp(13)).fontColor('#E2B65C').fontWeight(FontWeight.Bold)
+                    .width(this.mdp(22)).height(this.mdp(22)).textAlign(TextAlign.Center)
+                    .borderRadius(this.mdp(11)).borderWidth(this.mdp(1)).borderColor('#C49646')
+                    .margin({ left: this.mdp(10) })
+                    .onClick(() => { this.helpKey = this.helpKey === 'stick_derecho' ? '' : 'stick_derecho'; })
+                }
+                .width('100%')
+                .padding({ left: this.mdp(14), right: this.mdp(8), top: this.mdp(10), bottom: this.mdp(10) })
+                .onClick(() => {
+                  this.rightAxes = this.rightAxes === '' ? '1' : this.rightAxes === '1' ? '2' : '';
+                  this.padPref('stick_derecho', this.rightAxes === '' ? '0' : this.rightAxes);
+                })
+                if (this.helpKey === 'stick_derecho') {
+                  Text('选择读取右摇杆的轴。按手柄识别时，Android 和 Xbox 手柄使用 Z/RZ，部分通用手柄使用 RX/RY。镜头不动或自行移动时可调整。')
+                    .fontSize(this.msp(12)).fontColor('#B09C84').width('100%')
+                    .padding({ left: this.mdp(14), right: this.mdp(14), bottom: this.mdp(10) })
+                }
+              }
+              .width('100%').margin({ top: this.mdp(4) })
+              .backgroundColor('#FF2C1614').borderRadius(this.mdp(2))
+              .borderWidth(this.mdp(1)).borderColor('#C49646')
+              Row() {
+                Text('连接手柄时隐藏触控按键').fontSize(13).fontColor('#F0E4C8').layoutWeight(1)
+                Toggle({ type: ToggleType.Switch, isOn: this.hideOnPad })
+                  .selectedColor('#C49646')
+                  .onChange((v: boolean) => { this.hideOnPad = v; this.padPref('hide_on_pad', v ? '1' : '0'); })
+              }.width('100%').height(34)
+              Divider().color('#55C49646')
               Text('实体手柄映射：点目标键循环切换（默认 → A → B → … → 关闭）。写入 mhr.ini，下次游戏启动时生效。')
                 .fontSize(11).opacity(0.8).fontColor('#C49646').width('100%')
               ForEach(MAP_PHYS, (p: MapTarget, idx: number) => {
@@ -2382,6 +2637,22 @@ struct Index {
   }
 
   // ---- 窗口偏好（'window' store；EntryAbility 启动时读取应用）----
+  private async loadWindowPrefs(): Promise<void> {
+    if (this.ctx === null) return;
+    try {
+      const store = await preferences.getPreferences(this.ctx, 'window');
+      const cut = await store.get('win_cutout', '0') as string;
+      const bars = await store.get('win_system_bars', '0') as string;
+      this.winCutout = cut === '1';
+      this.winBars = bars === '1';
+      // 首次启动落盘默认值（'0'），EntryAbility 下次启动直接读到关；并立即应用当前值。
+      await store.put('win_cutout', this.winCutout ? '1' : '0');
+      await store.put('win_system_bars', this.winBars ? '1' : '0');
+      await store.flush();
+      this.applyWindow(this.winCutout, this.winBars);
+    } catch (e) { /* ignore */ }
+  }
+
   private async winPref(key: string, v: string): Promise<void> {
     if (this.ctx === null) return;
     try {
@@ -2426,7 +2697,7 @@ struct Index {
     if (this.ctx === null) return;
     try {
       const store = await preferences.getPreferences(this.ctx, 'controles');
-      const op = await store.get('opacidad', '100') as string;
+      const op = await store.get('opacidad', '70') as string;
       const sc = await store.get('tamano', '100') as string;
       const dz = await store.get('zona_tactil', '8') as string;
       const dp = await store.get('show_dpad', '1') as string;
@@ -2434,8 +2705,20 @@ struct Index {
       const rl = await store.get('touch_runlock', '1') as string;
       const ws = await store.get('touch_wheel', '1') as string;
       const wr = await store.get('touch_wire', '0') as string;
-      const vb = await store.get('vibracion', '0') as string;
+      const vb = await store.get('vibracion', '2') as string;
       const cs = await store.get('camera_swipe', '1') as string;
+      const tp = await store.get('tactil', '1') as string;
+      const ab = await store.get('android_back_settings', '0') as string;
+      const ts = await store.get('toque_stick', '1') as string;
+      const fl = await store.get('floating_left_stick', '0') as string;
+      const az = await store.get('auto_zr', '0') as string;
+      const wl = await store.get('wireLead', '70') as string;
+      const sd = await store.get('sprintDistance', '170') as string;
+      const cr = await store.get('cancelRadius', '24') as string;
+      const pdz = await store.get('zona_mando', '12') as string;
+      const trg = await store.get('gatillo', '35') as string;
+      const rax = await store.get('stick_derecho', '0') as string;
+      const hop = await store.get('hide_on_pad', '1') as string;
       this.sprintOn = sp !== '0';
       this.runLockOn = rl !== '0';
       this.wheelSlideOn = ws !== '0';
@@ -2444,6 +2727,23 @@ struct Index {
       this.padScale = Number(sc);
       this.padDead = Number(dz);
       this.showDpad = dp !== '0';
+      this.showPad = tp !== '0';
+      this.androidBackSettings = ab === '1';
+      this.stickTapOn = ts !== '0';
+      this.floatingLeftStick = fl === '1';
+      this.autoZr = az === '1';
+      const wln = Number(wl);
+      if (!Number.isNaN(wln) && wln >= 0 && wln <= 180) this.wireLead = Math.round(wln);
+      const sdn = Number(sd);
+      if (!Number.isNaN(sdn) && sdn >= 110 && sdn <= 240) this.sprintDistance = Math.round(sdn);
+      const crn = Number(cr);
+      if (!Number.isNaN(crn) && crn >= 15 && crn <= 40) this.cancelRadius = Math.round(crn);
+      const pdn = Number(pdz);
+      if (!Number.isNaN(pdn) && pdn >= 0 && pdn <= 40) this.padDeadzone = Math.round(pdn);
+      const trn = Number(trg);
+      if (!Number.isNaN(trn) && trn >= 10 && trn <= 90) this.trigger = Math.round(trn);
+      this.rightAxes = rax === '1' || rax === '2' ? rax : '';
+      this.hideOnPad = hop !== '0';
       this.cameraSwipeOn = cs !== '0';
       const ss = await store.get('swipe_speed', '100') as string;
       const sl = await store.get('slide', '1') as string;
@@ -2668,6 +2968,12 @@ struct Index {
       fs.writeSync(f.fd, data);
       fs.closeSync(f.fd);
     } catch (e) { /* ignore */ }
+  }
+
+  // 调试一次性请求文件（runtime 轮询后自行删除）：<cfg>/trazar、<cfg>/profile_gpu。
+  private requestCfg(name: string, content: string): void {
+    if (this.cfgDir.length === 0) return;
+    this.writeLines(this.cfgDir + '/' + name, content.length > 0 ? [content] : []);
   }
 
   private hubPath(name: string): string {
