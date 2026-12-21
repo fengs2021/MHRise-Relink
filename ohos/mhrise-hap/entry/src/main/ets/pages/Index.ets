@@ -290,10 +290,10 @@ const PAD_GEOM: PadGeom[] = [
   { label: 'B', x: 643, y: 189, w: 44, h: 44 },
   { label: 'X', x: 643, y: 91, w: 44, h: 44 },
   { label: 'Y', x: 598, y: 140, w: 44, h: 44 },
-  { label: 'L', x: 95, y: 23, w: 53, h: 24 },
-  { label: 'R', x: 612, y: 23, w: 53, h: 24 },
-  { label: 'ZL', x: 17, y: 60, w: 42, h: 28 },
-  { label: 'ZR', x: 701, y: 60, w: 42, h: 28 },
+  { label: 'L', x: 90, y: 20, w: 62, h: 30 },
+  { label: 'R', x: 600, y: 16, w: 78, h: 38 },
+  { label: 'ZL', x: 14, y: 57, w: 48, h: 34 },
+  { label: 'ZR', x: 698, y: 57, w: 48, h: 34 },
   { label: '−', x: 304, y: 10, w: 30, h: 30 },
   { label: '+', x: 426, y: 10, w: 30, h: 30 },
   { label: 'L3', x: 19, y: 232, w: 30, h: 30 },
@@ -1756,7 +1756,7 @@ struct Index {
           .fontSize(h * 0.62)
           .fontColor(this.padInk(label))
           .textAlign(TextAlign.Center)
-          .translate({ y: h * 0.05 })
+          .translate({ y: h * 0.32 })
           .hitTestBehavior(HitTestMode.None)
       } else if (this.padShape(label) === 'small') {
         // Glyphs.small：圆盘 + −/＋ 横竖杠（bar=r*0.5, thick=r*0.16）
@@ -2055,8 +2055,16 @@ struct Index {
   private dpadDirsAt(px: number, py: number): number {
     const half: number = this.dpadR();
     const arm: number = half * 0.36;
-    const dx: number = px - half;
-    const dy: number = py - half;
+    // ArkUI 的 onTouch 在不同版本可能给「组件内坐标」或「父容器坐标」：数值超出 2.5 倍半径
+    // 就按父容器（760×352 设计面）解读，减去十字键左上角。
+    let lx: number = px;
+    let ly: number = py;
+    if (lx > half * 2.5 || ly > half * 2.5 || lx < -half || ly < -half) {
+      lx = px - this.padX('DPAD', this.padGeom('DPAD').x);
+      ly = py - this.padY('DPAD', this.padGeom('DPAD').y);
+    }
+    const dx: number = lx - half;
+    const dy: number = ly - half;
     if (Math.sqrt(dx * dx + dy * dy) < arm * 0.35) return 0;
     const a: number = Math.atan2(dy, dx) * 180 / Math.PI;
     const sector: number = Math.floor(((a + 360 + 22.5) % 360) / 45);
