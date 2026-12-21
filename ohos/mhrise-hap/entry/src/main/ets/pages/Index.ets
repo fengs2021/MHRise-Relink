@@ -670,6 +670,11 @@ struct Index {
   @State private restoreArmed: string = '';
   @State private restoreAllArmed: boolean = false;  // 恢复默认设置的两段确认
   @State private helpKey: string = '';              // 当前展开帮助文本的开关 key
+  // ---- 调试：驱动环境变量 / 性能日志（'controles' store）----
+  @State private envKeys: string[] = [];            // 'controles'/env_keys：已添加的 env 变量名（换行分隔）
+  @State private envName: string = '';
+  @State private envValue: string = '';
+  @State private perfCsvOn: boolean = false;        // 'controles'/perf_csv，默认关
   // ---- 窗口与触控偏好 ----
   @State private winCutout: boolean = false;
   @State private winBars: boolean = false;
@@ -2273,6 +2278,7 @@ struct Index {
                    inverted: f.inverted, on: (v.length > 0 && v !== '0') !== f.inverted });
     }
     this.flagItems = items;
+    void this.loadDebugPrefs();
   }
 
   private helpFor(key: string): string {
@@ -2686,7 +2692,8 @@ struct Index {
                 this.restoreArmed = '';
                 this.restoreAllArmed = false;
                 this.helpKey = '';
-                if (idx === 5) this.loadHub();
+                if (idx === 4) void this.loadDebugPrefs();
+                else if (idx === 5) this.loadHub();
                 else if (idx === 6) this.loadMods();
                 else if (idx === 7) this.loadSaves();
                 else if (idx === 8) { void this.loadPadPrefs(); void this.loadLayout(); void this.loadPresetFlags(); }
@@ -2810,6 +2817,26 @@ struct Index {
                 this.Chip('还原画质', false, () => { this.applyPreset(false); })
               }.width('100%')
             } else if (this.settingsSection === 4) {
+              this.SecTitle('性能日志')
+              Row() {
+                Text('性能日志（CSV）').fontSize(this.msp(16)).fontColor('#F0E4C8').layoutWeight(1)
+                Toggle({ type: ToggleType.Switch, isOn: this.perfCsvOn })
+                  .selectedColor('#C49646')
+                  .onChange((v: boolean) => {
+                    this.perfCsvOn = v;
+                    void this.padPref('perf_csv', v ? '1' : '0');
+                  })
+              }
+              .width('100%')
+              .padding({ left: this.mdp(14), right: this.mdp(8), top: this.mdp(10), bottom: this.mdp(10) })
+              .margin({ top: this.mdp(4) })
+              .backgroundColor('#FF2C1614')
+              .borderRadius(this.mdp(2))
+              .borderWidth(this.mdp(1))
+              .borderColor('#C49646')
+              Text('开启后 runtime 每 10 秒写入 perfil 行到 log.txt（需重启生效）。runtime 已有「性能统计」开关，请优先使用该现有项。')
+                .fontSize(this.msp(11)).opacity(0.65).fontColor('#C49646').width('100%')
+              Divider().color('#55C49646')
               this.ActionRow('捕获当前帧', '执行',
                 '写入一次性请求文件 <配置目录>/trazar（内容 completa），runtime 在下一帧抓取完整轨迹。',
                 () => { this.requestCfg('trazar', 'completa'); })
@@ -2824,6 +2851,39 @@ struct Index {
                 if (f.section === 4 && f.group === '') { this.FlagRow(f) }
               }, (f: FlagItem) => f.key + (f.on ? '1' : '0'))
               this.RadioGroup('GPU 遮挡剔除', 'gpuocc', this.groupItems('gpuocc'))
+              Divider().color('#55C49646')
+              this.SecTitle('驱动环境变量')
+              Text('按 NAME=value 设置，下次驱动启动前生效（写入 mhr.ini 的 env.NAME，runtime 加载驱动前读取）')
+                .fontSize(this.msp(11)).opacity(0.65).fontColor('#C49646').width('100%')
+              Row({ space: 6 }) {
+                TextInput({ text: this.envName, placeholder: 'NAME' })
+                  .fontSize(12).height(34).layoutWeight(1)
+                  .onChange((v: string) => { this.envName = v; })
+                TextInput({ text: this.envValue, placeholder: 'value' })
+                  .fontSize(12).height(34).layoutWeight(1)
+                  .onChange((v: string) => { this.envValue = v; })
+                this.Chip('添加', false, () => {
+                  this.addEnvVar(this.envName, this.envValue);
+                  this.envName = '';
+                  this.envValue = '';
+                })
+              }.width('100%')
+              Row({ space: 6 }) {
+                this.Chip('TU_DEBUG=nolrz', this.hasEnvToken('TU_DEBUG', 'nolrz'), () => { this.toggleEnvToken('TU_DEBUG', 'nolrz'); })
+                this.Chip('TU_DEBUG=sysmem', this.hasEnvToken('TU_DEBUG', 'sysmem'), () => { this.toggleEnvToken('TU_DEBUG', 'sysmem'); })
+                this.Chip('TU_DEBUG=noubwc', this.hasEnvToken('TU_DEBUG', 'noubwc'), () => { this.toggleEnvToken('TU_DEBUG', 'noubwc'); })
+              }.width('100%')
+              Row({ space: 6 }) {
+                this.Chip('FD_DEV_FEATURES=enable_tp_ubwc_flag_hint=1',
+                  this.hasEnvToken('FD_DEV_FEATURES', 'enable_tp_ubwc_flag_hint=1'),
+                  () => { this.toggleEnvToken('FD_DEV_FEATURES', 'enable_tp_ubwc_flag_hint=1'); })
+              }.width('100%')
+              ForEach(this.envKeys, (n: string, idx: number) => {
+                Row({ space: 6 }) {
+                  Text(n + '=' + this.envCurrent(n)).fontSize(11).fontColor('#F0E4C8').layoutWeight(1).maxLines(1)
+                  this.Chip('删', false, () => { this.removeEnvVar(idx); })
+                }.width('100%')
+              }, (n: string, idx: number) => idx + ':' + n + '=' + this.envCurrent(n))
             } else if (this.settingsSection === 5) {
               Text('匹配密钥（空 = 公开大厅）').fontSize(12).fontColor('#E2B65C').width('100%')
               TextInput({ text: this.hubKey })
@@ -3339,6 +3399,89 @@ struct Index {
         this.combos[i] = { bits: this.parseBits(bs), trigger: tg };
       }
     } catch (e) { /* ignore */ }
+  }
+
+  // ---- 调试：驱动环境变量（mhr.ini 的 env.NAME=value，runtime 加载驱动前读取）----
+  private async loadDebugPrefs(): Promise<void> {
+    if (this.ctx === null) return;
+    try {
+      const store = await preferences.getPreferences(this.ctx, 'controles');
+      const list = await store.get('env_keys', '') as string;
+      const keys: string[] = [];
+      for (const line of list.split('\n')) {
+        const k = line.trim();
+        if (k.length > 0 && keys.indexOf(k) < 0) keys.push(k);
+      }
+      this.envKeys = keys;
+      const pc = await store.get('perf_csv', '0') as string;
+      this.perfCsvOn = pc === '1';
+    } catch (e) { /* ignore */ }
+  }
+
+  private async saveEnvKeys(): Promise<void> {
+    if (this.ctx === null) return;
+    try {
+      const store = await preferences.getPreferences(this.ctx, 'controles');
+      await store.put('env_keys', this.envKeys.join('\n'));
+      await store.flush();
+    } catch (e) { /* ignore */ }
+  }
+
+  private envCurrent(name: string): string {
+    try { return mhrise.getIni('env.' + name); } catch (e) { return ''; }
+  }
+
+  private hasEnvToken(name: string, token: string): boolean {
+    for (const t of this.envCurrent(name).split(',')) {
+      if (t.trim() === token) return true;
+    }
+    return false;
+  }
+
+  private addEnvVar(name: string, value: string): void {
+    const n = name.trim();
+    if (n.length === 0 || n.indexOf('=') >= 0) return;
+    this.setIniValue('env.' + n, value.trim());
+    if (this.envKeys.indexOf(n) < 0) {
+      this.envKeys.push(n);
+      void this.saveEnvKeys();
+    } else {
+      this.envKeys = this.envKeys.slice();  // 触发重渲染（值可能变了）
+    }
+  }
+
+  private removeEnvVar(idx: number): void {
+    if (idx < 0 || idx >= this.envKeys.length) return;
+    const n = this.envKeys[idx];
+    this.setIniValue('env.' + n, '');
+    this.envKeys.splice(idx, 1);
+    void this.saveEnvKeys();
+  }
+
+  // TU_DEBUG 等值是逗号分隔的 token 列表：存在则删、不存在则加；清空后同时移出 env_keys。
+  private toggleEnvToken(name: string, token: string): void {
+    const toks: string[] = [];
+    for (const t of this.envCurrent(name).split(',')) {
+      const s = t.trim();
+      if (s.length > 0) toks.push(s);
+    }
+    const i = toks.indexOf(token);
+    if (i >= 0) toks.splice(i, 1);
+    else toks.push(token);
+    const v = toks.join(',');
+    this.setIniValue('env.' + name, v);
+    const k = this.envKeys.indexOf(name);
+    if (v.length === 0) {
+      if (k >= 0) {
+        this.envKeys.splice(k, 1);
+        void this.saveEnvKeys();
+      }
+    } else if (k < 0) {
+      this.envKeys.push(name);
+      void this.saveEnvKeys();
+    } else {
+      this.envKeys = this.envKeys.slice();  // 触发重渲染（值变了）
+    }
   }
 
   // ---- 滑动镜头（移植安卓 TouchPad.swipe/cameraSwipe 链路）----
