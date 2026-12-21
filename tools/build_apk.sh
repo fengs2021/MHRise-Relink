@@ -126,6 +126,7 @@ python3 "$ROOT/tools/apk_notices.py" "$STAGE/assets/licenses" "${NOTICE_ARGS[@]}
 # How the app knows it has the Lua runtime (GameActivity.luaBuild)
 if [ "$LUA_LAB" = 1 ]; then echo 1 > "$STAGE/assets/lua_build"; fi
 # The Citrus curves for Steam saves (SaveData.java)
+cp "$ROOT/android/assets/touch67.lua" "$ROOT/android/assets/layout1219.json" "$STAGE/assets/"
 cp "$ROOT/android/assets/citrus_curves.bin" "$STAGE/assets/"
 for assets in "$ROOT"/modules/*/assets; do
   [ ! -d "$assets" ] || cp -R "$assets/." "$STAGE/assets/"
@@ -137,6 +138,13 @@ if [ -n "$PACKAGE" ]; then
   sed "s|android:label=\"MHRise Relink\"|android:label=\"${LABEL:-MHRise Relink ($PACKAGE)}\"|" \
     "$ROOT/android/AndroidManifest.xml" > "$MANIFEST"
   RENAME=(--rename-manifest-package "$PACKAGE")
+fi
+# VERSION=1.0.129 (the release's tag, release.yml): the app's version, and a version code that grows with it
+VERSION_ARGS=()
+if [[ "${VERSION:-}" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
+  CODE=1000177
+  VERSION=1.0.139-touch6.16
+  VERSION_ARGS=(--version-name "$VERSION" --version-code "$CODE" --replace-version)
 fi
 "$BT/aapt2" link --manifest "$MANIFEST" -I "$JAR" -R "$STAGE/res.zip" --auto-add-overlay \
   "${RENAME[@]}" $DEBUG_FLAG -o "$STAGE/base.apk"

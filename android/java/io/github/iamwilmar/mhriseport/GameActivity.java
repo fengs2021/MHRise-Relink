@@ -244,6 +244,24 @@ public final class GameActivity extends NativeActivity implements TouchPad.Host 
         File gameFolder = SettingsMenu.gameFolder(this);
         // Prepare the selected model before NativeActivity starts the renderer, even without opening settings.
         if (gameFolder != null && new File(gameFolder, "fg_mako").exists()) SettingsMenu.makoAvailable(this, gameFolder);
+        // Switch LAN (ldn_mitm, ldn_lan.cpp): its diagnostics log, when asked for. The Wi-Fi multicast lock both kinds
+        // of Local Play need is taken below (lanLock).
+        File data = gameFolder;
+        boolean lanDiagnosticsEnabled = data != null && new Ini(data).on("ldn_mitm") && new Ini(data).on("ldn_diagnostics");
+        try {
+            File root = new File(getFilesDir(), "reframework");
+            File scripts = new File(root,"autorun");
+            scripts.mkdirs();
+            File tapDir=new File(root,"data");
+            tapDir.mkdirs();
+            TouchPad.tapSerial=0;
+            java.nio.file.Files.write(new File(tapDir,"ab62_ack614.txt").toPath(),new byte[0]);
+            java.nio.file.Files.write(new File(tapDir,"ab62_tap614.json").toPath(),new byte[]{48});
+            try (java.io.InputStream in = getAssets().open("touch67.lua")) {
+                java.nio.file.Files.copy(in,new File(scripts,"rise_ab62_touch67.lua").toPath(),
+                        java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            }
+        } catch (java.io.IOException ex) { android.util.Log.e("Touch67","HUD install",ex); }
         super.onCreate(state);
         ShaderPack.init(getFilesDir());
         ModFiles.restoreSharedRoot(getFilesDir(), gameFolder);
@@ -398,6 +416,8 @@ public final class GameActivity extends NativeActivity implements TouchPad.Host 
         }
     }
 
+    private LiveMeter perf;
+
     @Override
     protected void onResume() {
         super.onResume();
@@ -407,6 +427,8 @@ public final class GameActivity extends NativeActivity implements TouchPad.Host 
         resumed = true;
         if (controls != null) controls.optional().foreground(hasWindowFocus());
         RuntimeLifecycle.update(true, false);
+        if(perf==null)perf=new LiveMeter(this);
+        perf.begin();
         if (modUi != null) modUi.onResume();
         watchThermals(true);
         applyTurbo(true);
@@ -419,6 +441,7 @@ public final class GameActivity extends NativeActivity implements TouchPad.Host 
         resumed = false;
         if (controls != null) controls.optional().foreground(false);
         watchThermals(false);
+        if(perf!=null)perf.pause();
         applyTurbo(false);
         if (pad != null) pad.setInputActive(false);
         if (controls != null) controls.saveNow();  // (the app may not come back: swiped away from recents, killed for memory)
@@ -514,6 +537,8 @@ public final class GameActivity extends NativeActivity implements TouchPad.Host 
     protected void onDestroy() {
         dismissModProgress();
         if (controls != null) controls.optional().close();
+        if(perf!=null)perf.close();
+        if (lanDiagnostics != null) lanDiagnostics.close();
         // NativeActivity will tear down the runtime. Let parked threads finish cleanup with audio paused.
         RuntimeLifecycle.update(false, true);
         if (inputs != null) inputs.unregisterInputDeviceListener(padListener);
@@ -562,13 +587,18 @@ public final class GameActivity extends NativeActivity implements TouchPad.Host 
         applyPad();
         pad.setRedrawFps(touchFps());
         pad.applyLayout();
+        pad.invalidate();
+        pad.syncShortcuts();
         showCapture();
         pad.setModsAvailable(luaScripts());
         applyTurbo(true);
     }
 
     void startEditing() {
-        pad.startEditing(false);
+        pad.releaseAll();
+        pad.editing = true;
+        pad.invalidate();
+        pad.syncShortcuts();
     }
 
     void startHudEditing() {
@@ -646,10 +676,12 @@ public final class GameActivity extends NativeActivity implements TouchPad.Host 
     public void editDone() {
         controls.saveNow();
         pad.invalidate();
+        pad.syncShortcuts();
     }
 
     @Override
     public void layoutChanged() {
+        pad.syncShortcuts();
         controls.save();
     }
 

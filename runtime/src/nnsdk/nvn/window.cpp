@@ -1,3 +1,4 @@
+// touch.patch: window.cpp simplification skipped (superseded by OHOS window handling)
 // nvnWindow*: la ventana NVN es un swapchain de Vulkan sobre la ventana de la APK. Las texturas
 // de la ventana del juego (1280x720) son nuestras; al presentar se copian a la imagen del swapchain.
 // Primer paso: se presenta el último ClearColor que el juego hizo sobre la textura.

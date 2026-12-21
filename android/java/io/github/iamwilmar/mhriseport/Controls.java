@@ -120,6 +120,9 @@ final class Controls {
     int size = 100;             // %
     int vibration = 2;          // 0 apagada, 1 suave, 2 media, 3 fuerte
     boolean slide = true;       // un dedo que pasa de un botón a otro suelta el primero y pulsa el segundo
+    int wireLead = 70;
+    int sprintDistance = 170, cancelRadius = 24;
+    boolean runLock = true;
     int touchDeadzone = 8;      // % del radio del stick táctil
     boolean stickPress = true;  // un toque corto en un stick es L3 / R3
     boolean cameraSwipe = true; // dragging on the game (away from the controls) turns the camera
@@ -193,6 +196,18 @@ final class Controls {
         resetLayout();
         load();
         optional = new RiseOptionalModules(prefs, context);
+        // Seed the calibrated controls only on a fresh install. Preserve custom layouts on upgrades.
+        if (!prefs.contains("disposicion")) {
+            try (java.io.BufferedReader reader = new java.io.BufferedReader(new java.io.InputStreamReader(
+                    context.getAssets().open("layout1219.json"), java.nio.charset.StandardCharsets.UTF_8))) {
+                StringBuilder json = new StringBuilder();
+                for (String line; (line = reader.readLine()) != null;) json.append(line);
+                fromJson(new org.json.JSONObject(json.toString()));
+                save();
+            } catch (java.io.IOException | org.json.JSONException ex) {
+                android.util.Log.w("Touch", "Cannot load bundled controls", ex);
+            }
+        }
     }
 
     // Everything shows except the right stick: camera swipe turns the camera instead (Show / hide brings it back)
@@ -274,6 +289,10 @@ final class Controls {
         size = prefs.getInt("tamano", size);
         vibration = prefs.getInt("vibracion", vibration);
         slide = prefs.getBoolean("deslizar", slide);
+        wireLead = clampInt(prefs.getInt("wireLead",70),0,180);
+        sprintDistance = clampInt(prefs.getInt("sprintDistance",170),110,240);
+        cancelRadius = clampInt(prefs.getInt("cancelRadius",24),15,40);
+        runLock = prefs.getBoolean("runLock",true);
         touchDeadzone = prefs.getInt("zona_tactil", touchDeadzone);
         stickPress = prefs.getBoolean("toque_stick", stickPress);
         cameraSwipe = prefs.getBoolean("camera_swipe", cameraSwipe);
@@ -514,6 +533,8 @@ final class Controls {
         }
         SharedPreferences.Editor e = prefs.edit();
         e.putBoolean("tactil", touchOn).putInt("opacidad", opacity).putInt("tamano", size).putInt("vibracion", vibration)
+                .putInt("wireLead",wireLead)
+                .putInt("sprintDistance",sprintDistance).putInt("cancelRadius",cancelRadius).putBoolean("runLock",runLock)
                 .putBoolean("deslizar", slide).putInt("zona_tactil", touchDeadzone).putBoolean("toque_stick", stickPress)
                 .putInt("zona_mando", padDeadzone).putInt("gatillo", trigger).putInt("stick_derecho", rightAxes)
                 .putBoolean("camera_swipe", cameraSwipe)
@@ -583,6 +604,8 @@ final class Controls {
         captureActionBar();
         org.json.JSONObject o = new org.json.JSONObject();
         o.put("format", "mhrise-touch-layout").put("version", 1);
+        o.put("wireLead",wireLead);
+        o.put("sprintDistance",sprintDistance).put("cancelRadius",cancelRadius).put("runLock",runLock);
         o.put("opacity", opacity).put("size", size).put("slide", slide).put("stickPress", stickPress)
                 .put("cameraSwipe", cameraSwipe)
                 .put("buttonCameraSwipe", buttonCameraSwipe)
@@ -649,6 +672,10 @@ final class Controls {
         cameraSwipe = o.optBoolean("cameraSwipe", cameraSwipe);
         buttonCameraSwipe = o.optBoolean("buttonCameraSwipe", buttonCameraSwipe);
         swipeSpeed = clampInt(o.optInt("swipeSpeed", swipeSpeed), 25, 500);
+        wireLead = clampInt(o.optInt("wireLead",wireLead),0,180);
+        sprintDistance = clampInt(o.optInt("sprintDistance",sprintDistance),110,240);
+        cancelRadius = clampInt(o.optInt("cancelRadius",cancelRadius),15,40);
+        runLock = o.optBoolean("runLock",runLock);
         touchDeadzone = clampInt(o.optInt("touchDeadzone", touchDeadzone), 0, 50);
         autoZr = o.optBoolean("autoZr", autoZr);
         floatingLeftStick = o.optBoolean("floatingLeftStick", floatingLeftStick);

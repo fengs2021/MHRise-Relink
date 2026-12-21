@@ -288,17 +288,14 @@ final class SettingsMenu implements RiseOptionalModules.Menu {
                         + "your controls as player 1's Pro Controller. Much more work for the GPU: for strong phones. Takes "
                         + "effect on the next start.", "使用主机的电视模式（1080p 输出，像素约为掌机的两倍），控制器作为玩家一的 Pro 手柄。GPU 负载较高，下次启动生效。"),
                 "dock_mode", false);
-        exclusive(tr("Dynamic resolution", "动态分辨率"),
-                tr("Standard: adjusts between 73 and 100 % of the base, starting at full. Wide: adjusts between 50 and 100 %, starting low after each load and climbing while the GPU keeps up. Off: always the base. Applies at once.",
-                        "标准：在基础分辨率的 73%～100% 之间调整，从满分辨率开始。宽范围：在 50%～100% 之间调整，每次加载后从低分辨率开始，GPU 有余量时逐级升高。关闭：固定基础分辨率。立即生效。"),
-                new String[] {tr("Standard (73-100 %)", "标准（73%～100%）"), tr("Wide (50-100 %)", "宽范围（50%～100%）"), tr("Off", "关闭")},
-                new String[] {null, "dynres_wide", "no_dynamic_resolution"});
-        if (!cfg.optional().upscaler(this))
-            flag(tr("FSR upscaling", "FSR 超分辨率"),
-                    tr("AMD FSR 1 takes the 720p picture to the screen sharper than a plain scale. Off: linear scaling, a "
-                            + "little cheaper.", "使用 AMD FSR 1 将 720p 画面放大至屏幕。关闭后采用开销较低的线性缩放。"),
-                    "no_fsr", true);
-
+        note(tr("V6.6 uses the selected base resolution without adaptive scaling.", "V6.6 固定使用所选基础分辨率，不随负载降低。"));
+        exclusive(tr("Upscaler", "超分辨率"),
+                tr("How the 720p picture is taken to the screen. FSR 1 (AMD): two passes, the sharpest. SGSR 1 (Qualcomm's "
+                        + "Snapdragon Game Super Resolution): one pass straight to the screen, lighter on the GPU, on any "
+                        + "phone. Linear: a plain scale, the cheapest. Applies at once.",
+                        "画面放大至屏幕的方式。FSR 1（AMD）：两次处理，最清晰。SGSR 1（高通骁龙游戏超分）：一次处理直接输出到屏幕，GPU 开销更低，适用于所有手机。"
+                        + "线性：普通缩放，开销最低。立即生效。"),
+                new String[] {"FSR 1", "SGSR 1", tr("Linear", "线性")}, new String[] {null, "sgsr", "no_fsr"});
         choice(tr("Picture filter", "画面滤镜"),
                 tr("Optional whole-picture effects from Winlator Ludashi Plus presets. Adds a GPU pass per frame; "
                         + "leave Off for the lowest GPU load. Applies at once.",
@@ -341,6 +338,10 @@ final class SettingsMenu implements RiseOptionalModules.Menu {
         flag(tr("Memory", "内存"), tr("The game's own RAM, then the phone's used / total.", "显示游戏内存，以及设备已用和总内存。"), "no_hud_ram", true);
         flag(tr("Shaders building", "正在编译着色器"), tr("Pipelines being made in the background right now. Above 0, a new effect or area is "
                 + "being prepared: short hitches then are that.", "正在后台构建的管线数量。大于零时正在准备新区域或特效，可能出现短暂停顿。"), "no_hud_shaders", true);
+        flag(tr("Battery power", "整机功耗"), tr("Estimated battery discharge in watts. Unplug to measure.", "EST 为电池端整机估算功耗，单位 W。插电显示 PWR PLUG，读数缺失显示 PWR N/A。"), "no_hud_power", true);
+        flag(tr("Temperature", "温度"), tr("BATT is battery temperature. SOC appears if accessible.", "BATT 为电池温度，可读取芯片传感器时另显示 SOC，单位为摄氏度。"), "no_hud_heat", true);
+        flag(tr("Shaders building", "正在编译着色器"), tr("Pipelines being made in the background, shown only while there are some: a new effect or "
+                + "area is being prepared, and short hitches then are that.", "仅在后台构建管线时显示其数量：表示正在准备新区域或特效，此时可能出现短暂停顿。"), "no_hud_shaders", true);
     }
 
     private void buildGraphics() {
@@ -1221,6 +1222,20 @@ final class SettingsMenu implements RiseOptionalModules.Menu {
                 () -> cfg.autoZr ? 1 : 0, v -> RiseAutoZrSwitch.set(cfg, v != 0));
         number(tr("Swipe speed", "滑动速度"), tr("How far the camera turns for the same drag, up to 500 %.", "相同拖动距离对应的镜头转动幅度，最高 500%。"), 25, 500, 25, " %", () -> cfg.swipeSpeed,
                 v -> cfg.swipeSpeed = v);
+        number(tr("Wirebug ZL lead", "翔虫组合键 ZL 提前量"),
+                tr("Press ZL before A, X or B. Zero restores simultaneous input.",
+                   "先按 ZL，经过设定时间再按 A、X 或 B。误出普通动作时调高，设为 0 恢复原版同时按下。"),
+                0,180,10," ms", () -> cfg.wireLead,v -> cfg.wireLead=v);
+        number(tr("Sprint distance", "奔跑触发距离"),
+                tr("Upward travel as a percentage of the left stick radius.", "按左摇杆半径计算。从落指点向上推到 R 开始跑。"),
+                110,240,10," %", () -> cfg.sprintDistance,v -> cfg.sprintDistance=v);
+        toggle(tr("Sprint lock","锁定奔跑"),
+                tr("Push past R to LOCK and lift. Touch the stick to stop.", "推到 R 后再上推半个摇杆半径，到 LOCK 松手持续向前跑。再碰摇杆解除。"),
+                () -> cfg.runLock ? 1 : 0,v -> cfg.runLock=v!=0);
+        number(tr("Item cancel radius","道具轮盘取消半径"),
+                tr("Base radius at 70% L size. Scales with L and the overall button size. Leave the ring to cancel. Use Type 1.",
+                   "以 70% 大小的 L 键为基准，轮盘跟随 L 键和全局大小缩放，实际半径限制在屏幕高度的 10% 至 40%。越界立即取消，圈内松手确认。请使用快捷轮盘类型 1。"),
+                15,40,1," %", () -> cfg.cancelRadius,v -> cfg.cancelRadius=v);
         number(tr("Stick dead zone", "摇杆死区"),
                 tr("How far a touch stick moves from its centre before it counts.", "虚拟摇杆离开中心多远后开始响应。"), 0, 30, 1, " %",
                 () -> cfg.touchDeadzone, v -> cfg.touchDeadzone = v);
@@ -2528,8 +2543,7 @@ final class SettingsMenu implements RiseOptionalModules.Menu {
 
     // Every switch the menu has ever written as its own file, so Restore default settings clears old folders too.
     private static final String[] SWITCHES = {
-        "fg_builtin", "fg_mako", "60fps", "adreno_turbo", "fast_textures", "cutout", "system_bars", "cool_down", "no_hud_heat", "no_tight_barriers", "tight_barriers", "barrier_bits", "int_attribs", "gpu_unswizzle", "async_present", "no_core_tiers", "thread_priority_map", "pipeline_threads_1", "pipeline_threads_3", "pipeline_threads_4", "fg_target_60", "fg_target_90", "fg_target_120", "dynamic_state", "vertex_input_state",
-        "no_dynamic_state", "astc_cache_in_data_folder", "bc_astc", "aspect_16_10", "aspect_21_9", "aspect_4_3", "aspect_stretch", "bindless_arrays", "breadcrumbs",
+        "60fps", "adreno_turbo", "aspect_16_10", "aspect_21_9", "aspect_4_3", "aspect_stretch", "astc_cache_in_data_folder", "async_present", "barrier_bits", "bc_astc", "bindless_arrays", "breadcrumbs", "cool_down", "cutout", "dynamic_state", "fast_textures", "fg_builtin", "fg_mako", "fg_target_120", "fg_target_60", "fg_target_90", "gpu_unswizzle", "hud_stretch", "int_attribs", "ldn_diagnostics", "ldn_mitm", "no_core_tiers", "no_dynamic_state", "no_hud_heat", "no_hud_power", "no_native_aspect", "no_tight_barriers", "pipeline_threads_1", "pipeline_threads_3", "pipeline_threads_4", "spirv_cache_in_data_folder", "stretch_16_9", "system_bars", "thread_priority_map", "tight_barriers", "vertex_input_state"
         "capture_button", "count_check", "depth_gequal", "dock_mode", "effects_lower", "effects_lowest", "fast_depth", "fps_20", "fps_25", "fps_40",
         "fps_45", "gpu_occlusion", "hud_battery", "hud_cpu", "hud_frametime", "hud_gpu", "hud_ram", "hud_shaders", "no_hud_battery", "no_hud_cpu",
         "no_hud_frametime", "no_hud_gpu", "no_hud_ram", "no_hud_shaders", "lsfg_no_guard", "keep_dead_functions", "log_lines", "low_memory", "memory_saver", "model_detail_high", "model_detail_low",

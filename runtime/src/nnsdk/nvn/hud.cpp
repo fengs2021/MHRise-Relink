@@ -1,9 +1,20 @@
 // HUD de rendimiento (ver hud.h). Todo en el hilo que presenta: sin locks.
+// TODO(touch-merge): dropped from the touch patch (kept ours' OHOS behavior instead):
+//   - mod import progress HUD (g_import / import_progress / importing_only_): ours removed
+//     import_progress and no OHOS loader references nnsdk_import_progress, so both ends are gone;
+//   - theirs' stats ring buffer, horizontal wrap layout and opacity fade (need cell_ /
+//     horizontal_ / row_min_ / row_max_ members that ours' record()/draw_stats() don't have);
+//   - theirs' gpu_busy retry throttle (gpu_retry_): ours' gpu_source_ state machine already
+//     logs once and rescans at the 2 Hz sample rate.
 
 #include "nnsdk/nvn/hud.h"
 
 #include <fcntl.h>
 #include <unistd.h>
+#include <pthread.h>
+#include <thread>
+#include <climits>
+#include <ctime>
 
 #include <atomic>
 #include <bit>
@@ -42,6 +53,26 @@
 #define NVN_HAS_SHADER_BRIEF 1
 #endif
 
+
+namespace nvn {
+// The hottest CPU / GPU thermal zone in °C (as Peanuts Native's overlay and the GE3 / MHS2 ports read it), by a thread
+// of its own every 2 s; INT_MIN where this phone doesn't let apps read any. And the battery's, the same way, for phones
+// that hide the chip's zones. Below.
+int soc_celsius();
+int battery_celsius();
+}  // namespace nvn
+#include <jni.h>
+static std::atomic<int> meter_temp{-999}, meter_mw{-1};
+static std::atomic<long long> meter_stamp{0};
+static long long meter_seconds(){
+    return std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+extern "C" JNIEXPORT void JNICALL Java_io_github_iamwilmar_mhriseport_LiveMeter_meter(JNIEnv*,jclass,jint temp,jint mw){
+    meter_temp.store(temp);
+    meter_mw.store(mw);
+    meter_stamp.store(meter_seconds());
+}
+#include <mutex>
 namespace nvn::hud {
 struct Buffer {
     VkDevice device;
@@ -76,6 +107,8 @@ constexpr int64_t kPanelSlideNs = 180'000'000;    // lo que tarda en salir o esc
 constexpr int64_t kPanelIdleNs = 8'000'000'000;   // sin tocarlo, se esconde solo
 constexpr int kPanelHeader = 150, kPanelRow = 132;  // alto de la cabecera y de cada fila, en píxeles
 
+// TODO(touch-merge): theirs also tracks mod-import progress here (g_import / g_import_lock /
+// g_import_stage); skipped - ours has no import_progress producer nor importing_only_ consumer.
 // Fuente de 5x7: cada fila, 5 bits (el alto a la izquierda).
 struct Glyph {
     char c;
@@ -152,7 +185,17 @@ class Hud {
     };
 
 public:
+    uint64_t gpu_serial_ = 0;
+    int64_t gpu_sum_ = 0, gpu_retry_ = 0;
+    int gpu_samples_ = 0, real_count_ = 0, estimate_ = -1;
+    double gpu_ms_ = 0;
     void real_frame(int64_t now) {
+        int64_t ns = 0;
+        ++real_count_;
+        if (nvn::game_gpu_frame(gpu_serial_, ns) && ns > 0 && ns < 500000000) {
+            gpu_sum_ += ns;
+            ++gpu_samples_;
+        } else ns=0;
         if (last_real_ && now > last_real_) {
             intervals_.push_back((now - last_real_) / 1e6);
             if (intervals_.size() > 300) intervals_.pop_front();
@@ -520,7 +563,11 @@ private:
     int gpu_busy() {
         static const char* const kPaths[] = {"/sys/class/kgsl/kgsl-3d0/gpu_busy_percentage",
                                              "/sys/class/kgsl/kgsl-3d0/gpubusy", "/sys/kernel/gpu/gpu_busy",
-                                             "/sys/kernel/ged/hal/gpu_utilization"};
+                                             "/sys/kernel/ged/hal/gpu_utilization",
+                                             // touch patch: extra probe paths from theirs (Mali / MediaTek)
+                                             "/sys/module/ged/parameters/gpu_loading",
+                                             "/sys/class/misc/mali0/device/utilisation",
+                                             "/sys/class/misc/mali0/device/utilization"};
         constexpr int kCount = sizeof kPaths / sizeof kPaths[0];
         char buf[64];
         bool readable = false;
@@ -549,6 +596,14 @@ private:
         gpu_source_ = -1;
         return -1;
     }
+    void gpu_sample(int64_t elapsed) {
+        estimate_=-1;
+        if (elapsed>0 && elapsed<1500000000LL && gpu_samples_>=3 && gpu_samples_*2>=real_count_) {
+            gpu_ms_=double(gpu_sum_)/gpu_samples_/1e6;
+            estimate_=int(std::min(100.,gpu_ms_*1e8*real_count_/elapsed)+.5);
+        }
+        gpu_sum_=gpu_samples_=real_count_=0;
+    }
     // Everything the lines show, twice a second (a few small reads: nothing next to a frame)
     void sample(int64_t now, bool show_gpu) {
         if (sampled_at_ && now - sampled_at_ < 500'000'000) return;
@@ -568,6 +623,7 @@ private:
             cpu_ = static_cast<int>(std::min(100.0, 100.0 * busy / (wall * cores)) + 0.5);
         }
         cpu_ticks_ = ticks;
+        gpu_sample(now-sampled_at_);
         sampled_at_ = now;
         gpu_ = show_gpu ? gpu_busy() : -1;
         ram_app_ = -1.0f;
@@ -613,7 +669,7 @@ private:
             char text[40];
             Rgba color;
         };
-        Line lines[kStatsLines];
+        Line lines[kStatsLines + 2];  // touch patch: +2 rows for the power / temperature lines
         int n = 0;
         if (!hidden_) {
             if (generated_.empty()) snprintf(lines[n].text, sizeof lines[n].text, "%d FPS", std::min(shown_, 999));
@@ -633,8 +689,9 @@ private:
         }
         if (metrics.gpu) {
             if (gpu_ >= 0) snprintf(lines[n].text, sizeof lines[n].text, "GPU %d%%", gpu_);
+            else if (estimate_>=0) snprintf(lines[n].text,sizeof lines[n].text,"GPU EST %d%% %.1fMS",estimate_,gpu_ms_);
             else snprintf(lines[n].text, sizeof lines[n].text, "GPU N/A");
-            lines[n++].color = gpu_ >= 95 ? kWarn : gpu_ < 0 ? kDim : kText;
+            lines[n++].color = gpu_ >= 95 ? kWarn : gpu_ < 0 && estimate_ < 0 ? kDim : kText;
         }
         if (metrics.ram) {
             if (ram_app_ >= 0 && ram_total_ > 0)
@@ -653,6 +710,30 @@ private:
             ++n;
         }
 #endif
+#if !__has_include("thermal_hud/thermal_hud.h")
+        // touch patch: chip / battery temperature (LiveMeter JNI + sysfs, from theirs), shown when
+        // the optional thermal_hud module is absent (this build ships none).
+        if (!NVN_FLAG("no_hud_heat")) {
+            const int c = nvn::soc_celsius();
+            if (c != INT_MIN) {
+                snprintf(lines[n].text, sizeof lines[n].text, "SOC %d^C", c);
+                lines[n++].color = c >= 80 ? kBad : c >= 70 ? kWarn : kText;
+            }
+            const bool fresh = meter_seconds() - meter_stamp.load() < 4;
+            int b = fresh ? meter_temp.load() : -999;
+            if (b == -999) {
+                const int fallback = nvn::battery_celsius();
+                if (fallback != INT_MIN) b = fallback * 10;
+            }
+            if (b != -999) {
+                snprintf(lines[n].text, sizeof lines[n].text, "BATT %.1f^C", b / 10.0);
+                lines[n++].color = b >= 460 ? kBad : b >= 420 ? kWarn : kText;
+            } else if (c == INT_MIN) {
+                snprintf(lines[n].text, sizeof lines[n].text, "TEMP N/A");
+                lines[n++].color = kDim;
+            }
+        }
+#endif
         if (const int building = metrics.building; building >= 0) {
             snprintf(lines[n].text, sizeof lines[n].text, "SHADERS %d", building);
             lines[n++].color = building > 0 ? kWarn : kDim;
@@ -663,6 +744,17 @@ private:
             if (milliwatts == power_hud::kUnavailable) snprintf(lines[n].text, sizeof lines[n].text, "PWR N/A");
             else snprintf(lines[n].text, sizeof lines[n].text, "PWR %.1f W", milliwatts / 1000.0f);
             lines[n++].color = milliwatts == power_hud::kUnavailable ? kDim : kText;
+        }
+#endif
+#if !__has_include("power_hud/power_hud.h")
+        // touch patch: estimated power draw (LiveMeter JNI, from theirs), shown when the optional
+        // power_hud module is absent (this build ships none).
+        if (!NVN_FLAG("no_hud_power")) {
+            const bool fresh = meter_seconds() - meter_stamp.load() < 4;
+            const int mw = fresh ? meter_mw.load() : -1;
+            if (mw >= 0) snprintf(lines[n].text, sizeof lines[n].text, "EST %.1fW", mw / 1000.0);
+            else snprintf(lines[n].text, sizeof lines[n].text, "%s", mw == -2 ? "PWR PLUG" : "PWR N/A");
+            lines[n++].color = mw >= 0 ? kText : kDim;
         }
 #endif
         // Debug → Detailed log or GPU breadcrumbs left on: the game runs at a third of its speed or less with either,
@@ -778,3 +870,109 @@ void record(Uploads& uploads, VkCommandBuffer cmd, VkImage image, VkExtent2D ext
 }
 
 }  // namespace nvn::hud
+// ---- the overlay's TEMP line: /sys/class/thermal (the chip), /sys/class/power_supply (the battery) -----------------------
+// touch patch: restored from theirs (git merge-file dropped it because ours rewrote the file tail).
+// The zones whose type names a CPU or GPU sensor (Qualcomm cpu-1-0-usr / gpuss-0, MediaTek mtktscpu / soc_max / gpu,
+// Exynos and Tensor BIG / MID / LITTLE / G3D; not the skin, battery, charger, modem or trip points, nor a zone turned
+// off), found once; each read every 2 s and the hottest shown. A value over 1000 is millidegrees; 200 °C or more, or
+// below -40, is no reading. (The GE3 port's code, after Peanuts Native's SocZones.)
+namespace nvn {
+namespace {
+bool cpu_or_gpu_zone(std::string t) {
+    for (char& ch : t) ch = static_cast<char>(tolower(static_cast<unsigned char>(ch)));
+    for (const char* no : {"trip", "skin", "batt", "charg", "usb", "modem", "pa_", "pmic", "xo", "wifi", "camera", "flash"})
+        if (t.find(no) != std::string::npos) return false;
+    for (const char* yes : {"cpu", "gpu", "g3d", "soc", "big", "mid", "little", "tsens", "apc", "cluster"})
+        if (t.find(yes) != std::string::npos) return true;
+    return false;
+}
+
+std::string read_line(const char* path) {
+    char buf[64] = {};
+    FILE* f = fopen(path, "r");
+    if (!f) return {};
+    const size_t got = fread(buf, 1, sizeof buf - 1, f);
+    fclose(f);
+    std::string t(buf, got);
+    while (!t.empty() && (t.back() == '\n' || t.back() == ' ')) t.pop_back();
+    return t;
+}
+
+int zone_celsius(const char* path) {
+    const std::string t = read_line(path);
+    if (t.empty()) return INT_MIN;
+    char* end = nullptr;
+    long v = strtol(t.c_str(), &end, 10);
+    if (end == t.c_str()) return INT_MIN;
+    if (v > 1000 || v < -1000) v /= 1000;
+    return v < 200 && v > -40 ? static_cast<int>(v) : INT_MIN;
+}
+
+// The battery's temperature: tenths of a degree (/sys/class/power_supply/battery/temp, as Android's own BatteryManager
+// reads it); readable on most phones where the thermal zones aren't
+int battery_reading() {
+    for (const char* path : {"/sys/class/power_supply/battery/temp", "/sys/class/power_supply/Battery/temp"}) {
+        const std::string t = read_line(path);
+        if (t.empty()) continue;
+        char* end = nullptr;
+        const long v = strtol(t.c_str(), &end, 10);
+        if (end == t.c_str()) continue;
+        const long c = v > 1000 ? v / 1000 : v / 10;  // (millidegrees on a few phones)
+        if (c > -40 && c < 100) return static_cast<int>(c);
+    }
+    return INT_MIN;
+}
+
+std::atomic<int> g_celsius{INT_MIN}, g_battery{INT_MIN};
+
+void start_thermal_reader() {
+    static const bool started = [] {
+        std::thread([] {
+            pthread_setname_np(pthread_self(), "Thermal");
+            std::vector<std::string> zones;
+            std::string names;
+            for (int i = 0; i < 200 && zones.size() < 64; i++) {
+                char type_path[64], temp_path[64], mode_path[64];
+                snprintf(type_path, sizeof type_path, "/sys/class/thermal/thermal_zone%d/type", i);
+                snprintf(temp_path, sizeof temp_path, "/sys/class/thermal/thermal_zone%d/temp", i);
+                snprintf(mode_path, sizeof mode_path, "/sys/class/thermal/thermal_zone%d/mode", i);
+                const std::string t = read_line(type_path);
+                if (t.empty()) {
+                    if (access(temp_path, F_OK) != 0) break;  // (past the last zone)
+                    continue;
+                }
+                if (read_line(mode_path).rfind("disabled", 0) == 0) continue;
+                if (!cpu_or_gpu_zone(t) || zone_celsius(temp_path) == INT_MIN) continue;
+                zones.push_back(temp_path);
+                if (names.size() < 160) names += (names.empty() ? "" : ", ") + t;
+            }
+            if (zones.empty())
+                NVN_LOG("hud: the phone doesn't let apps read the chip's temperature: %s\n",
+                        battery_reading() != INT_MIN ? "the overlay shows the battery's" : "nor the battery's (thermal headroom)");
+            else
+                NVN_LOG("hud: chip temperature from %zu thermal zones (%s)\n", zones.size(), names.c_str());
+            for (;;) {
+                int hottest = INT_MIN;
+                for (const std::string& z : zones) hottest = std::max(hottest, zone_celsius(z.c_str()));
+                g_celsius.store(hottest, std::memory_order_relaxed);
+                if (zones.empty()) g_battery.store(battery_reading(), std::memory_order_relaxed);
+                timespec ts{2, 0};
+                nanosleep(&ts, nullptr);
+            }
+        }).detach();
+        return true;
+    }();
+    (void)started;
+}
+}  // namespace
+
+int soc_celsius() {
+    start_thermal_reader();
+    return g_celsius.load(std::memory_order_relaxed);
+}
+
+int battery_celsius() {
+    start_thermal_reader();
+    return g_battery.load(std::memory_order_relaxed);
+}
+}  // namespace nvn
