@@ -251,35 +251,29 @@ interface PadGeom {
   h: number;
 }
 // 声明式布局表：PadBtn 全部从这里取坐标（编辑器改这张表）。
-// ---- layout1219.json 坐标语义结论（2026 对齐分析，勿删）----
-// 语义已确认：x/y 是按键【中心点】占全屏宽高的比例——安卓侧 TouchPad.cx()/cy() 直接
-// place.x*getWidth() / place.y*getHeight() 作为绘制圆心，HOME 默认表（Controls.java）同样
-// 以中心点语义可读（A(0.935,0.46) 落右侧、L(0.16,0.10) 落左上）。换算到本设计面 760×352：
-//   A 中心(706,229) B(663,273) X(663,185) Y(619,229) LSTICK(131,229) DPAD(227,299)
-//   L(541,202) R(715,325) ZL(480,326) ZR(628,114) −(44,79) ＋(44,150) MENU(44,114)
-// 该 json 是玩家自定义预设（layout 名 1219）：LSTICK/A/B/X/Y/DPAD 相对 HOME 只是整体下移
-// （合理），但 L 落到屏中部 (71%,57%)、R 落到右下角与 A/B 抢位、ZL 落到中下、−/＋ 贴死左边缘
-// 且 MENU 夹在中间——对横屏虚拟手柄明显不合理。按「不许硬上明显错误布局」的原则，
-// 1219 坐标语义已定但预设位置不适用：暂用现布局，仅留换算值备查（如需采纳，A/B/X/Y 四键
-// 与摇杆中心可直接取上表，并同步改 VirtualPad 里的调用参数与 stickCenterX/Y）。
+// ---- layout1219.json 坐标（安卓版内置默认布局，用户要求对齐）----
+// 语义：x/y 是按键【中心点】占全屏宽高的比例（TouchPad.cx/cy 直接 place.x*getWidth()）。
+// 尺寸：radius(c)=0.062*u（脸键）/0.075*u（L/R）→ shoulder 绘制为 w=2r,h=0.9r；ZL/ZR h=1.3r；
+// 小键 0.042*u；LSTICK 0.15*u；DPAD 0.13*u；u=getHeight()*size/100（size=100）。
+// 换算到 760×352 设计面（w/h 已是 2r，含 JSON 里的逐键 scale）。
 const PAD_GEOM: PadGeom[] = [
-  { label: 'A', x: 620, y: 210, w: 56, h: 56 },
-  { label: 'B', x: 548, y: 210, w: 56, h: 56 },
-  { label: 'X', x: 548, y: 138, w: 56, h: 56 },
-  { label: 'Y', x: 620, y: 138, w: 56, h: 56 },
-  { label: 'L', x: 40, y: 16, w: 64, h: 40 },
-  { label: 'R', x: 656, y: 16, w: 64, h: 40 },
-  { label: 'ZL', x: 16, y: 60, w: 56, h: 36 },
-  { label: 'ZR', x: 688, y: 60, w: 56, h: 36 },
-  { label: '−', x: 290, y: 16, w: 44, h: 40 },
-  { label: '+', x: 380, y: 16, w: 44, h: 40 },
-  { label: '跑', x: 40, y: 300, w: 48, h: 44 },
-  { label: 'L3', x: 16, y: 160, w: 40, h: 36 },
-  { label: 'R3', x: 700, y: 250, w: 40, h: 36 },
-  { label: '▲', x: 124, y: 200, w: 44, h: 44 },
-  { label: '▼', x: 124, y: 288, w: 44, h: 44 },
-  { label: '◀', x: 76, y: 244, w: 44, h: 44 },
-  { label: '▶', x: 172, y: 244, w: 44, h: 44 }
+  { label: 'A', x: 684, y: 207, w: 44, h: 44 },
+  { label: 'B', x: 641, y: 251, w: 44, h: 44 },
+  { label: 'X', x: 641, y: 163, w: 44, h: 44 },
+  { label: 'Y', x: 597, y: 207, w: 44, h: 44 },
+  { label: 'L', x: 522, y: 194, w: 37, h: 17 },
+  { label: 'R', x: 680, y: 310, w: 69, h: 31 },
+  { label: 'ZL', x: 458, y: 312, w: 42, h: 27 },
+  { label: 'ZR', x: 607, y: 101, w: 42, h: 27 },
+  { label: '−', x: 29, y: 64, w: 30, h: 30 },
+  { label: '+', x: 29, y: 135, w: 30, h: 30 },
+  { label: 'L3', x: 11, y: 284, w: 30, h: 30 },
+  { label: 'R3', x: 46, y: 319, w: 30, h: 30 },
+  { label: '▲', x: 209, y: 257, w: 36, h: 36 },
+  { label: '▼', x: 209, y: 305, w: 36, h: 36 },
+  { label: '◀', x: 185, y: 281, w: 36, h: 36 },
+  { label: '▶', x: 233, y: 281, w: 36, h: 36 },
+  { label: '跑', x: 75, y: 317, w: 40, h: 26 }
 ];
 
 // 触控手势参数（对齐安卓 touch.patch 的 layout1219 默认值）
@@ -327,6 +321,7 @@ struct Index {
 
   // ---- 设置面板（对齐安卓版设置菜单：实时写 mhr.ini，runtime 每秒轮询生效）----
   @State private showSettings: boolean = false;
+  @State private menuScale: number = 80;  // 安卓 SettingsMenu scale（menu/escala，60-130，默认 80）
   @State private settingsSection: number = 0;
   @State private flagItems: FlagItem[] = [];   // 全部开关与单选候选（数据驱动渲染）
   @State private warmText: string = '';
@@ -390,6 +385,9 @@ struct Index {
   private wheelTimer: number = -1;
   // ---- 滑动镜头（对齐安卓 TouchPad.cameraSwipe：右半屏空白拖动转镜头）----
   @State private cameraSwipeOn: boolean = true;  // 'controles'/camera_swipe，默认开
+  @State private swipeSpeed: number = 100;   // 'controles'/swipe_speed（25-500%，默认 100）
+  @State private slideSwitchOn: boolean = true;  // 'controles'/slide（按键滑动切换）
+  private slideDst: string = '';   // 滑动切换后的当前按键标签（''=仍为原键）
   private surfW: number = 0;                     // XComponent 宽高（vp），onAreaChange 更新
   private surfH: number = 0;
   private camFingers: Map<number, CameraFinger> = new Map<number, CameraFinger>();
@@ -426,6 +424,7 @@ struct Index {
         : '暂无，游玩时自动记录';
     } catch (e) { /* ignore */ }
     void this.bootstrap();
+    void this.loadMenuScale();
     // Poll native for a pending text request; mount a 1x1 focused TextInput when asked.
     this.textTimer = setInterval(() => {
       try {
@@ -710,9 +709,9 @@ struct Index {
   private leftStickDown: boolean = false;
   private stickX: number = 0;
   private stickY: number = 0;
-  private stickRadius: number = 44;
-  private stickCenterX: number = 118;
-  private stickCenterY: number = 196;
+  private stickRadius: number = 52;   // layout1219 LSTICK r=0.15*352≈52.8
+  private stickCenterX: number = 131;  // layout1219 LSTICK 中心 (0.1721*760, 0.65*352)
+  private stickCenterY: number = 229;
 
   private updateStick(dx: number, dy: number): void {
     const r = this.stickRadius;
@@ -830,6 +829,20 @@ struct Index {
     const t2 = setTimeout(() => { try { mhrise.setButton(bit, false); } catch (e1) { /* ignore */ } }, WIRE_LEAD + 100);
     const t3 = setTimeout(() => { try { mhrise.setButton(NPAD_ZL, false); } catch (e2) { /* ignore */ } }, WIRE_LEAD + 145);
     this.wireTimers.push(t1, t2, t3);
+  }
+
+  // 触点落在哪个虚拟按键上（含布局编辑后的位置覆盖；摇杆不算）。
+  private hitPad(px: number, py: number, skip: string): string {
+    for (const g of PAD_GEOM) {
+      if (g.label === skip || g.label === '跑') continue;
+      const x = this.padX(g.label, g.x);
+      const y = this.padY(g.label, g.y);
+      const cx = x + g.w / 2;
+      const cy = y + g.h / 2;
+      const r = Math.max(g.w, g.h) / 2 + 6;
+      if (Math.abs(px - cx) <= r && Math.abs(py - cy) <= r) return g.label;
+    }
+    return '';
   }
 
   private padGeom(label: string): PadGeom {
@@ -1165,9 +1178,34 @@ struct Index {
           else if (e.type === TouchType.Up || e.type === TouchType.Cancel) this.setPadPressed(label, false);
           return;
         }
-        if (e.type === TouchType.Down) { this.press(bit); this.setPadPressed(label, true); }
-        else if (e.type === TouchType.Up || e.type === TouchType.Cancel) {
-          this.release(bit); this.setPadPressed(label, false);
+        if (e.type === TouchType.Down) {
+          this.press(bit); this.setPadPressed(label, true);
+          this.slideDst = '';
+        } else if (e.type === TouchType.Move && this.slideSwitchOn && this.slideDst !== 'STOP') {
+          const t = e.touches[0];
+          if (t !== undefined) {
+            const hit = this.hitPad(t.x, t.y, label);
+            const cur = this.slideDst === '' ? label : this.slideDst;
+            if (hit.length > 0 && hit !== cur) {
+              // 离开当前键 → 松开它；落到新键 → 按下它（安卓 TouchPad.move 的换键语义）
+              const curBit = this.padBit(cur);
+              this.release(curBit);
+              this.setPadPressed(cur, false);
+              const nb = this.padBit(hit);
+              this.press(nb);
+              this.setPadPressed(hit, true);
+              this.slideDst = hit;
+            }
+          }
+        } else if (e.type === TouchType.Up || e.type === TouchType.Cancel) {
+          const cur = this.slideDst === '' || this.slideDst === 'STOP' ? label : this.slideDst;
+          this.release(this.padBit(cur));
+          this.setPadPressed(cur, false);
+          if (cur !== label) {
+            this.release(bit);
+            this.setPadPressed(label, false);
+          }
+          this.slideDst = '';
         }
       })
   }
@@ -1176,13 +1214,13 @@ struct Index {
   StickBase() {
     // Left virtual stick: outer ring + inner knob. 按压时外环与钮提亮（Glyphs.stick 的 held 高亮）。
     Stack() {
-      Circle({ width: 120, height: 120 }).fill('#33FFFFFF')
+      Circle({ width: 106, height: 106 }).fill('#33FFFFFF')
         .stroke(this.leftStickDown ? '#E2B65C' : '#99C49646').strokeWidth(2)
-      Circle({ width: 40, height: 40 }).fill(this.leftStickDown ? '#E2B65C' : '#CCE8D8B0')
+      Circle({ width: 35, height: 35 }).fill(this.leftStickDown ? '#E2B65C' : '#CCE8D8B0')
         .translate({ x: this.stickX * this.stickRadius, y: this.stickY * this.stickRadius })
     }
-    .width(120).height(120)
-    .position({ x: this.stickCenterX - 60, y: this.stickCenterY - 60 })
+    .width(106).height(106)
+    .position({ x: this.stickCenterX - 53, y: this.stickCenterY - 53 })
     .onTouch((e: TouchEvent) => {
       const t = e.touches[0];
       if (t === undefined) return;
@@ -1198,34 +1236,54 @@ struct Index {
     })
   }
 
+  private padBit(label: string): number {
+    if (label === 'A') return NPAD_A;
+    if (label === 'B') return NPAD_B;
+    if (label === 'X') return NPAD_X;
+    if (label === 'Y') return NPAD_Y;
+    if (label === 'L') return NPAD_L;
+    if (label === 'R') return NPAD_R;
+    if (label === 'ZL') return NPAD_ZL;
+    if (label === 'ZR') return NPAD_ZR;
+    if (label === '−') return NPAD_MINUS;
+    if (label === '+') return NPAD_PLUS;
+    if (label === 'L3') return NPAD_LSTICK;
+    if (label === 'R3') return NPAD_RSTICK;
+    if (label === '▲') return NPAD_DUP;
+    if (label === '▼') return NPAD_DDOWN;
+    if (label === '◀') return NPAD_DLEFT;
+    if (label === '▶') return NPAD_DRIGHT;
+    if (label === '跑') return NPAD_LSTICK;
+    return 0;
+  }
+
+  private padFs(label: string): number {
+    if (label === 'A' || label === 'B' || label === 'X' || label === 'Y') return 18;
+    if (label === 'L' || label === 'R') return 13;
+    if (label === 'ZL' || label === 'ZR') return 13;
+    if (label === '▲' || label === '▼' || label === '◀' || label === '▶') return 14;
+    if (label === '跑') return 12;
+    return 13;
+  }
+
   @Builder
   VirtualPad() {
     // Layout in vp; designed for a 2848x1320 landscape surface (~760x352 vp).
+    // Geometry comes from PAD_GEOM (Android layout1219: centre-fraction × screen, radius formula).
     Stack() {
       this.StickBase()
-      // Face buttons (right cluster)
-      this.PadBtn('A', NPAD_A, 620, 210, 56, 56, 22)
-      this.PadBtn('B', NPAD_B, 548, 210, 56, 56, 22)
-      this.PadBtn('X', NPAD_X, 548, 138, 56, 56, 22)
-      this.PadBtn('Y', NPAD_Y, 620, 138, 56, 56, 22)
-      // Shoulders
-      this.PadBtn('L', NPAD_L, 40, 16, 64, 40, 18)
-      this.PadBtn('R', NPAD_R, 656, 16, 64, 40, 18)
-      this.PadBtn('ZL', NPAD_ZL, 16, 60, 56, 36, 15)
-      this.PadBtn('ZR', NPAD_ZR, 688, 60, 56, 36, 15)
-      // System
-      this.PadBtn('−', NPAD_MINUS, 290, 16, 44, 40, 20)
-      this.PadBtn('+', NPAD_PLUS, 380, 16, 44, 40, 20)
-      // Stick clicks & sprint (aligns the Android layout: 跑 / L3 / R3)
-      this.PadBtn('跑', NPAD_LSTICK, 40, 300, 48, 44, 16)
-      this.PadBtn('L3', NPAD_LSTICK, 16, 160, 40, 36, 13)
-      this.PadBtn('R3', NPAD_RSTICK, 700, 250, 40, 36, 13)
+      ForEach(PAD_GEOM, (g: PadGeom) => {
+        if (g.label !== '▲' && g.label !== '▼' && g.label !== '◀' && g.label !== '▶') {
+          this.PadBtn(g.label, this.padBit(g.label), g.x, g.y, g.w, g.h, this.padFs(g.label))
+        }
+      }, (g: PadGeom) => g.label)
       // D-pad (left cluster; setup toggle)
       if (this.showDpad) {
-        this.PadBtn('▲', NPAD_DUP, 124, 200, 44, 44, 18)
-        this.PadBtn('▼', NPAD_DDOWN, 124, 288, 44, 44, 18)
-        this.PadBtn('◀', NPAD_DLEFT, 76, 244, 44, 44, 18)
-        this.PadBtn('▶', NPAD_DRIGHT, 172, 244, 44, 44, 18)
+        ForEach(PAD_GEOM, (g: PadGeom) => {
+          if (g.label === '▲' || g.label === '▼' || g.label === '◀' || g.label === '▶') {
+            this.PadBtn(g.label, this.padBit(g.label), g.x, g.y, g.w, g.h, this.padFs(g.label))
+          }
+        }, (g: PadGeom) => g.label)
       }
       if (this.wheelOpen) {
         Stack() {
@@ -1414,8 +1472,43 @@ struct Index {
     this.loadSettings();
   }
 
+  // 安卓 dp(v)=round(v*scale)，scale=escala/100（默认 0.8）；1dp 规则永不消失。
+  private mdp(v: number): number {
+    const x = v * this.menuScale / 100;
+    return v > 0 ? Math.max(1, Math.round(x)) : Math.round(x);
+  }
+
+  // 安卓 text(sp)=sp*scale。
+  private msp(v: number): number {
+    return Math.round(v * this.menuScale / 100 * 10) / 10;
+  }
+
+  private async loadMenuScale(): Promise<void> {
+    if (this.ctx === null) return;
+    try {
+      const store = await preferences.getPreferences(this.ctx, 'menu');
+      const raw = await store.get('escala', '80') as string;
+      const n = Number(raw);
+      if (!Number.isNaN(n) && n >= 60 && n <= 130) this.menuScale = Math.round(n);
+    } catch (e) { /* ignore */ }
+  }
+
+  private async saveMenuScale(): Promise<void> {
+    if (this.ctx === null) return;
+    try {
+      const store = await preferences.getPreferences(this.ctx, 'menu');
+      await store.put('escala', '' + this.menuScale);
+      await store.flush();
+    } catch (e) { /* ignore */ }
+  }
+
   setIniValue(name: string, value: string): void {
-    try { mhrise.setIni(name, value); } catch (e) { /* ignore */ }
+    try {
+      mhrise.setIni(name, value);
+      console.info('[MHRisePanel] setIni ' + name + '=' + value);
+    } catch (e) {
+      console.error('[MHRisePanel] setIni threw: ' + JSON.stringify(e));
+    }
   }
 
   openSettings(): void {
@@ -1470,17 +1563,15 @@ struct Index {
 
   @Builder
   FlagRow(item: FlagItem) {
-    Column({ space: 2 }) {
+    Column() {
       Row() {
-        Text(item.label).fontSize(13).fontColor('#F0E4C8').layoutWeight(1)
+        Text(item.label).fontSize(this.msp(16)).fontColor('#F0E4C8').layoutWeight(1)
         if (this.helpFor(item.key).length > 0) {
           Text('?')
-            .fontSize(11)
-            .fontColor(this.helpKey === item.key ? '#E2B65C' : '#C49646')
-            .backgroundColor(this.helpKey === item.key ? '#66C49646' : '#552C1614')
-            .borderRadius(8)
-            .padding({ left: 5, right: 5, top: 1, bottom: 1 })
-            .margin({ right: 8 })
+            .fontSize(this.msp(15))
+            .fontColor('#E2B65C')
+            .fontWeight(FontWeight.Bold)
+            .padding({ left: this.mdp(6), right: this.mdp(6) })
             .onClick(() => { this.helpKey = this.helpKey === item.key ? '' : item.key; })
         }
         Toggle({ type: ToggleType.Switch, isOn: item.on })
@@ -1488,35 +1579,40 @@ struct Index {
           .onChange((v: boolean) => { if (v !== item.on) this.toggleFlag(item); })
       }
       .width('100%')
-      .height(34)
+      .padding({ left: this.mdp(14), right: this.mdp(8), top: this.mdp(10), bottom: this.mdp(10) })
       if (this.helpKey === item.key) {
         Text(this.helpFor(item.key))
-          .fontSize(10)
-          .fontColor('#C49646')
-          .opacity(0.9)
+          .fontSize(this.msp(13))
+          .fontColor('#B09C84')
           .width('100%')
+          .padding({ left: this.mdp(14), right: this.mdp(14), bottom: this.mdp(10) })
       }
     }
     .width('100%')
+    .margin({ top: this.mdp(4) })
+    .backgroundColor('#FF2C1614')
+    .borderRadius(this.mdp(2))
+    .borderWidth(this.mdp(1))
+    .borderColor('#C49646')
   }
 
   @Builder
   Chip(label: string, on: boolean, tap: () => void) {
     Text(label)
-      .fontSize(12)
-      .fontColor(on ? '#E2B65C' : '#C49646')
-      .backgroundColor(on ? '#66C49646' : '#552C1614')
-      .borderRadius(6)
-      .borderWidth(1)
+      .fontSize(this.msp(15))
+      .fontColor(on ? '#E2B65C' : '#F0E4C8')
+      .backgroundColor(on ? '#66C49646' : '#FF2C1614')
+      .borderRadius(this.mdp(2))
+      .borderWidth(this.mdp(1))
       .borderColor(on ? '#E2B65C' : '#C49646')
-      .padding({ left: 9, right: 9, top: 4, bottom: 4 })
+      .padding({ left: this.mdp(10), right: this.mdp(10), top: this.mdp(6), bottom: this.mdp(6) })
       .onClick(() => { tap(); })
   }
 
   @Builder
   RadioGroup(title: string, group: string, items: FlagItem[]) {
     Column({ space: 4 }) {
-      Text(title).fontSize(12).fontColor('#E2B65C').width('100%')
+      Text(title).fontSize(this.msp(15)).fontColor('#E2B65C').width('100%')
       Row({ space: 6 }) {
         this.Chip('默认', this.radioCurrent(group) === '', () => { this.pickRadio(group, ''); })
         ForEach(items, (o: FlagItem) => {
@@ -1530,7 +1626,7 @@ struct Index {
   @Builder
   ChoiceRow(title: string, key: string, values: ChoiceVal[]) {
     Column({ space: 4 }) {
-      Text(title).fontSize(12).fontColor('#E2B65C').width('100%')
+      Text(title).fontSize(this.msp(15)).fontColor('#E2B65C').width('100%')
       Row({ space: 6 }) {
         ForEach(values, (c: ChoiceVal) => {
           this.Chip(c.label, this.currentValue(key) === c.value,
@@ -1555,48 +1651,72 @@ struct Index {
 
   @Builder
   SettingsPanel() {
-    Row() {
-      // 左列：分类
-      Column({ space: 4 }) {
-        ForEach(SECTION_NAMES, (name: string, idx: number) => {
-          Text(name)
-            .fontSize(13)
-            .fontColor(this.settingsSection === idx ? '#E2B65C' : '#C49646')
-            .backgroundColor(this.settingsSection === idx ? '#663E2616' : '#552C1614')
-            .borderRadius(8)
-            .borderWidth(this.settingsSection === idx ? 2 : 1)
-            .borderColor('#C49646')
-            .padding({ left: 10, right: 8, top: 9, bottom: 9 })
-            .width('100%')
-            .onClick(() => {
-              this.settingsSection = idx;
-              this.restoreArmed = '';
-              this.restoreAllArmed = false;
-              this.helpKey = '';
-              if (idx === 5) this.loadHub();
-              else if (idx === 6) this.loadMods();
-              else if (idx === 7) this.loadSaves();
-              else if (idx === 8) { void this.loadPadPrefs(); void this.loadLayout(); }
-              else if (idx === 9) this.loadMapping();
-            })
-        }, (name: string) => name)
+    Column() {
+      // 顶部栏（安卓：padding 18/10/10/10；标题 22sp 金 SERIF 粗体；副标题 17sp 奶油；✕ 22sp 带 plate）
+      Row() {
+        Text('设置').fontSize(this.msp(22)).fontWeight(FontWeight.Bold).fontColor('#E2B65C')
+        Text('◆ ' + SECTION_NAMES[this.settingsSection])
+          .fontSize(this.msp(17)).fontColor('#F0E4C8').layoutWeight(1).margin({ left: this.mdp(8) })
+        Text('✕').fontSize(this.msp(22)).fontColor('#F0E4C8')
+          .padding({ left: this.mdp(14), right: this.mdp(14), top: this.mdp(4), bottom: this.mdp(4) })
+          .backgroundColor('#FF1A0C09').borderRadius(this.mdp(2))
+          .borderWidth(this.mdp(1)).borderColor('#C49646')
+          .onClick(() => { this.showSettings = false; })
       }
-      .width(104)
-      .alignItems(HorizontalAlign.Start)
+      .width('100%')
+      .padding({ left: this.mdp(18), right: this.mdp(10), top: this.mdp(10), bottom: this.mdp(10) })
+      // 红/绿双线（rule(RED,2) + rule(GREEN,1)）
+      Divider().color('#B0221E').strokeWidth(this.mdp(2)).width('100%')
+      Divider().color('#508E36').strokeWidth(this.mdp(1)).width('100%')
 
-      // 右侧：当前分类内容
-      Column() {
-        Row() {
-          Text('设置 ◆ ' + SECTION_NAMES[this.settingsSection])
-            .fontSize(15).fontWeight(FontWeight.Bold).fontColor('#E2B65C').layoutWeight(1)
-          Text('关闭').fontSize(13).fontColor('#C49646').onClick(() => { this.showSettings = false; })
+      Row() {
+        // 左列：分类（安卓：宽 176dp，padding 10/8/6/10，每项 topMargin 4）
+        Column({ space: this.mdp(4) }) {
+          ForEach(SECTION_NAMES, (name: string, idx: number) => {
+            Text(name)
+              .fontSize(this.msp(15))
+              .fontColor(this.settingsSection === idx ? '#E2B65C' : '#F0E4C8')
+              .backgroundColor(this.settingsSection === idx ? '#FF3E2616' : '#FF2C1614')
+              .borderRadius(this.mdp(2))
+              .borderWidth(this.mdp(this.settingsSection === idx ? 2 : 1))
+              .borderColor('#C49646')
+              .padding({ left: this.mdp(12), right: this.mdp(8), top: this.mdp(11), bottom: this.mdp(11) })
+              .width('100%')
+              .onClick(() => {
+                this.settingsSection = idx;
+                this.restoreArmed = '';
+                this.restoreAllArmed = false;
+                this.helpKey = '';
+                if (idx === 5) this.loadHub();
+                else if (idx === 6) this.loadMods();
+                else if (idx === 7) this.loadSaves();
+                else if (idx === 8) { void this.loadPadPrefs(); void this.loadLayout(); }
+                else if (idx === 9) this.loadMapping();
+              })
+          }, (name: string) => name)
         }
-        .width('100%')
-        .height(34)
+        .width(this.mdp(176))
+        .padding({ left: this.mdp(10), right: this.mdp(6), top: this.mdp(8), bottom: this.mdp(10) })
+        .alignItems(HorizontalAlign.Start)
 
-        Scroll() {
-          Column({ space: 8 }) {
+        // 分隔线 1dp
+        Divider().vertical(true).color('#C49646').strokeWidth(this.mdp(1)).height('100%')
+
+        // 右侧：当前分类内容（安卓：padding 12/6/12/12）
+        Column() {
+          Scroll() {
+            Column({ space: this.mdp(4) }) {
             if (this.settingsSection === 0) {
+              Row() {
+                Text('菜单大小 ' + this.menuScale + '%').fontSize(this.msp(16)).fontColor('#F0E4C8').layoutWeight(1)
+                Slider({ value: this.menuScale, min: 60, max: 130, step: 5, style: SliderStyle.OutSet })
+                  .width('52%')
+                  .selectedColor('#C49646')
+                  .onChange((v: number) => {
+                    this.menuScale = Math.round(v);
+                    void this.saveMenuScale();
+                  })
+              }.width('100%').height(this.mdp(40))
               Row({ space: 8 }) {
                 this.Chip(this.restoreAllArmed ? '再点一次恢复默认设置' : '恢复默认设置', this.restoreAllArmed,
                   () => { this.restoreAllDefaults(); })
@@ -1790,6 +1910,22 @@ struct Index {
                   })
               }.width('100%').height(36)
               Row() {
+                Text('滑动速度 ' + this.swipeSpeed + '%').fontSize(13).fontColor('#F0E4C8').layoutWeight(1)
+                Slider({ value: this.swipeSpeed, min: 25, max: 500, step: 25, style: SliderStyle.OutSet })
+                  .width('52%')
+                  .selectedColor('#C49646')
+                  .onChange((v: number) => {
+                    this.swipeSpeed = Math.round(v);
+                    this.padPref('swipe_speed', '' + this.swipeSpeed);
+                  })
+              }.width('100%').height(36)
+              Row() {
+                Text('按键滑动切换（滑到相邻键抬起即切）').fontSize(13).fontColor('#F0E4C8').layoutWeight(1)
+                Toggle({ type: ToggleType.Switch, isOn: this.slideSwitchOn })
+                  .selectedColor('#C49646')
+                  .onChange((v: boolean) => { this.slideSwitchOn = v; this.padPref('slide', v ? '1' : '0'); })
+              }.width('100%').height(34)
+              Row() {
                 Text('显示十字键').fontSize(13).fontColor('#F0E4C8').layoutWeight(1)
                 Toggle({ type: ToggleType.Switch, isOn: this.showDpad })
                   .selectedColor('#C49646')
@@ -1908,19 +2044,23 @@ struct Index {
               .fontSize(10).opacity(0.6).fontColor('#F0E4C8').width('100%')
           }
           .width('100%')
-          .padding({ bottom: 12 })
+            .padding({ bottom: this.mdp(12) })
+          }
+          .layoutWeight(1)
         }
         .layoutWeight(1)
+        .padding({ left: this.mdp(12), right: this.mdp(12), top: this.mdp(6), bottom: this.mdp(12) })
+        .alignItems(HorizontalAlign.Start)
       }
       .layoutWeight(1)
-      .alignItems(HorizontalAlign.Start)
     }
-    .width('96%')
-    .height('72%')
-    .padding(10)
+    // 安卓：宽 min(940dp, 屏宽*0.94)，高 屏高*0.92（panel 底 + 2dp 边框）
+    .width(this.mdp(940))
+    .constraintSize({ maxWidth: '94%' })
+    .height('92%')
     .backgroundColor('#F0201010')
-    .borderRadius(12)
-    .borderWidth(1.5)
+    .borderRadius(this.mdp(2))
+    .borderWidth(this.mdp(2))
     .borderColor('#C49646')
   }
 
@@ -1988,6 +2128,11 @@ struct Index {
       this.padDead = Number(dz);
       this.showDpad = dp !== '0';
       this.cameraSwipeOn = cs !== '0';
+      const ss = await store.get('swipe_speed', '100') as string;
+      const sl = await store.get('slide', '1') as string;
+      const ssn = Number(ss);
+      if (!Number.isNaN(ssn) && ssn >= 25 && ssn <= 500) this.swipeSpeed = Math.round(ssn);
+      this.slideSwitchOn = sl !== '0';
       this.vibLevel = Math.min(3, Math.max(0, Number(vb)));
       // 组合键：comboN=逗号分隔位号，combo_trigN=触发键标签（空=未挂）
       for (let i = 0; i < 8; i++) {
@@ -2029,9 +2174,10 @@ struct Index {
     if (h <= 0) return;
     const mx: number = x - f.lastX;
     const my: number = y - f.lastY;
+    const speed: number = this.swipeSpeed / 100;
     const eligible: boolean = this.camEligible();
     let mask: number = 0;
-    try { mask = mhrise.cameraSwipe(mx / h, -my / h, eligible) & 3; } catch (e) { /* native not loaded */ }
+    try { mask = mhrise.cameraSwipe(mx / h * speed, -my / h * speed, eligible) & 3; } catch (e) { /* native not loaded */ }
     f.axes = mask;
     const dt: number = Math.max(t - f.lastT, 4) / 1000;
     const gain: number = 2.0 / h;
@@ -2386,36 +2532,76 @@ struct Index {
 
   @Builder
   Launcher() {
-    Column({ space: 6 }) {
-      Text('正在准备游戏...').fontSize(20).fontWeight(FontWeight.Bold).fontColor('#E2B65C')
-      Text(this.gameDir.length > 0 ? this.gameDir : '(未选游戏目录)')
-        .fontSize(10).opacity(0.75).maxLines(2).width('92%')
-      Text('着色器缓存: ' + (this.shaderCacheInfo.length > 0 ? this.shaderCacheInfo : '...'))
-        .fontSize(12).fontColor('#C49646')
-      if (this.gameDirStatus.length > 0) {
-        Text(this.gameDirStatus).fontSize(11).fontColor('#C49646')
+    // 对齐安卓 SetupActivity：标题 20sp GOLD、副标题 14sp CREAM、状态 14sp GOLD、
+    // 按钮高 46dp（主按钮金框）、左右 padding 28dp（14*2）、面板色 WINE #26120E / PANEL #1A0C09。
+    Column() {
+      Column() {
+        Text('怪物猎人崛起 鸿蒙移植').fontSize(20).fontWeight(FontWeight.Bold).fontColor('#E2B65C')
+        Text('MHRise Relink · HarmonyOS')
+          .fontSize(12).fontColor('#F0E4C8').opacity(0.8).margin({ top: 2 })
       }
-      if (this.scanLines.length > 0) {
-        Text(this.scanLines).fontSize(10).fontColor('#C49646').opacity(0.85).width('92%')
-      }
-      Text(this.status).fontSize(10).opacity(0.6).maxLines(2).height(26).width('92%')
+      .width('100%')
+      .padding({ left: 28, right: 28, top: 14, bottom: 8 })
+      .alignItems(HorizontalAlign.Start)
 
-      Row({ space: 8 }) {
-        Button('选游戏目录').onClick(() => { this.pick(true); }).fontSize(12).height(34)
-        Button('选配置目录').onClick(() => { this.pick(false); }).fontSize(12).height(34)
-        Button('准备游戏着色器').onClick(() => { this.openShaderDlg(); }).fontSize(12).height(34)
+      Column() {
+        // 路径与状态区（安卓 row 面板：背景 ROW + 青铜 1dp 边 + 圆角 2）
+        Column() {
+          Text(this.gameDir.length > 0 ? this.gameDir : '(未选游戏目录)')
+            .fontSize(13).fontColor('#E2B65C').maxLines(2).width('100%')
+          Text('着色器缓存: ' + (this.shaderCacheInfo.length > 0 ? this.shaderCacheInfo : '...'))
+            .fontSize(12).fontColor('#C49646').margin({ top: 4 })
+          if (this.gameDirStatus.length > 0) {
+            Text(this.gameDirStatus).fontSize(12).fontColor('#C49646').margin({ top: 4 })
+          }
+          if (this.scanLines.length > 0) {
+            Text(this.scanLines).fontSize(11).fontColor('#C49646').opacity(0.85).margin({ top: 4 }).width('100%')
+          }
+        }
+        .width('100%')
+        .padding(14)
+        .backgroundColor('#FF2C1614')
+        .borderRadius(2)
+        .borderWidth(1)
+        .borderColor('#C49646')
+
+        Text(this.status).fontSize(14).fontColor('#E2B65C').maxLines(3).width('100%')
+          .margin({ top: 8, bottom: 4 })
+
+        // 按钮：安卓 action() —— 高 46dp、15sp、主按钮 GOLD 字金框、次按钮 CREAM
+        Row({ space: 10 }) {
+          Button('选择游戏文件夹').fontSize(15).height(46).fontColor('#E2B65C')
+            .backgroundColor('#FF1A0C09').borderWidth(2).borderColor('#C49646').borderRadius(2)
+            .onClick(() => { this.pick(true); })
+          Button('选择数据文件夹').fontSize(15).height(46).fontColor('#F0E4C8')
+            .backgroundColor('#FF1A0C09').borderWidth(1).borderColor('#C49646').borderRadius(2)
+            .onClick(() => { this.pick(false); })
+        }.width('100%')
+
+        Row({ space: 10 }) {
+          Button('准备游戏着色器').fontSize(15).height(46).fontColor('#F0E4C8')
+            .backgroundColor('#FF1A0C09').borderWidth(1).borderColor('#C49646').borderRadius(2)
+            .onClick(() => { this.openShaderDlg(); })
+          Button('进入游戏').fontSize(15).height(46).fontColor('#E2B65C')
+            .backgroundColor('#FF1A0C09').borderWidth(2).borderColor('#E2B65C').borderRadius(2)
+            .onClick(() => { this.enterGame(); })
+        }.width('100%').margin({ top: 10 })
+
+        Row({ space: 10 }) {
+          Button('停止').fontSize(15).height(46).fontColor('#F0E4C8')
+            .backgroundColor('#FF1A0C09').borderWidth(1).borderColor('#C49646').borderRadius(2)
+            .onClick(() => { mhrise.stopRuntime(); this.status = 'stopping'; })
+        }.width('100%').margin({ top: 10 })
       }
-      Row({ space: 8 }) {
-        Button('进入游戏').fontSize(15).height(42).backgroundColor('#C49646')
-          .onClick(() => { this.enterGame(); })
-        Button('停止').fontSize(12).height(38)
-          .onClick(() => { mhrise.stopRuntime(); this.status = 'stopping'; })
-      }
+      .width('100%')
+      .padding({ left: 28, right: 28, top: 0, bottom: 14 })
+      .layoutWeight(1)
+      .justifyContent(FlexAlign.Center)
+      .alignItems(HorizontalAlign.Start)
     }
     .width('100%')
     .height('100%')
-    .justifyContent(FlexAlign.Center)
-    .backgroundColor('#20141008')
+    .backgroundColor('#FF26120E')
   }
 
   // 着色器准备对话框（对齐 SetupActivity 的 shaderPack 准备步骤；进度为伪进度）

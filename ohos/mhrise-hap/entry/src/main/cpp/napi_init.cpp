@@ -609,11 +609,15 @@ napi_value SetIni(napi_env env, napi_callback_info info) {
     }
     if (!done && !value.empty()) lines.push_back(name + " = " + value);
     const std::string tmp = IniPath() + ".tmp";
+    bool wrote = false;
     if (FILE* f = fopen(tmp.c_str(), "w")) {
         for (const std::string& l : lines) fprintf(f, "%s\n", l.c_str());
         fclose(f);
-        rename(tmp.c_str(), IniPath().c_str());
+        wrote = rename(tmp.c_str(), IniPath().c_str()) == 0;
     }
+    LOGI("setIni %{public}s=%{public}s path=%{public}s wrote=%{public}s g_data_dir=%{public}s",
+         name.c_str(), value.c_str(), IniPath().c_str(), wrote ? "yes" : "NO",
+         g_data_dir.empty() ? "(empty)" : g_data_dir.c_str());
     const char* d = getenv("NIER_DATA");
     if (d) unlink((std::string(d) + "/" + name).c_str());
     napi_value out = nullptr;
