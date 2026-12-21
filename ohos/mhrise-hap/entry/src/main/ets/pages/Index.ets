@@ -1,6 +1,7 @@
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { common } from '@kit.AbilityKit';
 import { picker, fileIo as fs, fileUri, fileShare } from '@kit.CoreFileKit';
+import { window } from '@kit.ArkUI';
 import { preferences } from '@kit.ArkData';
 import mhrise from 'libmhrise.so';
 
@@ -71,7 +72,7 @@ interface ChoiceVal {
   label: string;
 }
 
-const SECTION_NAMES: string[] = ['显示', '图形', '帧生成', '性能', '调试', '多人', 'MOD', '存档'];
+const SECTION_NAMES: string[] = ['显示', '图形', '帧生成', '性能', '调试', '多人', 'MOD', '存档', '触控'];
 
 // 语义对齐安卓 SettingsMenu：inverted=true 即 no_* 族（键存在=关闭）。
 // group 相同的候选构成单选组（exclusive），''=默认全删行。
@@ -219,7 +220,14 @@ struct Index {
   @State private saveFiles: string[] = [];
   @State private saveSizes: string[] = [];
   @State private backups: string[] = [];
-  @State private restoreArmed: string = '';  // 'done/total' while the runtime warms pipelines
+  @State private restoreArmed: string = '';
+  // ---- 窗口与触控偏好 ----
+  @State private winCutout: boolean = true;
+  @State private winBars: boolean = false;
+  @State private padOpacity: number = 100;
+  @State private padScale: number = 100;
+  @State private padDead: number = 8;
+  @State private showDpad: boolean = true;  // 'done/total' while the runtime warms pipelines
 
   aboutToAppear(): void {
     this.ctx = getContext(this) as common.UIAbilityContext;
@@ -541,8 +549,19 @@ struct Index {
     let x = dx / r; let y = dy / r;
     const len = Math.sqrt(x * x + y * y);
     if (len > 1) { x /= len; y /= len; }
-    this.stickX = x; this.stickY = y;
-    try { mhrise.setStick(0, x, y); } catch (e) { /* ignore */ }
+    // Dead zone (setup section, 0-30%): rescale so the edge keeps reaching 1.0.
+    const dz = this.padDead / 100;
+    if (len > 0 && len < dz) {
+      this.stickX = 0; this.stickY = 0;
+      try { mhrise.setStick(0, 0, 0); } catch (e) { /* ignore */ }
+      return;
+    }
+    const span = 1 - dz;
+    this.stickX = Math.abs(x) > 0 ? (Math.abs(x) - dz * (Math.abs(x) / (len > 0 ? len : 1))) / span * (x < 0 ? -1 : 1) : 0;
+    this.stickY = Math.abs(y) > 0 ? (Math.abs(y) - dz * (Math.abs(y) / (len > 0 ? len : 1))) / span * (y < 0 ? -1 : 1) : 0;
+    if (this.stickX > 1) this.stickX = 1; else if (this.stickX < -1) this.stickX = -1;
+    if (this.stickY > 1) this.stickY = 1; else if (this.stickY < -1) this.stickY = -1;
+    try { mhrise.setStick(0, this.stickX, this.stickY); } catch (e) { /* ignore */ }
   }
 
   private releaseStick(): void {
@@ -653,14 +672,18 @@ struct Index {
       this.PadBtn('跑', NPAD_LSTICK, 40, 300, 48, 44, 16)
       this.PadBtn('L3', NPAD_LSTICK, 16, 160, 40, 36, 13)
       this.PadBtn('R3', NPAD_RSTICK, 700, 250, 40, 36, 13)
-      // D-pad (left cluster)
-      this.PadBtn('▲', NPAD_DUP, 124, 200, 44, 44, 18)
-      this.PadBtn('▼', NPAD_DDOWN, 124, 288, 44, 44, 18)
-      this.PadBtn('◀', NPAD_DLEFT, 76, 244, 44, 44, 18)
-      this.PadBtn('▶', NPAD_DRIGHT, 172, 244, 44, 44, 18)
+      // D-pad (left cluster; setup toggle)
+      if (this.showDpad) {
+        this.PadBtn('▲', NPAD_DUP, 124, 200, 44, 44, 18)
+        this.PadBtn('▼', NPAD_DDOWN, 124, 288, 44, 44, 18)
+        this.PadBtn('◀', NPAD_DLEFT, 76, 244, 44, 44, 18)
+        this.PadBtn('▶', NPAD_DRIGHT, 172, 244, 44, 44, 18)
+      }
     }
     .width('100%')
     .height('100%')
+    .opacity(this.padOpacity / 100)
+    .scale({ x: this.padScale / 100, y: this.padScale / 100, centerX: '50%', centerY: '50%' })
     .hitTestBehavior(HitTestMode.None)   // buttons still hit-test, the empty area passes through to XComponent
   }
 
@@ -912,6 +935,7 @@ struct Index {
               if (idx === 5) this.loadHub();
               else if (idx === 6) this.loadMods();
               else if (idx === 7) this.loadSaves();
+              else if (idx === 8) void this.loadPadPrefs();
             })
         }, (name: string) => name)
       }
@@ -938,6 +962,20 @@ struct Index {
               this.RadioGroup('帧率上限', 'fpscap', this.groupItems('fpscap'))
               this.ChoiceRow('画面滤镜', 'filter', FILTER_VALUES)
               this.ChoiceRow('滤镜强度', 'filter_strength', FILTER_STRENGTH)
+              Divider().color('#55C8A560')
+              Text('窗口').fontSize(12).fontColor('#FFDF9F').width('100%')
+              Row() {
+                Text('使用摄像头挖孔区域').fontSize(13).fontColor('#E8D8B0').layoutWeight(1)
+                Toggle({ type: ToggleType.Switch, isOn: this.winCutout })
+                  .selectedColor('#C8A560')
+                  .onChange((v: boolean) => { this.setWinCutout(v); })
+              }.width('100%').height(34)
+              Row() {
+                Text('显示系统栏').fontSize(13).fontColor('#E8D8B0').layoutWeight(1)
+                Toggle({ type: ToggleType.Switch, isOn: this.winBars })
+                  .selectedColor('#C8A560')
+                  .onChange((v: boolean) => { this.setWinBars(v); })
+              }.width('100%').height(34)
               Divider().color('#55C8A560')
               Text('性能监视').fontSize(12).fontColor('#FFDF9F').width('100%')
               ForEach(this.flagItems, (f: FlagItem) => {
@@ -1064,6 +1102,44 @@ struct Index {
                   this.Chip(this.restoreArmed === 'del:' + b ? '再点确认删' : '删', false, () => { this.deleteBackup(b); })
                 }.width('100%')
               }, (b: string) => b)
+            } else if (this.settingsSection === 8) {
+              Text('虚拟手柄（立即生效并保存）').fontSize(12).fontColor('#FFDF9F').width('100%')
+              Row() {
+                Text('不透明度 ' + this.padOpacity + '%').fontSize(13).fontColor('#E8D8B0').layoutWeight(1)
+                Slider({ value: this.padOpacity, min: 20, max: 100, step: 5, style: SliderStyle.OutSet })
+                  .width('52%')
+                  .selectedColor('#C8A560')
+                  .onChange((v: number) => {
+                    this.padOpacity = Math.round(v);
+                    this.padPref('opacidad', '' + this.padOpacity);
+                  })
+              }.width('100%').height(36)
+              Row() {
+                Text('整体大小 ' + this.padScale + '%').fontSize(13).fontColor('#E8D8B0').layoutWeight(1)
+                Slider({ value: this.padScale, min: 60, max: 160, step: 5, style: SliderStyle.OutSet })
+                  .width('52%')
+                  .selectedColor('#C8A560')
+                  .onChange((v: number) => {
+                    this.padScale = Math.round(v);
+                    this.padPref('tamano', '' + this.padScale);
+                  })
+              }.width('100%').height(36)
+              Row() {
+                Text('摇杆死区 ' + this.padDead + '%').fontSize(13).fontColor('#E8D8B0').layoutWeight(1)
+                Slider({ value: this.padDead, min: 0, max: 30, step: 1, style: SliderStyle.OutSet })
+                  .width('52%')
+                  .selectedColor('#C8A560')
+                  .onChange((v: number) => {
+                    this.padDead = Math.round(v);
+                    this.padPref('zona_tactil', '' + this.padDead);
+                  })
+              }.width('100%').height(36)
+              Row() {
+                Text('显示十字键').fontSize(13).fontColor('#E8D8B0').layoutWeight(1)
+                Toggle({ type: ToggleType.Switch, isOn: this.showDpad })
+                  .selectedColor('#C8A560')
+                  .onChange((v: boolean) => { this.showDpad = v; this.padPref('show_dpad', v ? '1' : '0'); })
+              }.width('100%').height(34)
             }
             Text('改动写入 mhr.ini，runtime 每秒轮询实时生效；标注"启动生效"的项下次启动读取。')
               .fontSize(10).opacity(0.6).fontColor('#E8D8B0').width('100%')
@@ -1083,6 +1159,62 @@ struct Index {
     .borderRadius(12)
     .borderWidth(1.5)
     .borderColor('#C8A560')
+  }
+
+  // ---- 窗口偏好（'window' store；EntryAbility 启动时读取应用）----
+  private async winPref(key: string, v: string): Promise<void> {
+    if (this.ctx === null) return;
+    try {
+      const store = await preferences.getPreferences(this.ctx, 'window');
+      await store.put(key, v);
+      await store.flush();
+    } catch (e) { /* ignore */ }
+  }
+
+  private async applyWindow(cutout: boolean, bars: boolean): Promise<void> {
+    if (this.ctx === null) return;
+    try {
+      const win = await window.getLastWindow(this.ctx);
+      await win.setWindowLayoutFullScreen(cutout);
+      await win.setWindowSystemBarEnable(bars ? ['status', 'navigation'] : []);
+    } catch (e) { /* ignore */ }
+  }
+
+  private setWinCutout(v: boolean): void {
+    this.winCutout = v;
+    this.winPref('win_cutout', v ? '1' : '0');
+    this.applyWindow(v, this.winBars);
+  }
+
+  private setWinBars(v: boolean): void {
+    this.winBars = v;
+    this.winPref('win_system_bars', v ? '1' : '0');
+    this.applyWindow(this.winCutout, v);
+  }
+
+  // ---- 触控偏好（'controles' store；对齐安卓 Controls.java 的可移植项）----
+  private async padPref(key: string, v: string): Promise<void> {
+    if (this.ctx === null) return;
+    try {
+      const store = await preferences.getPreferences(this.ctx, 'controles');
+      await store.put(key, v);
+      await store.flush();
+    } catch (e) { /* ignore */ }
+  }
+
+  private async loadPadPrefs(): Promise<void> {
+    if (this.ctx === null) return;
+    try {
+      const store = await preferences.getPreferences(this.ctx, 'controles');
+      const op = await store.get('opacidad', '100') as string;
+      const sc = await store.get('tamano', '100') as string;
+      const dz = await store.get('zona_tactil', '8') as string;
+      const dp = await store.get('show_dpad', '1') as string;
+      this.padOpacity = Number(op);
+      this.padScale = Number(sc);
+      this.padDead = Number(dz);
+      this.showDpad = dp !== '0';
+    } catch (e) { /* ignore */ }
   }
 
   // ---- 文件行读写（与安卓 SettingsMenu 的 lines()/writeLines() 同构）----
