@@ -271,11 +271,17 @@ const PAD_GEOM: PadGeom[] = [
   { label: 'L3', x: 19, y: 232, w: 30, h: 30 },
   { label: 'R3', x: 430, y: 302, w: 30, h: 30 },
   { label: '跑', x: 17, y: 159, w: 34, h: 34 },
-  { label: '▲', x: 180, y: 230, w: 36, h: 36 },
-  { label: '▼', x: 180, y: 290, w: 36, h: 36 },
-  { label: '◀', x: 150, y: 260, w: 36, h: 36 },
-  { label: '▶', x: 210, y: 260, w: 36, h: 36 }
+  { label: 'DPAD', x: 152, y: 232, w: 92, h: 92 }
 ];
+
+// ---- Glyphs.java 调色板（ARGB；alpha 与安卓 plate()/inkColor() 的整数除法一致）----
+const C_WINE_90: string = '#E54A1816';   // WINE 0xFF4A1816 * 9/10
+const C_DEEP: string = '#FF281010';
+const C_DEEP_70: string = '#B2281010';   // DEEP * 7/10（摇杆底盘）
+const C_BRONZE: string = '#FFC49646';
+const C_BRONZE_50: string = '#7FC49646'; // BRONZE / 2
+const C_BRONZE_75: string = '#BFC49646'; // BRONZE * 3/4
+const C_GOLD: string = '#FFE2B65C';
 
 // 触控手势参数（对齐安卓 touch.patch 的 layout1219 默认值）
 const SPRINT_DISTANCE: number = 170;  // 冲刺触发行程 %
@@ -354,6 +360,7 @@ struct Index {
   @State private padScale: number = 100;
   @State private padDead: number = 8;
   @State private showDpad: boolean = true;
+  @State private dpadDirs: number = 0;   // 十字键按下的臂位：bit0 上 1 下 2 左 3 右
   @State private mapValues: string[] = [];
   @State private editLayout: boolean = false;
   @State private layoutPos: LayoutPos[] = [];
@@ -707,10 +714,10 @@ struct Index {
 
   // ---- Virtual gamepad overlay (touch -> NnsdkInput buttons/sticks) ----
   // Left/right virtual sticks (x,y in -1..1); stick index 0=left, 1=right.
-  private leftStickDown: boolean = false;
-  private stickX: number = 0;
-  private stickY: number = 0;
-  private stickRadius: number = 53;   // HOME LSTICK r=0.15*352≈52.8
+  @State private leftStickDown: boolean = false;
+  @State private stickX: number = 0;
+  @State private stickY: number = 0;
+  private stickRadius: number = 52.8;   // HOME LSTICK r=0.15*352≈52.8
   private stickCenterX: number = 91;   // HOME LSTICK 中心 (0.12*760, 0.46*352)
   private stickCenterY: number = 162;
 
@@ -835,7 +842,7 @@ struct Index {
   // 触点落在哪个虚拟按键上（含布局编辑后的位置覆盖；摇杆不算）。
   private hitPad(px: number, py: number, skip: string): string {
     for (const g of PAD_GEOM) {
-      if (g.label === skip || g.label === '跑') continue;
+      if (g.label === skip || g.label === '跑' || g.label === 'DPAD') continue;
       const x = this.padX(g.label, g.x);
       const y = this.padY(g.label, g.y);
       const cx = x + g.w / 2;
@@ -1026,102 +1033,191 @@ struct Index {
   // 图形分类（语义对齐 Glyphs.java 的矢量绘制）：
   // face=圆盘+内环+字母（A/B/X/Y）；shoulder=胶囊圆角矩形（L/R）；
   // trigger=外侧单侧大圆角的扳机形（ZL/ZR）；small=小圆盘+符号（−/＋）；
-  // stickclick=小圆盘（L3/R3，Glyphs.small 的 L3/R3 变体）；dpad=方形箭头字；text=自定义键兜底。
+  // stickclick=小圆盘（L3/R3，Glyphs.small 的 L3/R3 变体）；text=自定义键兜底。
   private padShape(label: string): string {
     if (label === 'A' || label === 'B' || label === 'X' || label === 'Y') return 'face';
     if (label === 'L' || label === 'R') return 'shoulder';
     if (label === 'ZL' || label === 'ZR') return 'trigger';
     if (label === '−' || label === '+') return 'small';
     if (label === 'L3' || label === 'R3') return 'stickclick';
-    if (label === '▲' || label === '▼' || label === '◀' || label === '▶') return 'dpad';
     return 'text';
   }
 
-  // plate(pressed)：按下整体提亮成金（Glyphs GOLD），平时酒色 WINE 半透明（≈原 #7A2A1E1E 观感），编辑态青铜高亮。
+  // plate()：按下整体提亮成金（GOLD），平时酒色 WINE*0.9；编辑态青铜高亮。
   private plateFill(label: string): string {
-    if (this.padPressed(label)) return '#8AE2B65C';
+    if (this.padPressed(label)) return C_GOLD;
     if (this.editLayout) return '#99C49646';
-    return '#7A4A1816';
+    return C_WINE_90;
   }
 
-  // inkColor(pressed)：金底上换墨字（Glyphs DEEP），平时奶油字。
+  // inkColor()：按下换 DEEP，平时是金色（不是奶油色）。
   private padInk(label: string): string {
-    if (this.padPressed(label)) return '#281010';
-    if (this.editLayout) return '#E2B65C';
-    return '#F0E4C8';
+    if (this.padPressed(label)) return C_DEEP;
+    return C_GOLD;
   }
 
   private padStroke(label: string): string {
-    return this.editLayout ? '#E2B65C' : '#C49646';
+    return this.editLayout ? C_GOLD : C_BRONZE;
+  }
+
+  // ---- Glyphs.java 矢量路径（ArkUI Path.commands，局部坐标）----
+  // 扳机形：从内侧下角→外下圆角→外上→外上圆弧到顶→内上；lift=h*0.35（外侧抬起）。
+  private triggerPath(w: number, h: number, left: boolean): string {
+    const lift: number = h * 0.35;
+    const outer: number = left ? 0 : w;
+    const inner: number = left ? w : 0;
+    const dir: number = left ? 1 : -1;
+    let d: string = 'M' + this.pathNum(inner) + ' ' + this.pathNum(h + lift);
+    d += ' L' + this.pathNum(outer + dir * h * 0.45) + ' ' + this.pathNum(h + lift);
+    d += ' Q' + this.pathNum(outer) + ' ' + this.pathNum(h + lift) + ' ' + this.pathNum(outer) + ' ' + this.pathNum(h - h * 0.45 + lift);
+    d += ' L' + this.pathNum(outer) + ' ' + this.pathNum(h * 0.1 + lift);
+    d += ' Q' + this.pathNum(outer) + ' 0 ' + this.pathNum(outer + dir * w * 0.45) + ' ' + this.pathNum(lift * 0.6);
+    d += ' Q' + this.pathNum(inner - dir * w * 0.1) + ' ' + this.pathNum(lift) + ' ' + this.pathNum(inner) + ' ' + this.pathNum(h * 0.15 + lift);
+    return d + ' Z';
+  }
+
+  // 摇杆边缘 8 个小菱形（i*45°，位置 r*0.86，半对角 r*0.07）。
+  private stickTicks(r: number): string {
+    let d: string = '';
+    for (let i = 0; i < 8; i++) {
+      const a: number = Math.PI / 4 * i;
+      const mx: number = r + Math.cos(a) * r * 0.86;
+      const my: number = r + Math.sin(a) * r * 0.86;
+      const k: number = r * 0.07;
+      d += 'M' + this.pathNum(mx) + ' ' + this.pathNum(my - k) + ' L' + this.pathNum(mx + k) + ' ' + this.pathNum(my);
+      d += ' L' + this.pathNum(mx) + ' ' + this.pathNum(my + k) + ' L' + this.pathNum(mx - k) + ' ' + this.pathNum(my) + ' Z ';
+    }
+    return d;
+  }
+
+  private pathNum(v: number): string {
+    return (Math.round(v * 1000) / 1000).toString();
+  }
+
+  // 十字键外轮廓：arm=half*0.36 的十二点十字。
+  private dpadPath(half: number): string {
+    const arm: number = half * 0.36;
+    const c: number = half;
+    let d: string = 'M' + this.pathNum(c - arm) + ' 0 L' + this.pathNum(c + arm) + ' 0 L' + this.pathNum(c + arm) + ' ' + this.pathNum(c - arm);
+    d += ' L' + this.pathNum(c + half) + ' ' + this.pathNum(c - arm) + ' L' + this.pathNum(c + half) + ' ' + this.pathNum(c + arm);
+    d += ' L' + this.pathNum(c + arm) + ' ' + this.pathNum(c + arm) + ' L' + this.pathNum(c + arm) + ' ' + this.pathNum(c + half);
+    d += ' L' + this.pathNum(c - arm) + ' ' + this.pathNum(c + half) + ' L' + this.pathNum(c - arm) + ' ' + this.pathNum(c + arm);
+    d += ' L0 ' + this.pathNum(c + arm) + ' L0 ' + this.pathNum(c - arm) + ' L' + this.pathNum(c - arm) + ' ' + this.pathNum(c - arm);
+    return d + ' Z';
+  }
+
+  // 十字键单臂箭头三角形（dir: 0 上 1 下 2 左 3 右；tip=half*0.82, base=half*0.52, w=arm*0.62）。
+  private dpadArrowPath(half: number, dir: number): string {
+    const tip: number = half * 0.82;
+    const base: number = half * 0.52;
+    const w: number = half * 0.36 * 0.62;
+    const sx: number = dir === 2 ? -1 : dir === 3 ? 1 : 0;
+    const sy: number = dir === 0 ? -1 : dir === 1 ? 1 : 0;
+    const x1: number = half + sx * tip;
+    const y1: number = half + sy * tip;
+    const x2: number = half + sx * base + sy * w;
+    const y2: number = half + sy * base + sx * w;
+    const x3: number = half + sx * base - sy * w;
+    const y3: number = half + sy * base - sx * w;
+    return 'M' + this.pathNum(x1) + ' ' + this.pathNum(y1) + ' L' + this.pathNum(x2) + ' ' + this.pathNum(y2)
+      + ' L' + this.pathNum(x3) + ' ' + this.pathNum(y3) + ' Z';
+  }
+
+  private knobOffX(): number {
+    return this.stickX * (this.stickRadius - this.stickRadius * 0.42 * 0.6);
+  }
+
+  private knobOffY(): number {
+    return this.stickY * (this.stickRadius - this.stickRadius * 0.42 * 0.6);
   }
 
   @Builder
   PadBtn(label: string, bit: number, x: number, y: number, w: number, h: number, fs: number) {
     Stack() {
       if (this.padShape(label) === 'face') {
-        // Glyphs.face：圆盘 + 青铜细内环（0.82r，半透明）+ 中心字母
+        // Glyphs.face：圆盘 + 内环（0.82r，BRONZE 半透明）+ 字母
         Circle({ width: w, height: w })
           .fill(this.plateFill(label))
           .stroke(this.padStroke(label))
-          .strokeWidth(2)
+          .strokeWidth(w / 2 * 0.07)
         Circle({ width: w * 0.82, height: w * 0.82 })
           .fill('#00000000')
-          .stroke('#59C49646')
-          .strokeWidth(1)
+          .stroke(C_BRONZE_50)
+          .strokeWidth(w / 2 * 0.025)
         Text(label)
-          .fontSize(fs)
+          .fontSize(w / 2 * 1.05)
           .fontColor(this.padInk(label))
           .textAlign(TextAlign.Center)
-      } else if (this.padShape(label) === 'small' || this.padShape(label) === 'stickclick') {
-        // Glyphs.small：小圆盘 + 符号/字母
-        Circle({ width: h, height: h })
+          .hitTestBehavior(HitTestMode.None)
+      } else if (this.padShape(label) === 'shoulder') {
+        // Glyphs.shoulder：胶囊 w×0.9r（h 即 0.9r），描边 h*0.08，字高 h*0.62
+        Rect({ width: w, height: h })
+          .radius(h / 2)
           .fill(this.plateFill(label))
           .stroke(this.padStroke(label))
-          .strokeWidth(1.5)
+          .strokeWidth(h * 0.08)
         Text(label)
-          .fontSize(fs)
+          .fontSize(h * 0.62)
           .fontColor(this.padInk(label))
           .textAlign(TextAlign.Center)
+          .hitTestBehavior(HitTestMode.None)
       } else if (this.padShape(label) === 'trigger') {
-        // Glyphs.shoulder(trigger)：扳机形——外侧顶角大圆角近似（ZL 外侧在左，ZR 在右）
+        // Glyphs.shoulder(trigger)：外侧抬起 h*0.35 的扳机形（ZL 外侧在左、ZR 外侧在右）
+        Path({ width: w, height: h * 1.35 }).commands(this.triggerPath(w, h, label === 'ZL'))
+          .fill(this.plateFill(label))
+          .stroke(this.padStroke(label))
+          .strokeWidth(h * 0.08)
+          .position({ x: 0, y: -h * 0.35 })
         Text(label)
-          .fontSize(fs)
+          .fontSize(h * 0.62)
           .fontColor(this.padInk(label))
           .textAlign(TextAlign.Center)
-          .width(w)
-          .height(h)
-          .backgroundColor(this.plateFill(label))
-          .borderWidth(1.5)
-          .borderColor(this.padStroke(label))
-          .borderRadius(label === 'ZL'
-            ? { topLeft: 16, topRight: 4, bottomLeft: 6, bottomRight: 4 }
-            : { topLeft: 4, topRight: 16, bottomLeft: 4, bottomRight: 6 })
-      } else if (this.padShape(label) === 'shoulder') {
-        // Glyphs.shoulder(非 trigger)：胶囊（圆角 = h/2）
+          .translate({ y: h * 0.05 })
+          .hitTestBehavior(HitTestMode.None)
+      } else if (this.padShape(label) === 'small') {
+        // Glyphs.small：圆盘 + −/＋ 横竖杠（bar=r*0.5, thick=r*0.16）
+        Circle({ width: w, height: w })
+          .fill(this.plateFill(label))
+          .stroke(this.padStroke(label))
+          .strokeWidth(w / 2 * 0.09)
+        if (label === '−') {
+          Rect({ width: w / 2, height: w / 2 * 0.16 })
+            .radius(w / 2 * 0.08)
+            .fill(this.padInk(label))
+        } else if (label === '+') {
+          Rect({ width: w / 2, height: w / 2 * 0.16 })
+            .radius(w / 2 * 0.08)
+            .fill(this.padInk(label))
+          Rect({ width: w / 2 * 0.16, height: w / 2 })
+            .radius(w / 2 * 0.08)
+            .fill(this.padInk(label))
+        }
+      } else if (this.padShape(label) === 'stickclick') {
+        // Glyphs.small(L3/R3)：摇杆俯视——外圈 0.8r + 上移 0.22r 的 0.36r 圆 + 0.14r 实心 + 下方文字
+        Circle({ width: w, height: w })
+          .fill(this.plateFill(label))
+          .stroke(this.padStroke(label))
+          .strokeWidth(w / 2 * 0.09)
+        Circle({ width: w * 0.8, height: w * 0.8 })
+          .fill('#00000000')
+          .stroke(this.padInk(label))
+          .strokeWidth(w / 2 * 0.08)
+        Circle({ width: w * 0.36, height: w * 0.36 })
+          .fill('#00000000')
+          .stroke(this.padInk(label))
+          .strokeWidth(w / 2 * 0.08)
+          .translate({ y: -w / 2 * 0.22 })
+        Circle({ width: w * 0.14, height: w * 0.14 })
+          .fill(this.padInk(label))
+          .translate({ y: -w / 2 * 0.22 })
         Text(label)
-          .fontSize(fs)
+          .fontSize(w / 2 * 0.46)
           .fontColor(this.padInk(label))
           .textAlign(TextAlign.Center)
-          .width(w)
-          .height(h)
-          .backgroundColor(this.plateFill(label))
-          .borderWidth(1.5)
-          .borderColor(this.padStroke(label))
-          .borderRadius(h / 2)
-      } else if (this.padShape(label) === 'dpad') {
-        // Glyphs.dpad 单臂：方形箭头字
-        Text(label)
-          .fontSize(fs)
-          .fontColor(this.padInk(label))
-          .textAlign(TextAlign.Center)
-          .width(w)
-          .height(h)
-          .backgroundColor(this.plateFill(label))
-          .borderWidth(1.5)
-          .borderColor(this.padStroke(label))
-          .borderRadius(10)
+          .translate({ y: w / 2 * 0.45 })
+          .hitTestBehavior(HitTestMode.None)
       } else {
-        // 自定义键（跑等）：保持原有圆角矩形
+        // 自定义键（跑等）：圆角矩形
         Text(label)
           .fontSize(fs)
           .fontColor(this.padInk(label))
@@ -1213,15 +1309,35 @@ struct Index {
 
   @Builder
   StickBase() {
-    // Left virtual stick: outer ring + inner knob. 按压时外环与钮提亮（Glyphs.stick 的 held 高亮）。
+    // Glyphs.stick：DEEP*0.7 底盘 + 外圈 + 内圈 + 8 方向菱形刻度 + 跟随手指的旋钮（按下高亮 GOLD）
     Stack() {
-      Circle({ width: 106, height: 106 }).fill('#33FFFFFF')
-        .stroke(this.leftStickDown ? '#E2B65C' : '#99C49646').strokeWidth(2)
-      Circle({ width: 35, height: 35 }).fill(this.leftStickDown ? '#E2B65C' : '#CCE8D8B0')
-        .translate({ x: this.stickX * this.stickRadius, y: this.stickY * this.stickRadius })
+      Circle({ width: this.stickRadius * 2, height: this.stickRadius * 2 })
+        .fill(C_DEEP_70)
+        .stroke(C_BRONZE)
+        .strokeWidth(this.stickRadius * 0.035)
+      Circle({ width: this.stickRadius * 1.4, height: this.stickRadius * 1.4 })
+        .fill('#00000000')
+        .stroke(C_BRONZE_50)
+        .strokeWidth(this.stickRadius * 0.015)
+      Path({ width: this.stickRadius * 2, height: this.stickRadius * 2 }).commands(this.stickTicks(this.stickRadius))
+        .fill(C_BRONZE_75)
+      Circle({ width: this.stickRadius * 0.84, height: this.stickRadius * 0.84 })
+        .fill(this.leftStickDown ? C_GOLD : C_WINE_90)
+        .stroke(C_BRONZE)
+        .strokeWidth(this.stickRadius * 0.042)
+        .translate({ x: this.knobOffX(), y: this.knobOffY() })
+      Circle({ width: this.stickRadius * 0.84 * 0.62, height: this.stickRadius * 0.84 * 0.62 })
+        .fill('#00000000')
+        .stroke(this.leftStickDown ? C_DEEP : C_GOLD)
+        .strokeWidth(this.stickRadius * 0.0252)
+        .translate({ x: this.knobOffX(), y: this.knobOffY() })
+      Circle({ width: this.stickRadius * 0.84 * 0.12, height: this.stickRadius * 0.84 * 0.12 })
+        .fill(this.leftStickDown ? C_DEEP : C_GOLD)
+        .translate({ x: this.knobOffX(), y: this.knobOffY() })
     }
-    .width(106).height(106)
-    .position({ x: this.stickCenterX - 53, y: this.stickCenterY - 53 })
+    .width(this.stickRadius * 2)
+    .height(this.stickRadius * 2)
+    .position({ x: this.stickCenterX - this.stickRadius, y: this.stickCenterY - this.stickRadius })
     .onTouch((e: TouchEvent) => {
       const t = e.touches[0];
       if (t === undefined) return;
@@ -1235,6 +1351,116 @@ struct Index {
         this.releaseStick();
       }
     })
+  }
+
+  // 十字键整体控件（Glyphs.dpad）：十字 plate + 四臂金色按下块 + 四个箭头 + 中心点。
+  @Builder
+  DpadView() {
+    Stack() {
+      Path({ width: this.dpadR() * 2, height: this.dpadR() * 2 }).commands(this.dpadPath(this.dpadR()))
+        .fill(this.editLayout ? '#99C49646' : C_WINE_90)
+      if ((this.dpadDirs & 1) !== 0) {
+        Rect({ width: this.dpadR() * 0.72, height: this.dpadR() * 0.64 })
+          .fill(C_GOLD)
+          .position({ x: this.dpadR() * 0.64, y: 0 })
+      }
+      if ((this.dpadDirs & 2) !== 0) {
+        Rect({ width: this.dpadR() * 0.72, height: this.dpadR() * 0.64 })
+          .fill(C_GOLD)
+          .position({ x: this.dpadR() * 0.64, y: this.dpadR() * 1.36 })
+      }
+      if ((this.dpadDirs & 4) !== 0) {
+        Rect({ width: this.dpadR() * 0.64, height: this.dpadR() * 0.72 })
+          .fill(C_GOLD)
+          .position({ x: 0, y: this.dpadR() * 0.64 })
+      }
+      if ((this.dpadDirs & 8) !== 0) {
+        Rect({ width: this.dpadR() * 0.64, height: this.dpadR() * 0.72 })
+          .fill(C_GOLD)
+          .position({ x: this.dpadR() * 1.36, y: this.dpadR() * 0.64 })
+      }
+      Path({ width: this.dpadR() * 2, height: this.dpadR() * 2 }).commands(this.dpadPath(this.dpadR()))
+        .fill('#00000000')
+        .stroke(this.editLayout ? C_GOLD : C_BRONZE)
+        .strokeWidth(this.dpadR() * 0.05)
+      Path({ width: this.dpadR() * 2, height: this.dpadR() * 2 }).commands(this.dpadArrowPath(this.dpadR(), 0))
+        .fill(this.dpadInk(0))
+      Path({ width: this.dpadR() * 2, height: this.dpadR() * 2 }).commands(this.dpadArrowPath(this.dpadR(), 1))
+        .fill(this.dpadInk(1))
+      Path({ width: this.dpadR() * 2, height: this.dpadR() * 2 }).commands(this.dpadArrowPath(this.dpadR(), 2))
+        .fill(this.dpadInk(2))
+      Path({ width: this.dpadR() * 2, height: this.dpadR() * 2 }).commands(this.dpadArrowPath(this.dpadR(), 3))
+        .fill(this.dpadInk(3))
+      Circle({ width: this.dpadR() * 0.252, height: this.dpadR() * 0.252 })
+        .fill(C_BRONZE)
+    }
+    .width(this.dpadR() * 2)
+    .height(this.dpadR() * 2)
+    .position({ x: this.padX('DPAD', this.padGeom('DPAD').x), y: this.padY('DPAD', this.padGeom('DPAD').y) })
+    .onTouch((e: TouchEvent) => {
+      if (this.editLayout) {
+        if (e.type === TouchType.Down) {
+          this.dragLastX = e.touches[0].x;
+          this.dragLastY = e.touches[0].y;
+        } else if (e.type === TouchType.Move) {
+          const dx = e.touches[0].x - this.dragLastX;
+          const dy = e.touches[0].y - this.dragLastY;
+          this.dragLastX = e.touches[0].x;
+          this.dragLastY = e.touches[0].y;
+          this.movePad('DPAD', this.padX('DPAD', this.padGeom('DPAD').x) + dx,
+            this.padY('DPAD', this.padGeom('DPAD').y) + dy);
+        }
+        return;
+      }
+      const t = e.touches[0];
+      if (t === undefined) return;
+      if (e.type === TouchType.Down || e.type === TouchType.Move) {
+        this.dpadApply(this.dpadDirsAt(t.x, t.y));
+      } else if (e.type === TouchType.Up || e.type === TouchType.Cancel) {
+        this.dpadApply(0);
+      }
+    })
+  }
+
+  private dpadR(): number {
+    return this.padGeom('DPAD').w / 2;
+  }
+
+  // 触点 → 手臂位（bit0 上 1 下 2 左 3 右）；中心 arm*0.35 内无方向，其余按 45° 扇区（斜向同时两臂）。
+  private dpadDirsAt(px: number, py: number): number {
+    const half: number = this.dpadR();
+    const arm: number = half * 0.36;
+    const dx: number = px - half;
+    const dy: number = py - half;
+    if (Math.sqrt(dx * dx + dy * dy) < arm * 0.35) return 0;
+    const a: number = Math.atan2(dy, dx) * 180 / Math.PI;
+    const sector: number = Math.floor(((a + 360 + 22.5) % 360) / 45);
+    if (sector === 0) return 8;
+    if (sector === 1) return 8 | 2;
+    if (sector === 2) return 2;
+    if (sector === 3) return 4 | 2;
+    if (sector === 4) return 4;
+    if (sector === 5) return 4 | 1;
+    if (sector === 6) return 1;
+    return 8 | 1;
+  }
+
+  private dpadInk(dir: number): string {
+    return (this.dpadDirs & (1 << dir)) !== 0 ? C_DEEP : C_GOLD;
+  }
+
+  private dpadApply(dirs: number): void {
+    const prev: number = this.dpadDirs;
+    if (prev === dirs) return;
+    if ((prev & 1) !== 0 && (dirs & 1) === 0) this.release(NPAD_DUP);
+    if ((prev & 2) !== 0 && (dirs & 2) === 0) this.release(NPAD_DDOWN);
+    if ((prev & 4) !== 0 && (dirs & 4) === 0) this.release(NPAD_DLEFT);
+    if ((prev & 8) !== 0 && (dirs & 8) === 0) this.release(NPAD_DRIGHT);
+    if ((dirs & 1) !== 0 && (prev & 1) === 0) this.press(NPAD_DUP);
+    if ((dirs & 2) !== 0 && (prev & 2) === 0) this.press(NPAD_DDOWN);
+    if ((dirs & 4) !== 0 && (prev & 4) === 0) this.press(NPAD_DLEFT);
+    if ((dirs & 8) !== 0 && (prev & 8) === 0) this.press(NPAD_DRIGHT);
+    this.dpadDirs = dirs;
   }
 
   private padBit(label: string): number {
@@ -1274,17 +1500,13 @@ struct Index {
     Stack() {
       this.StickBase()
       ForEach(PAD_GEOM, (g: PadGeom) => {
-        if (g.label !== '▲' && g.label !== '▼' && g.label !== '◀' && g.label !== '▶') {
+        if (g.label !== 'DPAD') {
           this.PadBtn(g.label, this.padBit(g.label), g.x, g.y, g.w, g.h, this.padFs(g.label))
         }
       }, (g: PadGeom) => g.label)
-      // D-pad (left cluster; setup toggle)
+      // 十字键是一个整体控件（Glyphs.dpad），不是四个按钮
       if (this.showDpad) {
-        ForEach(PAD_GEOM, (g: PadGeom) => {
-          if (g.label === '▲' || g.label === '▼' || g.label === '◀' || g.label === '▶') {
-            this.PadBtn(g.label, this.padBit(g.label), g.x, g.y, g.w, g.h, this.padFs(g.label))
-          }
-        }, (g: PadGeom) => g.label)
+        this.DpadView()
       }
       // 安卓 DPAD_TOGGLE（屏幕上小黄圆「D-pad ±」）：切换十字键显示
       Text('D-pad ±')
@@ -1293,7 +1515,11 @@ struct Index {
         .backgroundColor('#7A4A1816')
         .borderRadius(14).borderWidth(1).borderColor('#C49646')
         .position({ x: 200, y: 196 })
-        .onClick(() => { this.showDpad = !this.showDpad; this.padPref('show_dpad', this.showDpad ? '1' : '0'); })
+        .onClick(() => {
+          this.dpadApply(0);
+          this.showDpad = !this.showDpad;
+          this.padPref('show_dpad', this.showDpad ? '1' : '0');
+        })
       if (this.wheelOpen) {
         Stack() {
           Circle({ width: WHEEL_RING * 2, height: WHEEL_RING * 2 })
@@ -2016,7 +2242,11 @@ struct Index {
                 Text('显示十字键').fontSize(13).fontColor('#F0E4C8').layoutWeight(1)
                 Toggle({ type: ToggleType.Switch, isOn: this.showDpad })
                   .selectedColor('#C49646')
-                  .onChange((v: boolean) => { this.showDpad = v; this.padPref('show_dpad', v ? '1' : '0'); })
+                  .onChange((v: boolean) => {
+                    if (!v) this.dpadApply(0);
+                    this.showDpad = v;
+                    this.padPref('show_dpad', v ? '1' : '0');
+                  })
               }.width('100%').height(34)
               Row({ space: 6 }) {
                 Text('震动反馈').fontSize(13).fontColor('#F0E4C8').layoutWeight(1)
