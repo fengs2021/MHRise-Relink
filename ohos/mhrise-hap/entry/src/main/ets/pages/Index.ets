@@ -11,24 +11,26 @@ const K_GAME_URI: string = 'game_uri';
 const K_CFG_DIR: string = 'cfg_dir';
 const K_CFG_URI: string = 'cfg_uri';
 
-// MHRise NpadButton bits (from runtime/src/nnsdk/host.h / nn::hid): A=0,B=1,X=2,Y=3,
-// L=4,R=5,ZL=6,ZR=7, Minus=8, Plus=9, LStick=10, RStick=11, DLeft=12, DRight=13, DUp=14, DDown=15.
+// MHRise NpadButton bits — authoritative layout from runtime android_main.cpp /
+// napi_init.cpp: A=0,B=1,X=2,Y=3, L3(左摇杆按下)=4, R3(右摇杆按下)=5, L=6, R=7,
+// ZL=8, ZR=9, ＋=10, −=11, 十字←12 ↑13 →14 ↓15. (The old table here had the
+// shoulder/± /stick-click bits shuffled: pressing ZR sent R, ＋ sent ZR, …)
 const NPAD_A: number = 0;
 const NPAD_B: number = 1;
 const NPAD_X: number = 2;
 const NPAD_Y: number = 3;
-const NPAD_PLUS: number = 9;
-const NPAD_MINUS: number = 8;
-const NPAD_DUP: number = 14;
-const NPAD_DDOWN: number = 15;
+const NPAD_LSTICK: number = 4;
+const NPAD_RSTICK: number = 5;
+const NPAD_L: number = 6;
+const NPAD_R: number = 7;
+const NPAD_ZL: number = 8;
+const NPAD_ZR: number = 9;
+const NPAD_PLUS: number = 10;
+const NPAD_MINUS: number = 11;
 const NPAD_DLEFT: number = 12;
-const NPAD_DRIGHT: number = 13;
-const NPAD_L: number = 4;
-const NPAD_R: number = 5;
-const NPAD_ZL: number = 6;
-const NPAD_ZR: number = 7;
-const NPAD_LSTICK: number = 10;
-const NPAD_RSTICK: number = 11;
+const NPAD_DUP: number = 13;
+const NPAD_DRIGHT: number = 14;
+const NPAD_DDOWN: number = 15;
 
 interface Opt {
   tag: string;
@@ -72,7 +74,7 @@ interface ChoiceVal {
   label: string;
 }
 
-const SECTION_NAMES: string[] = ['显示', '图形', '帧生成', '性能', '调试', '多人', 'MOD', '存档', '触控'];
+const SECTION_NAMES: string[] = ['显示', '图形', '帧生成', '性能', '调试', '多人', 'MOD', '存档', '触控', '手柄'];
 
 // 语义对齐安卓 SettingsMenu：inverted=true 即 no_* 族（键存在=关闭）。
 // group 相同的候选构成单选组（exclusive），''=默认全删行。
@@ -182,6 +184,27 @@ const FILTER_STRENGTH: ChoiceVal[] = [
   { value: '100', label: '强' }
 ];
 
+interface MapTarget {
+  v: string;
+  label: string;
+}
+// 目标位：与 NPAD_* 常数同表（0..15）；'' = 跟随默认，off = 停用该实体键。
+const MAP_TARGETS: MapTarget[] = [
+  { v: '', label: '默认' },
+  { v: '0', label: 'A' }, { v: '1', label: 'B' }, { v: '2', label: 'X' }, { v: '3', label: 'Y' },
+  { v: '4', label: 'L3' }, { v: '5', label: 'R3' }, { v: '6', label: 'L' }, { v: '7', label: 'R' },
+  { v: '8', label: 'ZL' }, { v: '9', label: 'ZR' }, { v: '10', label: '＋' }, { v: '11', label: '−' },
+  { v: '12', label: '←' }, { v: '13', label: '↑' }, { v: '14', label: '→' }, { v: '15', label: '↓' },
+  { v: 'off', label: '关闭' }
+];
+const MAP_PHYS: MapTarget[] = [
+  { v: 'A', label: 'A' }, { v: 'B', label: 'B' }, { v: 'X', label: 'X' }, { v: 'Y', label: 'Y' },
+  { v: 'L', label: 'L' }, { v: 'R', label: 'R' }, { v: 'ZL', label: 'ZL' }, { v: 'ZR', label: 'ZR' },
+  { v: 'PLUS', label: '＋' }, { v: 'MINUS', label: '−' },
+  { v: 'LEFT', label: '十字←' }, { v: 'UP', label: '十字↑' }, { v: 'RIGHT', label: '十字→' }, { v: 'DOWN', label: '十字↓' },
+  { v: 'STICK_L', label: 'L3（左摇杆按下）' }, { v: 'STICK_R', label: 'R3（右摇杆按下）' }
+];
+
 @Entry
 @Component
 struct Index {
@@ -227,7 +250,8 @@ struct Index {
   @State private padOpacity: number = 100;
   @State private padScale: number = 100;
   @State private padDead: number = 8;
-  @State private showDpad: boolean = true;  // 'done/total' while the runtime warms pipelines
+  @State private showDpad: boolean = true;
+  @State private mapValues: string[] = [];  // 'done/total' while the runtime warms pipelines
 
   aboutToAppear(): void {
     this.ctx = getContext(this) as common.UIAbilityContext;
@@ -936,6 +960,7 @@ struct Index {
               else if (idx === 6) this.loadMods();
               else if (idx === 7) this.loadSaves();
               else if (idx === 8) void this.loadPadPrefs();
+              else if (idx === 9) this.loadMapping();
             })
         }, (name: string) => name)
       }
@@ -1140,6 +1165,24 @@ struct Index {
                   .selectedColor('#C8A560')
                   .onChange((v: boolean) => { this.showDpad = v; this.padPref('show_dpad', v ? '1' : '0'); })
               }.width('100%').height(34)
+            } else if (this.settingsSection === 9) {
+              Text('实体手柄映射：点目标键循环切换（默认 → A → B → … → 关闭）。写入 mhr.ini，下次游戏启动时生效。')
+                .fontSize(11).opacity(0.8).fontColor('#C8A560').width('100%')
+              ForEach(MAP_PHYS, (p: MapTarget, idx: number) => {
+                Row({ space: 6 }) {
+                  Text(p.label).fontSize(12).fontColor('#E8D8B0').layoutWeight(1).maxLines(1)
+                  this.Chip(this.mapTargetLabel(this.mapValues[idx] === undefined ? '' : this.mapValues[idx]),
+                    (this.mapValues[idx] === undefined ? '' : this.mapValues[idx]) !== '', () => { this.cycleMap(idx); })
+                }.width('100%')
+              }, (p: MapTarget) => p.v)
+              Row({ space: 6 }) {
+                this.Chip('全部恢复默认', false, () => {
+                  for (let i = 0; i < MAP_PHYS.length; i++) {
+                    try { mhrise.setIni('map_' + MAP_PHYS[i].v, ''); } catch (e0) { /* ignore */ }
+                  }
+                  this.loadMapping();
+                })
+              }.width('100%')
             }
             Text('改动写入 mhr.ini，runtime 每秒轮询实时生效；标注"启动生效"的项下次启动读取。')
               .fontSize(10).opacity(0.6).fontColor('#E8D8B0').width('100%')
@@ -1215,6 +1258,37 @@ struct Index {
       this.padDead = Number(dz);
       this.showDpad = dp !== '0';
     } catch (e) { /* ignore */ }
+  }
+
+  // ---- 实体手柄映射（mhr.ini map_<键>；native GpButton 启动时读取）----
+  mapTargetLabel(v: string): string {
+    for (const t of MAP_TARGETS) {
+      if (t.v === v) return t.label;
+    }
+    return v.length > 0 ? v : '默认';
+  }
+
+  loadMapping(): void {
+    const out: string[] = [];
+    for (const p of MAP_PHYS) {
+      let v = '';
+      try { v = mhrise.getIni('map_' + p.v); } catch (e) { /* ignore */ }
+      out.push(v);
+    }
+    this.mapValues = out;
+  }
+
+  cycleMap(idx: number): void {
+    const cur = this.mapValues[idx];
+    let at = 0;
+    for (let i = 0; i < MAP_TARGETS.length; i++) {
+      if (MAP_TARGETS[i].v === cur) { at = i; break; }
+    }
+    const next = MAP_TARGETS[(at + 1) % MAP_TARGETS.length];
+    try { mhrise.setIni('map_' + MAP_PHYS[idx].v, next.v); } catch (e) { /* ignore */ }
+    const out = this.mapValues.slice();
+    out[idx] = next.v;
+    this.mapValues = out;
   }
 
   // ---- 文件行读写（与安卓 SettingsMenu 的 lines()/writeLines() 同构）----

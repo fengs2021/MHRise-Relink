@@ -693,7 +693,54 @@ GckActionGet gp_action = nullptr;   // DOWN=0, UP=1
 GckSourceGet gp_source = nullptr;   // LEFT_THUMBSTICK=1, RIGHT_THUMBSTICK=2
 GckAxisGet gp_axis_x = nullptr, gp_axis_y = nullptr, gp_axis_z = nullptr, gp_axis_rz = nullptr;
 
+// Button remapping (SettingsMenu's Controller section): mhr.ini "map_<NAME>" holds
+// the target NpadButton bit index, or "off". Loaded once, on the first event.
+struct GpMapEntry { uint64_t from; uint64_t to; };
+GpMapEntry g_gp_map[16] = {};
+bool g_gp_map_ready = false;
+
+void GpMapLoad() {
+    const uint64_t defs[16] = {NPAD_A, NPAD_B, NPAD_X, NPAD_Y, NPAD_L, NPAD_R, NPAD_ZL, NPAD_ZR,
+                               NPAD_PLUS, NPAD_MINUS, NPAD_LEFT, NPAD_UP, NPAD_RIGHT, NPAD_DOWN,
+                               NPAD_STICK_L, NPAD_STICK_R};
+    const char* names[16] = {"A", "B", "X", "Y", "L", "R", "ZL", "ZR",
+                             "PLUS", "MINUS", "LEFT", "UP", "RIGHT", "DOWN", "STICK_L", "STICK_R"};
+    for (int i = 0; i < 16; i++) {
+        g_gp_map[i].from = defs[i];
+        g_gp_map[i].to = defs[i];
+        std::string key = std::string("map_") + names[i];
+        // (same file format as SetIni/GetIni below)
+        std::string value;
+        if (FILE* f = fopen(IniPath().c_str(), "r")) {
+            char buf[1024];
+            while (fgets(buf, sizeof buf, f)) {
+                std::string line = buf;
+                while (!line.empty() && (line.back() == '\n' || line.back() == '\r')) line.pop_back();
+                const std::string t = IniTrim(line);
+                const size_t eq = t.find('=');
+                if (!t.empty() && t[0] != '#' && t[0] != ';' && t[0] != '[' && eq != std::string::npos &&
+                    IniTrim(t.substr(0, eq)) == key) {
+                    value = IniTrim(t.substr(eq + 1));
+                    break;
+                }
+            }
+            fclose(f);
+        }
+        if (value == "off") g_gp_map[i].to = 0;
+        else if (!value.empty()) {
+            const long b = strtol(value.c_str(), nullptr, 10);
+            if (b >= 0 && b < 64) g_gp_map[i].to = 1ull << b;
+        }
+    }
+    g_gp_map_ready = true;
+}
+
 void GpButton(const void* e, uint64_t mask) {
+    if (!g_gp_map_ready) GpMapLoad();
+    for (int i = 0; i < 16; i++) {
+        if (g_gp_map[i].from == mask) { mask = g_gp_map[i].to; break; }
+    }
+    if (!mask) return;
     int32_t act = 1;
     if (!e || !gp_action || gp_action(e, &act) != 0) return;
     timespec ts{};
