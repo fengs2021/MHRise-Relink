@@ -3,7 +3,13 @@
 #include "loader/live_read.h"
 #include "loader/lua_values.h"
 #include "loader/rise_touch.h"
+// Platform-neutral logging: hilog on the OHOS port (MHRISE_OHOS), Android log otherwise.
+#ifdef MHRISE_OHOS
+#include <hilog/log.h>
+#define MHRISE_LOADER_LOG_DOMAIN 0x4D485249  // "MHRi"
+#else
 #include <android/log.h>
+#endif
 #include <array>
 #include <atomic>
 #include <bit>
@@ -126,7 +132,11 @@ void update(const Module &main, rise::Tdb &db, uintptr_t context, uintptr_t mana
                 const std::string message = text ? text : "Non-string HUD layout error";
                 if (message != r.errors[i]) {
                     static constexpr const char *names[] = {"map", "items", "wirebug", "weapon scroll", "radial", "shortcut", "ammo"};
+#ifdef MHRISE_OHOS
+                    OH_LOG_Print(LOG_APP, LOG_ERROR, MHRISE_LOADER_LOG_DOMAIN, "RiseHudLayout", "%{public}s: %{public}s", names[i], message.c_str());
+#else
                     __android_log_print(ANDROID_LOG_ERROR, "RiseHudLayout", "%s: %s", names[i], message.c_str());
+#endif
                     r.errors[i] = message;
                 }
             } else r.active[i] = lua_toboolean(L, -1);
@@ -134,7 +144,11 @@ void update(const Module &main, rise::Tdb &db, uintptr_t context, uintptr_t mana
         }
         lua_gc(L, LUA_GCSTEP, 32);
     } catch (const std::exception &e) {
+#ifdef MHRISE_OHOS
+        OH_LOG_Print(LOG_APP, LOG_ERROR, MHRISE_LOADER_LOG_DOMAIN, "RiseHudLayout", "%{public}s", e.what());
+#else
         __android_log_print(ANDROID_LOG_ERROR, "RiseHudLayout", "%s", e.what());
+#endif
         runtime.reset(); next_check.store(now + 1000);
     }
 }

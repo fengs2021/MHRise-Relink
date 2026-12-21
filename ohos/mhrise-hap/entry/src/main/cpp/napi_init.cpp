@@ -109,8 +109,23 @@ unsigned direct_axes(Clock::time_point now = Clock::now()) __attribute__((weak))
 void discard_motion() __attribute__((weak));
 void touch_stick(float x, float y, bool held) __attribute__((weak));
 }  // namespace camera_swipe
+// Deep-touch state stack (rise_touch_ohos.cpp inside libnier.so, the OHOS port of the
+// Android loader's rise_touch/rise_hud_layout/rise_menu_pointer). Declared weak: when
+// the linked runtime was built without the stack every pointer stays null, the taps
+// report nothing and callers keep the stick path — the same degradation as an Android
+// build without MHRISE_LUA_DEBUG. Signatures mirror runtime/src/loader/rise_touch.h,
+// rise_hud_layout.h and rise_menu_pointer.h.
 namespace rise_touch {
-unsigned state() __attribute__((weak));  // rise_touch::State bits; not built on OHOS yet
+unsigned state() __attribute__((weak));  // rise_touch::State bits; Menu while the Lua sampling stack is unported
+bool radial_geometry(float out[6]) __attribute__((weak));
+void interacting(bool active) __attribute__((weak));
+}
+namespace rise_hud_layout {
+void position(int part, float x, float y) __attribute__((weak));
+}
+namespace rise_menu_pointer {
+void point(int action, float x, float y, void (*confirm)(bool)) __attribute__((weak));
+void item_pouch_point(int action, float x, float y, void (*confirm)(bool)) __attribute__((weak));
 }
 
 namespace {
@@ -799,10 +814,65 @@ napi_value CameraSwipe(napi_env env, napi_callback_info info) {
     return out;
 }
 
+// android_main.cpp's menu handoff: rise_menu_pointer calls back with the synthesized
+// A-button press that confirms the highlighted item (g_menu_buttons bit 0 there, the
+// same NpadButton bit here), released on cancel/up.
+void menu_confirm(bool down) {
+    if (down) g_input.buttons.fetch_or(1u);
+    else g_input.buttons.fetch_and(~1ull);
+}
+
+napi_value HudPosition(napi_env env, napi_callback_info info) {
+    size_t argc = 3;
+    napi_value argv[3] = {nullptr};
+    double part = 0, x = 0, y = 0;
+    if (napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr) != napi_ok || argc < 3 ||
+        !NumArg(env, argv[0], &part) || !NumArg(env, argv[1], &x) || !NumArg(env, argv[2], &y))
+        return ThrowErr(env, "hudPosition expects (part, x, y)");
+    // android_main.cpp nativeHudPosition: screen-normalized HUD part drag position.
+    if (rise_hud_layout::position)
+        rise_hud_layout::position(static_cast<int>(part), static_cast<float>(x), static_cast<float>(y));
+    napi_value out = nullptr;
+    napi_get_undefined(env, &out);
+    return out;
+}
+
+napi_value MenuPoint(napi_env env, napi_callback_info info) {
+    size_t argc = 3;
+    napi_value argv[3] = {nullptr};
+    double action = 0, x = 0, y = 0;
+    if (napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr) != napi_ok || argc < 3 ||
+        !NumArg(env, argv[0], &action) || !NumArg(env, argv[1], &x) || !NumArg(env, argv[2], &y))
+        return ThrowErr(env, "menuPoint expects (action, x, y)");
+    // android_main.cpp nativeMenuPoint: normalized-screen tap on the live menu
+    // (0/1/2/4/5 = tap/move/cancel/…), confirm drives the synthesized A button.
+    if (rise_menu_pointer::point)
+        rise_menu_pointer::point(static_cast<int>(action), static_cast<float>(x), static_cast<float>(y), menu_confirm);
+    napi_value out = nullptr;
+    napi_get_undefined(env, &out);
+    return out;
+}
+
+napi_value ItemPouchPoint(napi_env env, napi_callback_info info) {
+    size_t argc = 3;
+    napi_value argv[3] = {nullptr};
+    double action = 0, x = 0, y = 0;
+    if (napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr) != napi_ok || argc < 3 ||
+        !NumArg(env, argv[0], &action) || !NumArg(env, argv[1], &x) || !NumArg(env, argv[2], &y))
+        return ThrowErr(env, "itemPouchPoint expects (action, x, y)");
+    // android_main.cpp nativeItemPouchPoint: item-pouch drag selects its grid item.
+    if (rise_menu_pointer::item_pouch_point)
+        rise_menu_pointer::item_pouch_point(static_cast<int>(action), static_cast<float>(x), static_cast<float>(y), menu_confirm);
+    napi_value out = nullptr;
+    napi_get_undefined(env, &out);
+    return out;
+}
+
 napi_value GameTouchState(napi_env env, napi_callback_info /*info*/) {
-    // Android: nativeTouchState -> rise_touch::state(). The OHOS runtime does not build the
-    // touch-state stack yet, so the weak symbol is null and this reports 0 (no
-    // touch-usable state, callers stay on the stick path) until that stack lands.
+    // Android: nativeTouchState -> rise_touch::state(). libnier.so now exports the real
+    // touch-state stack (rise_touch_ohos.cpp); the weak-null branch stays for shells
+    // linking an older runtime built without it. Returns Menu while the Lua sampling
+    // stack is unported, matching the Android sampling-timeout behavior.
     const unsigned state = rise_touch::state ? rise_touch::state() : 0u;
     napi_value out = nullptr;
     napi_create_uint32(env, state, &out);
@@ -1104,6 +1174,9 @@ napi_value Init(napi_env env, napi_value exports) {
         {"setTouchEx", nullptr, SetTouchEx, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"cameraSwipe", nullptr, CameraSwipe, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"gameTouchState", nullptr, GameTouchState, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"hudPosition", nullptr, HudPosition, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"menuPoint", nullptr, MenuPoint, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"itemPouchPoint", nullptr, ItemPouchPoint, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"isTextInput", nullptr, IsTextInput, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"currentText", nullptr, CurrentText, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"textHeader", nullptr, TextHeader, nullptr, nullptr, nullptr, napi_default, nullptr},

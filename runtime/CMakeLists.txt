@@ -260,3 +260,12 @@ if(OHOS_SDK_NATIVE AND NOT MHRISE_LUA_DEBUG
   target_sources(nier PRIVATE ../modules/camera_swipe/native/transport.cpp)
   target_compile_definitions(nier PRIVATE RISE_CAMERA_SWIPE)
 endif()
+# OHOS port: the rise_touch touch-state stack and its HUD/menu/item-pouch channels
+# (rise_touch_ohos.cpp — same data path, atomics and signatures as the Android loader
+# files, with the Lua sampling consumers degraded; see the file header). MHRISE_OHOS
+# switches the loader files' logging to hilog. Android builds are untouched.
+if(OHOS_SDK_NATIVE AND NOT MHRISE_LUA_DEBUG)
+  target_sources(nier PRIVATE src/loader/rise_touch_ohos.cpp)
+  target_compile_definitions(nier PRIVATE MHRISE_OHOS=1)
+  target_link_libraries(nier PRIVATE hilog_ndk.z)
+endif()

@@ -2,7 +2,13 @@
 #include "loader/application_lua.h"
 #include "loader/live_read.h"
 #include "loader/lua_values.h"
+// Platform-neutral logging: hilog on the OHOS port (MHRISE_OHOS), Android log otherwise.
+#ifdef MHRISE_OHOS
+#include <hilog/log.h>
+#define MHRISE_LOADER_LOG_DOMAIN 0x4D485249  // "MHRi"
+#else
 #include <android/log.h>
+#endif
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -60,7 +66,11 @@ struct Runtime {
             const char *text = lua_tostring(L, -1);
             const std::string message = text ? text : "Menu pointer error";
             if (message != error) {
+#ifdef MHRISE_OHOS
+                OH_LOG_Print(LOG_APP, LOG_ERROR, MHRISE_LOADER_LOG_DOMAIN, "RiseMenuPointer", "%{public}s", message.c_str());
+#else
                 __android_log_print(ANDROID_LOG_ERROR, "RiseMenuPointer", "%s", message.c_str());
+#endif
                 error = message;
             }
         } else ok = lua_toboolean(L, -1);
@@ -150,7 +160,11 @@ void update(const Module &m, rise::Tdb &db, uintptr_t context, uintptr_t manager
         lua_gc(r.vm.get(), LUA_GCSTEP, 16);
     } catch (const std::exception &e) {
         confirm(false); events.clear(); pending.store(false); runtime.reset();
+#ifdef MHRISE_OHOS
+        OH_LOG_Print(LOG_APP, LOG_ERROR, MHRISE_LOADER_LOG_DOMAIN, "RiseMenuPointer", "%{public}s", e.what());
+#else
         __android_log_print(ANDROID_LOG_ERROR, "RiseMenuPointer", "%s", e.what());
+#endif
     }
 }
 }

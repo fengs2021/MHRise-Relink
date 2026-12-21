@@ -16,7 +16,10 @@ export const setTouchEx: (id: number, x: number, y: number, state: 0 | 1 | 2 | 3
 
 // Deep-touch base (Android GameActivity.cameraSwipe/gameTouchState semantics).
 export const cameraSwipe: (dx: number, dy: number, eligible: boolean) => number; // normalized drag (screen-height units, y up positive); returns fresh direct-axis mask (bit0 x, bit1 y), 0 when the runtime lacks the module
-export const gameTouchState: () => number; // rise_touch::State bits (Menu=1, HuntHud=2, ItemPouch=16, Village=32, Loading=64...); 0 while the OHOS runtime lacks the touch-state stack
+export const gameTouchState: () => number; // rise_touch::State bits (Menu=1, HuntHud=2, ItemPouch=16, Village=32, Loading=64...); Menu while the Lua sampling stack is unported, 0 when the runtime lacks the stack
+export const hudPosition: (part: number, x: number, y: number) => void; // screen-normalized HUD part drag position (-1..1); matches GameActivity.hudPosition
+export const menuPoint: (action: number, x: number, y: number) => void; // tap on the live menu, action codes as GameActivity.menuPoint (2 cancel; 4 move; x,y in [0,1])
+export const itemPouchPoint: (action: number, x: number, y: number) => void; // item-pouch drag selects its grid item, action codes as GameActivity.itemPouchPoint (2 cancel; 1 move; x,y in [0,1])
 
 // Text input bridge — hidden ArkTS TextInput <-> NnsdkText (nn::swkbd).
 export const isTextInput: () => number; // 1 while nnsdk awaits text (show hidden TextInput), else 0

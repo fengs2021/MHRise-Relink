@@ -2,7 +2,14 @@
 #include "loader/application_lua.h"
 #include "loader/live_read.h"
 #include "loader/lua_values.h"
+// Logging is platform-neutral: hilog on the OHOS port (MHRISE_OHOS, set by runtime/CMakeLists.txt),
+// the classic Android log otherwise. Everything else in this file is shared by both loaders.
+#ifdef MHRISE_OHOS
+#include <hilog/log.h>
+#define MHRISE_LOADER_LOG_DOMAIN 0x4D485249  // "MHRi"
+#else
 #include <android/log.h>
+#endif
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -73,7 +80,11 @@ struct Runtime {
         const char *text = lua_tostring(vm.get(), -1);
         std::string message = text ? text : "Non-string touch module error";
         if (message != last_error) {
+#ifdef MHRISE_OHOS
+            OH_LOG_Print(LOG_APP, LOG_ERROR, MHRISE_LOADER_LOG_DOMAIN, "RiseTouch", "%{public}s", message.c_str());
+#else
             __android_log_print(ANDROID_LOG_ERROR, "RiseTouch", "%s", message.c_str());
+#endif
             last_error = std::move(message);
         }
         lua_pop(vm.get(), 1);
@@ -155,7 +166,11 @@ void update(const Module &main, rise::Tdb &db, uintptr_t context, uintptr_t mana
         flags.store(result);
         sampled.store(now, std::memory_order_release);
     } catch (const std::exception &e) {
+#ifdef MHRISE_OHOS
+        OH_LOG_Print(LOG_APP, LOG_ERROR, MHRISE_LOADER_LOG_DOMAIN, "RiseTouch", "%{public}s", e.what());
+#else
         __android_log_print(ANDROID_LOG_ERROR, "RiseTouch", "%s", e.what());
+#endif
         flags.store(Menu); sampled.store(0); runtime.reset(); retry_after.store(now + 1000);
     }
 }
