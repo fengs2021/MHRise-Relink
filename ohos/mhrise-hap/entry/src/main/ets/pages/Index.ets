@@ -182,6 +182,7 @@ const ALL_FLAGS: FlagDef[] = [
   { key: 'parallel_pipelines', help: '', label: 'PowerVR 并行建管线', section: 3, group: '', inverted: false },
   { key: 'fast_pipeline_save', help: '', label: '管线缓存快速保存', section: 3, group: '', inverted: false },
   // 调试（4）
+  { key: 'no_audio', help: '把游戏自身音频流音量置 0（只影响本应用，不动系统音量），用于夜间/测试。立即生效。', label: '静音游戏音频', section: 4, group: '', inverted: false },
   { key: 'verbose_log', help: '将每次绘制的状态、纹理等写入 log.txt，会降低性能。仅建议在收集报告时开启。', label: '详细日志', section: 4, group: '', inverted: false },
   { key: 'perf_stats', help: '每 10 秒将 CPU 耗时分布写入日志，开启后游玩一分钟再保存报告即可。', label: '性能统计', section: 4, group: '', inverted: false },
   { key: 'breadcrumbs', help: '', label: 'GPU 执行标记 (启动生效)', section: 4, group: '', inverted: false },
@@ -875,6 +876,31 @@ struct Index {
         }
       }
       this.refreshShaderCacheInfo();
+      // 夜间/测试静音：沙盒里放一个 audio_mute 文件，就把数据目录 mhr.ini 写成 no_audio=1
+      // （只静音本应用音频流，不动系统音量）。运行中改 ini 也会被 LiveFlag 每秒读到。
+      try {
+        const mute: boolean = fs.accessSync(ctx.filesDir + '/audio_mute');
+        const iniPath: string = this.cfgDir + '/mhr.ini';
+        let text: string = '';
+        try { if (fs.accessSync(iniPath)) text = fs.readTextSync(iniPath); } catch (e1) { /* new file */ }
+        const lines: string[] = text.length > 0 ? text.split('\n') : [];
+        const out: string[] = [];
+        let found: boolean = false;
+        for (const ln of lines) {
+          if (ln.trim().startsWith('no_audio')) {
+            if (mute) { out.push('no_audio = 1'); }
+            found = true;
+          } else if (ln.length > 0) {
+            out.push(ln);
+          }
+        }
+        if (mute && !found) out.push('no_audio = 1');
+        const f: fs.File = fs.openSync(iniPath, fs.OpenMode.CREATE | fs.OpenMode.READ_WRITE | fs.OpenMode.TRUNC);
+        fs.writeSync(f.fd, out.join('\n') + '\n');
+        fs.closeSync(f.fd);
+        hilog.info(0x4D485249, 'MHRiseShell', 'audio mute=%{public}s ini=%{public}s', mute ? 'on' : 'off', iniPath);
+      } catch (e0) { /* ignore */ }
+
       if (gUri.length > 0) {
         const alive = await this.grantAlive(gUri);
         if (!alive) this.status = 'game folder authorization expired, please reselect';

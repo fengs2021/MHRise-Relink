@@ -250,6 +250,12 @@ private:
             reloj_.umbral_ns = std::max<int64_t>(40000000LL,
                                                   3 * int64_t(kCallbackFrames) * 1000000000LL / kSampleRate);
         }
+        // 测试用静音：mhr.ini 的 no_audio=1 时把本应用音频流音量置 0，
+        // 只影响游戏自己的声音，不碰系统音量（有声书/来电不受影响）。
+        if (NVN_FLAG("no_audio")) {
+            OH_AudioRenderer_SetVolume(r, 0.0f);
+            printf("[audio] no_audio: renderer volume = 0 (solo este proceso)\n");
+        }
         int32_t frames_cb = 0;
         OH_AudioRenderer_GetFrameSizeInCallback(r, &frames_cb);
         printf("[audio] salida OHAudio %d Hz, %d canales, frame/callback %d frames (una para todo el proceso, "
@@ -342,6 +348,8 @@ OH_AudioData_Callback_Result SharedRenderer::callback(OH_AudioRenderer*, void* u
     if (self->cola_.en_cola() < frames) return AUDIO_DATA_CALLBACK_RESULT_INVALID;
     (void)self->cola_.leer(static_cast<int16_t*>(audio), frames);
     self->liberar_locked();
+    // no_audio（夜间静音）：LiveFlag 每秒重读 mhr.ini，开了就把输出清零。
+    if (NVN_FLAG("no_audio")) memset(audio, 0, size_t(bytes));
     return AUDIO_DATA_CALLBACK_RESULT_VALID;
 }
 
