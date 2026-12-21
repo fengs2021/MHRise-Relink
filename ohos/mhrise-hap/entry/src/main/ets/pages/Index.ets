@@ -296,6 +296,13 @@ const PAD_GEOM: PadGeom[] = [
   { label: 'L3', x: 19, y: 232, w: 30, h: 30 },
   { label: 'R3', x: 430, y: 302, w: 30, h: 30 },
   { label: '跑', x: 17, y: 159, w: 34, h: 34 },
+  // 安卓 HOME 表补键：MOD=(0.34,0.07) 30×30；WIREBUG A/X/B=(0.8964,0.4571)/(0.8887,0.3139)/(0.8887,0.6000) 42×42；
+  // PALAMUTE=(0.36,0.50) 34×34（0.8 系数按现有 34 尺寸落地）。x/y 为左上角 = 中心-半尺寸。
+  { label: 'MOD', x: 243.4, y: 9.6, w: 30, h: 30 },
+  { label: '翔A', x: 660.3, y: 139.9, w: 42, h: 42 },
+  { label: '翔X', x: 654.4, y: 89.5, w: 42, h: 42 },
+  { label: '翔B', x: 654.4, y: 190.2, w: 42, h: 42 },
+  { label: '骑', x: 256.6, y: 159.0, w: 34, h: 34 },
   { label: 'DPAD', x: 152, y: 232, w: 92, h: 92 }
 ];
 
@@ -361,6 +368,11 @@ struct Index {
   @State private gameDirStatus: string = '';
   // 启动器（对齐 SetupActivity 的扫描→展示→着色器准备→启动流程）
   @State private scanLines: string = '';      // 游戏目录扫描摘要（多行）
+  @State private exefsMainMb: string = '';    // exefs/main 大小（MB 文本）
+  @State private hasNpdm: boolean = false;    // exefs/main.npdm 是否存在
+  @State private romfsItemCount: number = 0;  // romfs 顶层项数
+  @State private aocItemCount: number = 0;    // aoc 子目录（DLC）数
+  @State private gameVersionText: string = ''; // 由 ExeFS main 的 NSO build ID 识别（如 US 16.0.1）
   @State private shaderDlg: boolean = false;  // 着色器准备对话框
   @State private shaderProg: number = 0;      // 伪进度（真扫描在 native 启动后）
   private shaderTimer: number = -1;
@@ -991,17 +1003,74 @@ struct Index {
   // 对齐 SetupActivity.showResult 的目录信息展示：ExeFS 大小、RomFS/AoC 一层子项计数与顶层体积。
   // 只遍历一层（顶层文件 + 各子目录内一层文件不计入全部递归），避免大目录卡 UI。
   private scanGameDir(): void {
+    this.exefsMainMb = '';
+    this.hasNpdm = false;
+    this.romfsItemCount = 0;
+    this.aocItemCount = 0;
+    this.gameVersionText = '';
     if (this.gameDir.length === 0) { this.scanLines = ''; return; }
     const lines: string[] = [];
     try {
       const st = fs.statSync(this.gameDir + '/exefs/main');
-      lines.push('ExeFS main: ' + (st.size / 1048576).toFixed(1) + ' MB');
+      this.exefsMainMb = (st.size / 1048576).toFixed(1) + ' MB';
+      lines.push('ExeFS main: ' + this.exefsMainMb);
     } catch (e) {
       lines.push('ExeFS main: 未找到');
     }
+    try { this.hasNpdm = fs.accessSync(this.gameDir + '/exefs/main.npdm'); } catch (e0) { this.hasNpdm = false; }
+    try { this.romfsItemCount = fs.listFileSync(this.gameDir + '/romfs').length; } catch (e1) { this.romfsItemCount = 0; }
+    this.aocItemCount = this.subDirCount(this.gameDir + '/aoc');
+    this.gameVersionText = this.detectGameVersion();
     lines.push(this.dirSummary(this.gameDir + '/romfs', 'RomFS'));
     lines.push(this.dirSummary(this.gameDir + '/aoc', 'DLC (aoc)'));
     this.scanLines = lines.join('\n');
+  }
+
+  private subDirCount(dir: string): number {
+    try {
+      if (!fs.accessSync(dir)) return 0;
+      const names: string[] = fs.listFileSync(dir);
+      let dirs: number = 0;
+      for (const n of names) {
+        try { if (fs.statSync(dir + '/' + n).isDirectory()) dirs++; } catch (e0) { /* raced delete */ }
+      }
+      return dirs;
+    } catch (e) { return 0; }
+  }
+
+  // 与安卓 DumpScanner 一致：读 exefs/main 前 0x60 字节，NSO0 头 0x40..0x60 是 build ID。
+  // 已知版本表来自 android/.../Game.java 的 US_1601 / JP_1602。
+  private detectGameVersion(): string {
+    if (this.gameDir.length === 0) return '';
+    try {
+      const f: fs.File = fs.openSync(this.gameDir + '/exefs/main', fs.OpenMode.READ_ONLY);
+      const buf: ArrayBuffer = new ArrayBuffer(0x60);
+      const n: number = fs.readSync(f.fd, buf);
+      fs.closeSync(f.fd);
+      if (n < 0x60) return this.versionByPatchMarker();
+      const bytes: Uint8Array = new Uint8Array(buf);
+      if (bytes[0] !== 0x4E || bytes[1] !== 0x53 || bytes[2] !== 0x4F || bytes[3] !== 0x30) return this.versionByPatchMarker();
+      let hex: string = '';
+      for (let k: number = 0x40; k < 0x60; k++) {
+        const v: number = bytes[k];
+        hex += (v < 16 ? '0' : '') + v.toString(16);
+      }
+      if (hex === '55d50ca1805e9c5bba508d601add852f255a32ba000000000000000000000000') return 'US 16.0.1';
+      if (hex === 'd2fd97779381fb9a836c674192d0133adbf4acac000000000000000000000000') return 'Japan 16.0.2';
+    } catch (e) { /* fall through to patch marker */ }
+    return this.versionByPatchMarker();
+  }
+
+  // 兜底：按 romfs 的 updateMarker（Game.java）识别版本，main 不可读时仍能显示。
+  private versionByPatchMarker(): string {
+    try {
+      const names: string[] = fs.listFileSync(this.gameDir + '/romfs');
+      for (const n of names) {
+        if (n === 're_chunk_000.pak.patch_015.pak') return 'US 16.0.1';
+        if (n === 're_chunk_000.pak.patch_016.pak') return 'Japan 16.0.2';
+      }
+    } catch (e) { /* ignore */ }
+    return '';
   }
 
   private dirSummary(dir: string, name: string): string {
@@ -1095,6 +1164,7 @@ struct Index {
     if (label === 'ZL' || label === 'ZR') return 'trigger';
     if (label === '−' || label === '+') return 'small';
     if (label === 'L3' || label === 'R3') return 'stickclick';
+    if (label === '翔A' || label === '翔X' || label === '翔B' || label === '骑') return 'roundicon';
     return 'text';
   }
 
@@ -1271,6 +1341,17 @@ struct Index {
           .textAlign(TextAlign.Center)
           .translate({ y: w / 2 * 0.45 })
           .hitTestBehavior(HitTestMode.None)
+      } else if (this.padShape(label) === 'roundicon') {
+        // 安卓 WIREBUG/PALAMUTE 图标样式：小圆盘 + 小字（翔A/翔X/翔B/骑）
+        Circle({ width: w, height: w })
+          .fill(this.plateFill(label))
+          .stroke(this.padStroke(label))
+          .strokeWidth(w / 2 * 0.08)
+        Text(label)
+          .fontSize(w * 0.30)
+          .fontColor(this.padInk(label))
+          .textAlign(TextAlign.Center)
+          .hitTestBehavior(HitTestMode.None)
       } else {
         // 自定义键（跑等）：圆角矩形
         Text(label)
@@ -1310,6 +1391,31 @@ struct Index {
           }
           return;
         }
+        // HOME 表补键：MOD / WIREBUG A/X/B / PALAMUTE（PALAMUTE 为按住 A，见 padDownLabel）。
+        if (label === 'MOD' || label === '翔A' || label === '翔X' || label === '翔B' || label === '骑') {
+          if (e.type === TouchType.Down) {
+            this.padDownLabel(label);
+            this.slideDst = '';
+          } else if (e.type === TouchType.Move && this.slideSwitchOn && this.slideDst !== 'STOP') {
+            const st = e.touches[0];
+            if (st !== undefined) {
+              const sh = this.hitPad(st.x, st.y, label);
+              const scur = this.slideDst === '' ? label : this.slideDst;
+              if (sh.length > 0 && sh !== scur) {
+                this.padUpLabel(scur);
+                this.padDownLabel(sh);
+                this.slideDst = sh;
+              }
+            }
+          } else if (e.type === TouchType.Up || e.type === TouchType.Cancel) {
+            const ecur = this.slideDst === '' || this.slideDst === 'STOP' ? label : this.slideDst;
+            this.padUpLabel(ecur);
+            if (ecur !== label) this.setPadPressed(label, false);
+            else if (e.type === TouchType.Up && label === 'MOD') this.openSettings();
+            this.slideDst = '';
+          }
+          return;
+        }
         // 组合键路径：绑定了组合的触发键，原键位 + 组合位集合一起按/一起抬。
         // 优先于 ZL 引线（A/X/B 绑了组合时走组合、引线跳过）。
         const cbits: number[] = this.comboBitsFor(label);
@@ -1340,23 +1446,15 @@ struct Index {
             const cur = this.slideDst === '' ? label : this.slideDst;
             if (hit.length > 0 && hit !== cur) {
               // 离开当前键 → 松开它；落到新键 → 按下它（安卓 TouchPad.move 的换键语义）
-              const curBit = this.padBit(cur);
-              this.release(curBit);
-              this.setPadPressed(cur, false);
-              const nb = this.padBit(hit);
-              this.press(nb);
-              this.setPadPressed(hit, true);
+              this.padUpLabel(cur);
+              this.padDownLabel(hit);
               this.slideDst = hit;
             }
           }
         } else if (e.type === TouchType.Up || e.type === TouchType.Cancel) {
           const cur = this.slideDst === '' || this.slideDst === 'STOP' ? label : this.slideDst;
-          this.release(this.padBit(cur));
-          this.setPadPressed(cur, false);
-          if (cur !== label) {
-            this.release(bit);
-            this.setPadPressed(label, false);
-          }
+          this.padUpLabel(cur);
+          if (cur !== label) this.setPadPressed(label, false);
           this.slideDst = '';
         }
       })
@@ -1548,6 +1646,9 @@ struct Index {
     if (label === '◀') return NPAD_DLEFT;
     if (label === '▶') return NPAD_DRIGHT;
     if (label === '跑') return NPAD_LSTICK;
+    if (label === '翔A' || label === '骑') return NPAD_A;
+    if (label === '翔X') return NPAD_X;
+    if (label === '翔B') return NPAD_B;
     return 0;
   }
 
@@ -1557,7 +1658,50 @@ struct Index {
     if (label === 'ZL' || label === 'ZR') return 13;
     if (label === '▲' || label === '▼' || label === '◀' || label === '▶') return 14;
     if (label === '跑') return 12;
+    if (label === 'MOD') return 9;
     return 13;
+  }
+
+  // 特殊键按/抬：MOD 打开设置；翔A/X/B 先 ZL 再对应键，抬起一起释放；
+  // PALAMUTE 对齐 modules/palamute_ride/RisePalamuteRide.rideButtons：按住输出 A。
+  private padDownLabel(label: string): void {
+    if (label === 'MOD') {
+      this.setPadPressed(label, true);
+      return;
+    }
+    if (label === '翔A' || label === '翔X' || label === '翔B') {
+      this.press(NPAD_ZL);
+      this.pressQuiet(label === '翔A' ? NPAD_A : label === '翔X' ? NPAD_X : NPAD_B);
+      this.setPadPressed(label, true);
+      return;
+    }
+    if (label === '骑') {
+      this.press(NPAD_A);
+      this.setPadPressed(label, true);
+      return;
+    }
+    this.press(this.padBit(label));
+    this.setPadPressed(label, true);
+  }
+
+  private padUpLabel(label: string): void {
+    if (label === 'MOD') {
+      this.setPadPressed(label, false);
+      return;
+    }
+    if (label === '翔A' || label === '翔X' || label === '翔B') {
+      this.release(NPAD_ZL);
+      this.release(label === '翔A' ? NPAD_A : label === '翔X' ? NPAD_X : NPAD_B);
+      this.setPadPressed(label, false);
+      return;
+    }
+    if (label === '骑') {
+      this.release(NPAD_A);
+      this.setPadPressed(label, false);
+      return;
+    }
+    this.release(this.padBit(label));
+    this.setPadPressed(label, false);
   }
 
   @Builder
@@ -3153,74 +3297,160 @@ struct Index {
   }
 
 
+  private launcherReadyText(): string {
+    if (this.gameDir.length === 0) return '选择包含 exefs/ 与 romfs/ 的游戏文件夹，然后指定数据文件夹。';
+    if (this.cfgDir.length === 0) return '游戏文件已选择，请指定存放存档与配置的数据文件夹。';
+    if (this.gameDirStatus.indexOf('\u2714') === 0) return '已就绪，可进入游戏。';
+    return '请检查下方标记的项目。';
+  }
+
+  private gameDirStatusColor(): string {
+    if (this.gameDirStatus.length === 0) return '#B8A888';
+    return this.gameDirStatus.indexOf('\u2714') === 0 ? '#9CD38A' : '#FF9678';
+  }
+
+  private padRightText(s: string, width: number): string {
+    let out: string = s;
+    while (out.length < width) out += ' ';
+    return out;
+  }
+
+  // 安卓 EXAMPLE FOLDER 段的鸿蒙版：树形摘要来自 scanGameDir 的 exefs/romfs/aoc 统计。
+  private folderTreeText(): string {
+    const exefs: string = this.hasNpdm ? '(main, main.npdm)' : '(main)';
+    return '游戏文件夹/\n' +
+      '├─ ' + this.padRightText('exefs/', 16) + (this.gameDir.length > 0 ? exefs : '(未选择)') + '\n' +
+      '├─ ' + this.padRightText('romfs/', 16) + '(' + this.romfsItemCount + ' 项)\n' +
+      '└─ ' + this.padRightText('aoc/', 16) + '(' + this.aocItemCount + ' 个 DLC)';
+  }
+
   @Builder
   Launcher() {
-    // 对齐安卓 SetupActivity：标题 20sp GOLD、副标题 14sp CREAM、状态 14sp GOLD、
-    // 按钮高 46dp（主按钮金框）、左右 padding 28dp（14*2）、面板色 WINE #26120E / PANEL #1A0C09。
+    // 对齐安卓 SetupActivity.showResult：标题 20sp GOLD、状态 14sp GOLD、按钮高 46dp/15sp、
+    // 左右 padding 28dp（14*2）、面板 ROW #2C1614 / PANEL #1A0C09、青铜边 #C49646。
     Column() {
+      // 标题区
       Column() {
-        Text('怪物猎人崛起 鸿蒙移植').fontSize(20).fontWeight(FontWeight.Bold).fontColor('#E2B65C')
-        Text('MHRise Relink · HarmonyOS')
-          .fontSize(12).fontColor('#F0E4C8').opacity(0.8).margin({ top: 2 })
+        Text('怪物猎人崛起 鸿蒙移植').fontSize(20).fontWeight(FontWeight.Bold).fontColor(C_GOLD)
+        Text(this.launcherReadyText())
+          .fontSize(12).fontColor('#F0E4C8').opacity(0.85).margin({ top: 3 })
       }
       .width('100%')
-      .padding({ left: 28, right: 28, top: 14, bottom: 8 })
+      .padding({ left: 28, right: 28, top: 12, bottom: 6 })
       .alignItems(HorizontalAlign.Start)
 
-      Column() {
-        // 路径与状态区（安卓 row 面板：背景 ROW + 青铜 1dp 边 + 圆角 2）
+      Scroll() {
         Column() {
-          Text(this.gameDir.length > 0 ? this.gameDir : '(未选游戏目录)')
-            .fontSize(13).fontColor('#E2B65C').maxLines(2).width('100%')
-          Text('着色器缓存: ' + (this.shaderCacheInfo.length > 0 ? this.shaderCacheInfo : '...'))
-            .fontSize(12).fontColor('#C49646').margin({ top: 4 })
-          if (this.gameDirStatus.length > 0) {
-            Text(this.gameDirStatus).fontSize(12).fontColor('#C49646').margin({ top: 4 })
+          // 安卓 columns()：左 GAME FILES / 右 DATA FOLDER
+          Row({ space: 10 }) {
+            Column() {
+              Text('GAME FILES').fontSize(11).fontWeight(FontWeight.Bold).fontColor(C_GOLD).letterSpacing(1)
+              Text('游戏文件 · 选择包含 exefs/ 与 romfs/ 的提取目录')
+                .fontSize(10).fontColor('#B8A888').margin({ top: 1, bottom: 6 })
+              Text('Game folder: ' + (this.gameDir.length > 0 ? this.gameDir : '尚未选择'))
+                .fontSize(12).fontColor(C_GOLD).maxLines(2).width('100%')
+              Text('游戏版本: ' + (this.gameVersionText.length > 0 ? this.gameVersionText : '未识别'))
+                .fontSize(11).fontColor(C_GOLD).margin({ top: 4 })
+              Text(this.exefsMainMb.length > 0 ? 'ExeFS main: ' + this.exefsMainMb : 'ExeFS main: 未找到')
+                .fontSize(10).fontColor('#B8A888').margin({ top: 2 })
+              Text(this.gameDirStatus.length > 0 ? this.gameDirStatus : '尚未扫描游戏目录')
+                .fontSize(11).fontColor(this.gameDirStatusColor()).margin({ top: 4 })
+            }
+            .layoutWeight(1)
+            .alignItems(HorizontalAlign.Start)
+            .padding(10)
+            .backgroundColor('#FF2C1614')
+            .borderRadius(2)
+            .borderWidth(1)
+            .borderColor('#C49646')
+
+            Column() {
+              Text('DATA FOLDER').fontSize(11).fontWeight(FontWeight.Bold).fontColor(C_GOLD).letterSpacing(1)
+              Text('数据文件夹 · 存放存档、配置与着色器缓存')
+                .fontSize(10).fontColor('#B8A888').margin({ top: 1, bottom: 6 })
+              Text('Data folder: ' + (this.cfgDir.length > 0 ? this.cfgDir : '尚未选择'))
+                .fontSize(12).fontColor(C_GOLD).maxLines(2).width('100%')
+              Text(this.cfgDir.length > 0 ? '\u2714 已选择数据文件夹' : '\u2718 请选择数据文件夹')
+                .fontSize(11).fontColor(this.cfgDir.length > 0 ? '#9CD38A' : '#FF9678').margin({ top: 4 })
+              Text('存档 / 配置 / 着色器缓存')
+                .fontSize(10).fontColor('#B8A888').margin({ top: 2 })
+              Text('着色器: ' + (this.shaderCacheInfo.length > 0 ? this.shaderCacheInfo : '暂无记录'))
+                .fontSize(10).fontColor('#B8A888').margin({ top: 2 })
+            }
+            .layoutWeight(1)
+            .alignItems(HorizontalAlign.Start)
+            .padding(10)
+            .backgroundColor('#FF2C1614')
+            .borderRadius(2)
+            .borderWidth(1)
+            .borderColor('#C49646')
           }
-          if (this.scanLines.length > 0) {
-            Text(this.scanLines).fontSize(11).fontColor('#C49646').opacity(0.85).margin({ top: 4 }).width('100%')
+          .width('100%')
+
+          // 安卓 EXAMPLE FOLDER：等宽小字树形摘要
+          Column() {
+            Text('EXAMPLE FOLDER · 游戏文件夹').fontSize(11).fontWeight(FontWeight.Bold).fontColor(C_GOLD)
+            Text(this.folderTreeText())
+              .fontSize(11)
+              .fontFamily('monospace')
+              .fontColor('#C49646')
+              .lineHeight(17)
+              .width('100%')
+              .margin({ top: 5 })
           }
+          .width('100%')
+          .alignItems(HorizontalAlign.Start)
+          .padding(10)
+          .margin({ top: 10 })
+          .backgroundColor('#FF1A0C09')
+          .borderRadius(2)
+          .borderWidth(1)
+          .borderColor('#C49646')
         }
         .width('100%')
-        .padding(14)
-        .backgroundColor('#FF2C1614')
-        .borderRadius(2)
-        .borderWidth(1)
-        .borderColor('#C49646')
+        .padding({ left: 28, right: 28 })
+      }
+      .layoutWeight(1)
+      .scrollBar(BarState.Off)
+      .align(Alignment.Top)
 
-        Text(this.status).fontSize(14).fontColor('#E2B65C').maxLines(3).width('100%')
-          .margin({ top: 8, bottom: 4 })
+      // 安卓 say()：状态行 14sp GOLD
+      Text(this.status.length > 0 ? this.status : '准备就绪')
+        .fontSize(14).fontColor(C_GOLD).maxLines(2).width('100%')
+        .textAlign(TextAlign.Center)
+        .padding({ left: 28, right: 28, top: 4, bottom: 2 })
 
-        // 按钮：安卓 action() —— 高 46dp、15sp、主按钮 GOLD 字金框、次按钮 CREAM
-        Row({ space: 10 }) {
-          Button('选择游戏文件夹').fontSize(15).height(46).fontColor('#E2B65C')
-            .backgroundColor('#FF1A0C09').borderWidth(2).borderColor('#C49646').borderRadius(2)
-            .onClick(() => { this.pick(true); })
-          Button('选择数据文件夹').fontSize(15).height(46).fontColor('#F0E4C8')
-            .backgroundColor('#FF1A0C09').borderWidth(1).borderColor('#C49646').borderRadius(2)
-            .onClick(() => { this.pick(false); })
-        }.width('100%')
-
-        Row({ space: 10 }) {
-          Button('准备游戏着色器').fontSize(15).height(46).fontColor('#F0E4C8')
-            .backgroundColor('#FF1A0C09').borderWidth(1).borderColor('#C49646').borderRadius(2)
-            .onClick(() => { this.openShaderDlg(); })
-          Button('进入游戏').fontSize(15).height(46).fontColor('#E2B65C')
-            .backgroundColor('#FF1A0C09').borderWidth(2).borderColor('#E2B65C').borderRadius(2)
-            .onClick(() => { this.enterGame(); })
-        }.width('100%').margin({ top: 10 })
-
-        Row({ space: 10 }) {
-          Button('停止').fontSize(15).height(46).fontColor('#F0E4C8')
-            .backgroundColor('#FF1A0C09').borderWidth(1).borderColor('#C49646').borderRadius(2)
-            .onClick(() => { mhrise.stopRuntime(); this.status = 'stopping'; })
-        }.width('100%').margin({ top: 10 })
+      // 安卓 action()：高 46dp、15sp、主按钮粗体金框、次按钮 CREAM
+      Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.Center }) {
+        Button('选择游戏文件夹').fontSize(15).fontWeight(FontWeight.Bold).height(46).fontColor(C_GOLD)
+          .backgroundColor('#FF1A0C09').borderWidth(2).borderColor(C_GOLD).borderRadius(2)
+          .margin({ left: 5, right: 5, top: 5 })
+          .onClick(() => { this.pick(true); })
+        Button('选择数据文件夹').fontSize(15).height(46).fontColor('#F0E4C8')
+          .backgroundColor('#FF1A0C09').borderWidth(1).borderColor('#C49646').borderRadius(2)
+          .margin({ left: 5, right: 5, top: 5 })
+          .onClick(() => { this.pick(false); })
+        Button('准备游戏着色器').fontSize(15).height(46).fontColor('#F0E4C8')
+          .backgroundColor('#FF1A0C09').borderWidth(1).borderColor('#C49646').borderRadius(2)
+          .margin({ left: 5, right: 5, top: 5 })
+          .onClick(() => { this.openShaderDlg(); })
+        Button('进入游戏').fontSize(15).fontWeight(FontWeight.Bold).height(46).fontColor(C_GOLD)
+          .backgroundColor('#FF1A0C09').borderWidth(2).borderColor(C_GOLD).borderRadius(2)
+          .margin({ left: 5, right: 5, top: 5 })
+          .onClick(() => { this.enterGame(); })
+        Button('退出').fontSize(15).height(46).fontColor('#F0E4C8')
+          .backgroundColor('#FF1A0C09').borderWidth(1).borderColor('#C49646').borderRadius(2)
+          .margin({ left: 5, right: 5, top: 5 })
+          .onClick(() => {
+            try { mhrise.stopRuntime(); } catch (e) { /* ignore */ }
+            const c: common.UIAbilityContext | null = this.ctx;
+            if (c !== null) {
+              c.terminateSelf().then(() => { /* closing */ }).catch((e: Error) => { /* ignore */ });
+            }
+          })
       }
       .width('100%')
-      .padding({ left: 28, right: 28, top: 0, bottom: 14 })
-      .layoutWeight(1)
-      .justifyContent(FlexAlign.Center)
-      .alignItems(HorizontalAlign.Start)
+      .padding({ left: 28, right: 28, top: 2, bottom: 10 })
     }
     .width('100%')
     .height('100%')
