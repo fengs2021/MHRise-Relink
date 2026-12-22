@@ -146,6 +146,26 @@ std::string rise_lua_report_text() __attribute__((weak));
 std::vector<std::string> rise_lua_scripts() __attribute__((weak));
 std::vector<std::string> rise_lua_errors() __attribute__((weak));
 
+// Game rumble + gyro motion bridges (runtime nnsdk game_rumble.cpp / gyro_motion.cpp,
+// compiled in behind RISE_OPTIONAL_RUMBLE / RISE_OPTIONAL_GYRO). Weak so a runtime
+// built without those modules still loads this NAPI shell: rumbleRead reports "" and
+// motionSample/motionReset become no-ops — the same degradation as an Android build
+// without the game_rumble / gyro_motion modules. Signatures mirror modules/game_rumble/
+// game_rumble.h and modules/gyro_motion/motion.h (Packet defined below, before MotionSample).
+namespace rise_motion {  // NOLINT: mirror of modules/gyro_motion/motion.h — defined here
+struct Packet {          // field-for-field (the struct is consumed by rise_motion_publish
+    int64_t timestamp;   // inside libnier.so, which was compiled from the real motion.h)
+    float acceleration[3];
+    float gyro[3];
+    int rotation, sensitivity, deadzone, smoothing;
+    bool ignore_shock, invert_yaw, invert_pitch;
+};
+}
+extern "C" {
+bool rise_rumble_read(float* left, float* right) __attribute__((weak));
+void rise_motion_publish(const rise_motion::Packet* packet) __attribute__((weak));
+}
+
 namespace {
 
 std::mutex g_lock;
@@ -1302,6 +1322,73 @@ napi_value LuaErrors(napi_env env, napi_callback_info /*info*/) {
     return out;
 }
 
+// ---- Game rumble + gyro motion (Android RiseGameRumbleModule / RiseGyroMotionModule) ----
+// rise_motion::Packet is the global mirror at the top of this file (weak-declaration area).
+
+// Android nativeRead: Java polls ~16 ms and turns the floats into phone vibration.
+// Returns "left,right" (%.4f); "" when the runtime lacks game_rumble or no fresh rumble.
+napi_value RumbleRead(napi_env env, napi_callback_info /*info*/) {
+    std::string text;
+    if (&rise_rumble_read != nullptr) {
+        try {
+            float left = 0, right = 0;
+            if (rise_rumble_read(&left, &right)) {
+                char buf[64];
+                snprintf(buf, sizeof(buf), "%.4f,%.4f", left, right);
+                text = buf;
+            }
+        } catch (...) {}
+    }
+    napi_value out = nullptr;
+    napi_create_string_utf8(env, text.c_str(), text.size(), &out);
+    return out;
+}
+
+// Android nativeSample: sensor listener builds a Packet in motion.h field order.
+napi_value MotionSample(napi_env env, napi_callback_info info) {
+    const char* usage = "motionSample expects (ts, ax, ay, az, gx, gy, gz, rotation, sensitivity, deadzone, smoothing, shock, yaw, pitch)";
+    size_t argc = 14;
+    napi_value argv[14] = {nullptr};
+    if (napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr) != napi_ok || argc < 14) return ThrowErr(env, usage);
+    double d[14] = {0};
+    for (size_t i = 0; i < 14; ++i) {
+        if (!NumArg(env, argv[i], &d[i])) return ThrowErr(env, usage);
+    }
+    if (&rise_motion_publish != nullptr) {
+        try {
+            rise_motion::Packet p{};
+            p.timestamp = static_cast<int64_t>(d[0]);
+            p.acceleration[0] = static_cast<float>(d[1]);
+            p.acceleration[1] = static_cast<float>(d[2]);
+            p.acceleration[2] = static_cast<float>(d[3]);
+            p.gyro[0] = static_cast<float>(d[4]);
+            p.gyro[1] = static_cast<float>(d[5]);
+            p.gyro[2] = static_cast<float>(d[6]);
+            p.rotation = static_cast<int>(d[7]);
+            p.sensitivity = static_cast<int>(d[8]);
+            p.deadzone = static_cast<int>(d[9]);
+            p.smoothing = static_cast<int>(d[10]);
+            p.ignore_shock = d[11] != 0;
+            p.invert_yaw = d[12] != 0;
+            p.invert_pitch = d[13] != 0;
+            rise_motion_publish(&p);
+        } catch (...) {}
+    }
+    napi_value out = nullptr;
+    napi_get_undefined(env, &out);
+    return out;
+}
+
+// Android nativeReset: publish(nullptr) clears the motion filter state.
+napi_value MotionReset(napi_env env, napi_callback_info /*info*/) {
+    if (&rise_motion_publish != nullptr) {
+        try { rise_motion_publish(nullptr); } catch (...) {}
+    }
+    napi_value out = nullptr;
+    napi_get_undefined(env, &out);
+    return out;
+}
+
 napi_value Init(napi_env env, napi_value exports) {
     napi_property_descriptor desc[] = {
         {"setSurface", nullptr, SetSurface, nullptr, nullptr, nullptr, napi_default, nullptr},
@@ -1336,6 +1423,9 @@ napi_value Init(napi_env env, napi_value exports) {
         {"luaReport", nullptr, LuaReport, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"luaScripts", nullptr, LuaScripts, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"luaErrors", nullptr, LuaErrors, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"rumbleRead", nullptr, RumbleRead, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"motionSample", nullptr, MotionSample, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"motionReset", nullptr, MotionReset, nullptr, nullptr, nullptr, napi_default, nullptr},
     };
     napi_define_properties(env, exports, sizeof(desc) / sizeof(desc[0]), desc);
     return exports;

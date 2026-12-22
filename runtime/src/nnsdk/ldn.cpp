@@ -65,8 +65,9 @@
 #include "nnsdk/activity.h"
 #include "nnsdk/os.h"
 #include "nnsdk/types.h"
-#if defined(__ANDROID__) && __has_include("lan_diagnostics/ldn_diagnostics.h")
-#include "lan_diagnostics/ldn_diagnostics.h"
+#if __has_include("lan_diagnostics/ldn_diagnostics.h")
+// Platform-neutral now (the header no longer needs JNI): Android surfaces the
+// line to Java, OHOS writes it to the loader log below.
 #define LDN_HAS_DIAGNOSTICS 1
 #endif
 #if __has_include("mhgu_hub/mhgu_hub.h")
@@ -1625,7 +1626,14 @@ Java_io_github_iamwilmar_mhriseport_LanDiagnosticsProbe_nativeRecord(JNIEnv* env
         default: state = "unknown"; break;
         }
     }
-    return diagnostics::record(env, active == JNI_TRUE, state, links);
+#if defined(__ANDROID__)
+    return env->NewStringUTF(diagnostics::record(active == JNI_TRUE, state, links).c_str());
+#else
+    // OHOS: no Java layer to hand the line to; the loader log is the sink (grep ldn).
+    const std::string line = diagnostics::record(active == JNI_TRUE, state, links);
+    if (!line.empty()) fprintf(stderr, "[ldn] %s\n", line.c_str());
+    return nullptr;
+#endif
 }
 #endif
 

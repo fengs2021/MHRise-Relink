@@ -3,9 +3,10 @@ import { common } from '@kit.AbilityKit';
 import { picker, fileIo as fs, fileUri, fileShare } from '@kit.CoreFileKit';
 import { window, display } from '@kit.ArkUI';
 import { preferences } from '@kit.ArkData';
-import { vibrator } from '@kit.SensorServiceKit';
+import { vibrator, sensor } from '@kit.SensorServiceKit';
 import { zlib } from '@kit.BasicServicesKit';
 import { util } from '@kit.ArkTS';
+import { i18n } from '@kit.LocalizationKit';
 import mhrise from 'libmhrise.so';
 
 const PREF_STORE: string = 'mhrise_prefs';
@@ -720,6 +721,15 @@ struct Index {
   @State private wheelSlideOn: boolean = true;
   @State private wireOn: boolean = false;
   @State private vibLevel: number = 2;   // 按键震动反馈：0 关 1 弱 2 中 3 强（安卓默认 2）
+  // ---- 游戏震动桥（对齐安卓 RiseGameRumbleModule：16ms 轮询 nativeRead 驱动手机马达）----
+  @State private gameRumbleOn: boolean = false;     // 'controles'/game_rumble，默认关
+  @State private gameRumbleStrength: number = 100;  // 'controles'/game_rumble_strength，50-200%
+  // ---- 陀螺仪桥（对齐安卓 RiseGyroMotionModule：传感器样本喂 motionSample）----
+  @State private gyroOn: boolean = false;           // 'controles'/gyro，默认关
+  @State private gyroSensitivity: number = 100;     // 'controles'/gyro_sens，100-1000%
+  @State private gyroDeadzone: number = 20;         // 'controles'/gyro_dead，0-100
+  @State private gyroSmoothing: number = 50;        // 'controles'/gyro_smooth，0-100
+  @State private gyroNote: string = '';             // 无陀螺仪等提示（开关自动回退时显示）
   // ---- 组合键（安卓 Controls.COMBO 简化版：触发键按下时叠加按下组合位集合）----
   @State private combos: ComboDef[] = [
     { bits: [], trigger: '' }, { bits: [], trigger: '' }, { bits: [], trigger: '' }, { bits: [], trigger: '' },
@@ -767,6 +777,11 @@ struct Index {
   private camRy: number = 0;
   private camStopTimer: number = -1;             // 70ms 无滑动 → 右摇杆回中（安卓 cameraStop）
   private wireTimers: number[] = [];  // 'done/total' while the runtime warms pipelines
+  // ---- 游戏震动 / 陀螺仪桥运行时字段（见 rumbleSync / gyroSync）----
+  private rumbleTimer: number = -1;        // 16ms 游戏震动轮询定时器
+  private lastGameVib: number = 0;         // 上次游戏震动时刻（触屏微震 50ms 去重基准）
+  private gyroActive: boolean = false;     // sensor.on(GYROSCOPE) 已挂
+  private pageVisible: boolean = true;     // onPageHide 置 false：后台停震动/传感器
 
   aboutToAppear(): void {
     this.ctx = getContext(this) as common.UIAbilityContext;
@@ -781,6 +796,17 @@ struct Index {
       hilog.info(0x4D485249, 'MHRiseShell', 'DISPLAY px=%{public}d x %{public}d density=%{public}f vp=%{public}f x %{public}f',
         d.width, d.height, d.densityPixels, this.winW, this.winH);
     } catch (e) { /* display unavailable */ }
+    // 安卓对齐：HUD 面板语言跟随系统语言（安卓读 persist.sys.locale），runtime 的 spanish()
+    // 在 OHOS 读 NIER_LANG；mods 目录也按安卓语义设成 <数据目录>/mods（lua_data/fs.cpp 读 NIER_MODS）。
+    try {
+      const lang: string = i18n.System.getSystemLanguage();
+      const mapped: string = lang.startsWith('es') ? 'es' : (lang.startsWith('zh') ? 'zh' : 'en');
+      mhrise.setEnv('NIER_LANG', mapped);
+    } catch (e) { mhrise.setEnv('NIER_LANG', 'en'); }
+    try {
+      mhrise.setEnv('NIER_MODS', this.cfgDir + '/mods');
+      if (!fs.accessSync(this.cfgDir + '/mods')) fs.mkdirSync(this.cfgDir + '/mods', true);
+    } catch (e) { /* cfg not ready yet */ }
     // Create the game-data tree in our own filesDir so hdc -b can push into it
     // (hdc cannot create intermediate directories). startRuntime uses this as root.
     try {
@@ -847,6 +873,22 @@ struct Index {
   aboutToDisappear(): void {
     if (this.textTimer >= 0) { clearInterval(this.textTimer); this.textTimer = -1; }
     this.closeShaderTimer();
+    this.pageVisible = false;
+    this.rumbleSync();
+    void this.gyroSync();
+  }
+
+  onPageShow(): void {
+    this.pageVisible = true;
+    this.rumbleSync();
+    void this.gyroSync();
+  }
+
+  onPageHide(): void {
+    // 退到后台：停震动轮询并停马达 / 停传感器（安卓前台才震的语义）。
+    this.pageVisible = false;
+    this.rumbleSync();
+    void this.gyroSync();
   }
 
   private err(e: Error): string {
@@ -1116,6 +1158,8 @@ struct Index {
     this.startedSid = '';
     this.status = 'loading...';
     this.playing = true;   // -> Stack swaps Launcher for fullscreen XComponent -> onSurface()
+    this.rumbleSync();     // 游戏震动 / 陀螺仪桥随进入游戏启动（开启时）
+    void this.gyroSync();
   }
 
   // ---- Virtual gamepad overlay (touch -> NnsdkInput buttons/sticks) ----
@@ -1340,7 +1384,8 @@ struct Index {
 
   private press(bit: number): void {
     try { mhrise.setButton(bit, true); } catch (e) { /* ignore */ }
-    if (this.vibLevel > 0) {
+    // 游戏震动优先：本轮已由游戏震动驱动（50ms 内）时跳过触屏微震，避免两路重叠。
+    if (this.vibLevel > 0 && Date.now() - this.lastGameVib >= 50) {
       try { vibrator.startVibration({ type: 'time', duration: VIB_MS[this.vibLevel] }, { id: 0, usage: 'touch' }); } catch (e) { /* ignore */ }
     }
   }
@@ -2792,6 +2837,10 @@ struct Index {
     else if (which === 'hudX') { this.hudX = v; this.setIniValue('hud_x', '' + v); }
     else if (which === 'hudY') { this.hudY = v; this.setIniValue('hud_y', '' + v); }
     else if (which === 'hudScale') { this.hudScale = v; this.setIniValue('hud_scale', '' + v); }
+    else if (which === 'gameRumbleStrength') { this.gameRumbleStrength = v; this.padPref('game_rumble_strength', '' + v); }
+    else if (which === 'gyroSensitivity') { this.gyroSensitivity = v; this.padPref('gyro_sens', '' + v); }
+    else if (which === 'gyroDeadzone') { this.gyroDeadzone = v; this.padPref('gyro_dead', '' + v); }
+    else if (which === 'gyroSmoothing') { this.gyroSmoothing = v; this.padPref('gyro_smooth', '' + v); }
   }
 
   // 安卓 header()：金色粗体分区标题 + 1dp 下划线。
@@ -3244,6 +3293,37 @@ struct Index {
                   })
                 }, (c: ChoiceVal) => c.value)
               }.width('100%').height(34)
+              // 游戏震动（对齐安卓 RiseGameRumbleModule：游戏设的震动值驱动内置马达）
+              Row() {
+                Text('游戏震动（战斗/受击马达反馈）').fontSize(13).fontColor('#F0E4C8').layoutWeight(1)
+                Toggle({ type: ToggleType.Switch, isOn: this.gameRumbleOn })
+                  .selectedColor('#C49646')
+                  .onChange((v: boolean) => {
+                    this.gameRumbleOn = v;
+                    this.padPref('game_rumble', v ? '1' : '0');
+                    this.rumbleSync();
+                  })
+              }.width('100%').height(34)
+              this.StepperRow('游戏震动强度', this.gameRumbleStrength, 50, 200, 10, '%', 'gameRumbleStrength')
+              // 陀螺仪镜头（对齐安卓 RiseGyroMotionModule：样本喂 motionSample）
+              Row() {
+                Text('陀螺仪镜头（体感转镜头）').fontSize(13).fontColor('#F0E4C8').layoutWeight(1)
+                Toggle({ type: ToggleType.Switch, isOn: this.gyroOn })
+                  .selectedColor('#C49646')
+                  .onChange((v: boolean) => {
+                    this.gyroOn = v;
+                    this.padPref('gyro', v ? '1' : '0');
+                    this.gyroNote = '';
+                    void this.gyroSync();
+                  })
+              }.width('100%').height(34)
+              if (this.gyroNote.length > 0) {
+                Text(this.gyroNote).fontSize(12).fontColor('#E2B65C').width('100%')
+                  .padding({ left: this.mdp(14), bottom: this.mdp(4) })
+              }
+              this.StepperRow('陀螺仪灵敏度', this.gyroSensitivity, 100, 1000, 25, '%', 'gyroSensitivity')
+              this.StepperRow('陀螺仪死区', this.gyroDeadzone, 0, 100, 5, '%', 'gyroDeadzone')
+              this.StepperRow('陀螺仪平滑', this.gyroSmoothing, 0, 100, 5, '%', 'gyroSmoothing')
               Row() {
                 Text('安卓返回键打开设置').fontSize(13).fontColor('#F0E4C8').layoutWeight(1)
                 Toggle({ type: ToggleType.Switch, isOn: this.androidBackSettings })
@@ -3585,6 +3665,62 @@ struct Index {
     this.applyWindow(this.winCutout, v);
   }
 
+  // ---- 游戏震动桥（对齐安卓 RiseGameRumbleModule：开启且前台游戏时 16ms 轮询）----
+  private rumbleTick(): void {
+    let s = '';
+    try { s = mhrise.rumbleRead(); } catch (e) { s = ''; }
+    if (s.length === 0) return;
+    const comma = s.indexOf(',');
+    if (comma <= 0) return;
+    const l = parseFloat(s.substring(0, comma));
+    const r = parseFloat(s.substring(comma + 1));
+    const amp = Math.max(Number.isNaN(l) ? 0 : l, Number.isNaN(r) ? 0 : r) * this.gameRumbleStrength / 100;
+    if (amp <= 0.05) return;
+    try {
+      vibrator.startVibration({ type: 'time', duration: Math.round(8 + amp * 20) }, { id: 0, usage: 'touch' });
+      this.lastGameVib = Date.now();
+    } catch (e) { /* ignore */ }
+  }
+
+  private rumbleSync(): void {
+    if (this.gameRumbleOn && this.playing && this.pageVisible) {
+      if (this.rumbleTimer < 0) this.rumbleTimer = setInterval(() => this.rumbleTick(), 16);
+    } else if (this.rumbleTimer >= 0) {
+      clearInterval(this.rumbleTimer);
+      this.rumbleTimer = -1;
+      try { vibrator.stopVibration(vibrator.VibratorStopMode.VIBRATOR_STOP_MODE_PRESET); } catch (e) { /* ignore */ }
+    }
+  }
+
+  // ---- 陀螺仪桥（对齐安卓 RiseGyroMotionModule：样本喂 motionSample，暂停时 motionReset）----
+  // 加速度计先不做：固定传重力近似 (0,0,-9.8)，姿态主要吃陀螺仪角速度。
+  private async gyroSync(): Promise<void> {
+    const want = this.gyroOn && this.playing && this.pageVisible;
+    if (want && !this.gyroActive) {
+      try {
+        await sensor.getSingleSensor(sensor.SensorId.GYROSCOPE);
+        sensor.on(sensor.SensorId.GYROSCOPE, (data: sensor.GyroscopeResponse) => {
+          try {
+            mhrise.motionSample(data.timestamp, 0, 0, -9.8, data.x, data.y, data.z,
+              0, this.gyroSensitivity, this.gyroDeadzone, this.gyroSmoothing, true, true, true);
+          } catch (e) { /* native not loaded */ }
+        });
+        this.gyroActive = true;
+        this.gyroNote = '';
+      } catch (e) {
+        // 本机无陀螺仪（getSingleSensor 抛 14500101 等）：开关回退并提示。
+        this.gyroOn = false;
+        this.gyroActive = false;
+        this.gyroNote = '本机无陀螺仪';
+        void this.padPref('gyro', '0');
+      }
+    } else if (!want && this.gyroActive) {
+      try { sensor.off(sensor.SensorId.GYROSCOPE); } catch (e) { /* ignore */ }
+      this.gyroActive = false;
+      try { mhrise.motionReset(); } catch (e) { /* ignore */ }
+    }
+  }
+
   // ---- 触控偏好（'controles' store；对齐安卓 Controls.java 的可移植项）----
   private async padPref(key: string, v: string): Promise<void> {
     if (this.ctx === null) return;
@@ -3653,6 +3789,23 @@ struct Index {
       if (!Number.isNaN(ssn) && ssn >= 25 && ssn <= 500) this.swipeSpeed = Math.round(ssn);
       this.slideSwitchOn = sl !== '0';
       this.vibLevel = Math.min(3, Math.max(0, Number(vb)));
+      // 游戏震动 / 陀螺仪（对齐安卓 RiseGameRumbleModule / RiseGyroMotionModule 偏好）
+      const gr = await store.get('game_rumble', '0') as string;
+      const gs = await store.get('game_rumble_strength', '100') as string;
+      const gy = await store.get('gyro', '0') as string;
+      const gsn = await store.get('gyro_sens', '100') as string;
+      const gd = await store.get('gyro_dead', '20') as string;
+      const gsm = await store.get('gyro_smooth', '50') as string;
+      this.gameRumbleOn = gr === '1';
+      const gsnNum = Number(gs);
+      if (!Number.isNaN(gsnNum) && gsnNum >= 50 && gsnNum <= 200) this.gameRumbleStrength = Math.round(gsnNum);
+      this.gyroOn = gy === '1';
+      const gsn2 = Number(gsn);
+      if (!Number.isNaN(gsn2) && gsn2 >= 100 && gsn2 <= 1000) this.gyroSensitivity = Math.round(gsn2);
+      const gdNum = Number(gd);
+      if (!Number.isNaN(gdNum) && gdNum >= 0 && gdNum <= 100) this.gyroDeadzone = Math.round(gdNum);
+      const gsmNum = Number(gsm);
+      if (!Number.isNaN(gsmNum) && gsmNum >= 0 && gsmNum <= 100) this.gyroSmoothing = Math.round(gsmNum);
       // 组合键：comboN=逗号分隔位号，combo_trigN=触发键标签（空=未挂）
       for (let i = 0; i < 8; i++) {
         const bs = await store.get('combo' + i, '') as string;
@@ -4763,6 +4916,8 @@ struct Index {
       // leave the game view back to the launcher (native side stays as it was)
       this.playing = false;
       this.startedSid = '';
+      this.rumbleSync();   // 停震动轮询 + 停马达；陀螺仪 off + motionReset
+      void this.gyroSync();
       return true;
     }
     return false;

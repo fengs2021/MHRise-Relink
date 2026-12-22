@@ -147,13 +147,19 @@ constexpr Rgba kEdge{58, 58, 66, 255}, kText{232, 232, 238, 255}, kOff{74, 74, 8
 constexpr Rgba kDim{150, 150, 160, 255}, kLine{34, 34, 40, 255};
 
 // Los textos del panel, en español si el sistema está en español y en inglés si no.
+// OHOS: no hay prop del sistema que leer aquí; ArkTS detecta el idioma del sistema (i18n) y
+// escribe hud_language (es/en/zh) en mhr.ini; sin esa línea, inglés como el resto del port.
 bool spanish() {
 #ifdef __ANDROID__
     char value[PROP_VALUE_MAX] = "";
     if (__system_property_get("persist.sys.locale", value) <= 0) __system_property_get("ro.product.locale", value);
     return value[0] == 'e' && value[1] == 's';
 #else
-    return true;
+    static const int lang = [] {
+        const char* v = getenv("NIER_LANG");
+        return v && *v ? (v[0] == 'e' && v[1] == 's' ? 1 : 0) : 0;  // sin variable: inglés
+    }();
+    return lang == 1;
 #endif
 }
 

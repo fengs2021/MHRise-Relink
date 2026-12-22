@@ -37,3 +37,16 @@ export const gamepadStatus: () => number;  // 0 uninitialized, 1 registered, 2 f
 export const luaReport: () => string;   // report text: reframework reference + Lua GC stats + runtime log lines
 export const luaScripts: () => string;  // JSON array of loaded autorun scripts, e.g. '["a.lua","sub/b.lua"]'
 export const luaErrors: () => string;   // JSON array of still-happening Lua script errors
+
+// Game rumble bridge (Android RiseGameRumbleModule): poll ~16 ms while playing.
+// Returns "left,right" (each 0..~2, game-set rumble strength); "" when the runtime
+// lacks game_rumble (RISE_OPTIONAL_RUMBLE) or no fresh (120 ms) rumble value.
+export const rumbleRead: () => string;
+
+// Gyro motion bridge (Android RiseGyroMotionModule): feed sensor samples to
+// rise_motion_publish — ts in ns, accel in m/s², gyro in rad/s. No-op when the
+// runtime lacks gyro_motion (RISE_OPTIONAL_GYRO).
+export const motionSample: (ts: number, ax: number, ay: number, az: number,
+  gx: number, gy: number, gz: number, rotation: number, sensitivity: number,
+  deadzone: number, smoothing: number, shock: boolean, yaw: boolean, pitch: boolean) => void;
+export const motionReset: () => void; // publish(nullptr): reset the motion filter

@@ -1,11 +1,12 @@
 #pragma once
 
-#include <jni.h>
-
+// Platform-neutral: the caller decides what to do with the text (Android returns it to Java
+// through JNI; OHOS writes it to the loader log). No JNIEnv here any more.
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <string>
 #include <mutex>
 
 namespace nn::ldn::diagnostics {
@@ -36,7 +37,7 @@ inline void received(size_t bytes) {
     collect([bytes](Activity& a) { ++a.rx_packets; a.rx_bytes += bytes; });
 }
 
-inline jstring record(JNIEnv* env, bool active, const char* state, size_t links) {
+inline std::string record(bool active, const char* state, size_t links) {
     static const char* last_state = nullptr;
     static size_t last_links = 0;
     Activity a;
@@ -44,12 +45,12 @@ inline jstring record(JNIEnv* env, bool active, const char* state, size_t links)
     {
         std::lock_guard lock(mutex);
         started = (epoch.load(std::memory_order_relaxed) & 1) != 0;
-        if (!active && !started) return nullptr;
+        if (!active && !started) return {};
         if (active != started) epoch.fetch_add(1, std::memory_order_relaxed);
         a = pending;
         pending = {};
         if (active && started && state == last_state && links == last_links && !a.tx_packets && !a.rx_packets &&
-            !a.hosted && !a.connected && !a.joined && !a.left && !a.disconnect) return nullptr;
+            !a.hosted && !a.connected && !a.joined && !a.left && !a.disconnect) return {};
         last_state = state;
         last_links = links;
     }
@@ -61,7 +62,7 @@ inline jstring record(JNIEnv* env, bool active, const char* state, size_t links)
                   a.left, a.disconnect ? a.disconnect : "none", static_cast<unsigned long long>(a.tx_packets),
                   static_cast<unsigned long long>(a.tx_bytes), static_cast<unsigned long long>(a.rx_packets),
                   static_cast<unsigned long long>(a.rx_bytes));
-    return env->NewStringUTF(line);
+    return std::string(line);
 }
 
 }  // namespace nn::ldn::diagnostics

@@ -3,7 +3,13 @@
 #include "loader/application_lua.h"
 #include "loader/lua_mod_hooks.h"
 #include "loader/mod_ui.h"
+// ANDROID_LOG_* 常量由 compat-stubs 的 android/log.h 或 loader_log.h 提供（mod_lua::log_message
+// 的两个实现各自处理平台输出），这里与其他 loader 头文件保持同一套守卫。
+#if defined(MHRISE_OHOS)
+#include "loader/loader_log.h"
+#else
 #include <android/log.h>
+#endif
 #include <lua.hpp>
 #include <exception>
 #include <string>
