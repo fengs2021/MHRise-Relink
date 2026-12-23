@@ -18,6 +18,8 @@ import { fileIo as fs } from '@kit.CoreFileKit';
 import { RiseRsz } from './RiseRsz';
 import { RisePak, PakEntry, pakHash } from './RisePak';
 import { ModPakSlots } from './ModPakSlots';
+import { RiseMotionFsm } from './RiseMotionFsm';
+import { RiseSoundBank } from './RiseSoundBank';
 
 function readWholeFile(path: string): Uint8Array {
   const file: fs.File = fs.openSync(path, fs.OpenMode.READ_ONLY);
@@ -45,7 +47,13 @@ const SHARED_RE: RegExp = new RegExp(
 // Containers whose class CRCs have to be rewritten.
 const RSZ_RE: RegExp = /\.(pfb\.17|user\.2|scn\.20|rcol\.20)$/i;
 // Files that would need texture/bank re-encoding first: counted, not converted.
-const NEEDS_ENCODER_RE: RegExp = /\.(tex\.28|bnk\.2\.x64)$/i;
+// Only textures still need an encoder of their own; sound banks are rebuilt by
+// RiseSoundBank, motion graphs by RiseMotionFsm.
+const NEEDS_ENCODER_RE: RegExp = /\.tex\.28$/i;
+// Wwise media banks: swapped by ID against the Switch bank's own samples.
+const BANK_RE: RegExp = /\.bnk\.2\.x64$/i;
+// Motion graphs: player-flag enum and class CRCs migrated in place.
+const MOTION_FSM_RE: RegExp = /\.motfsm2\.43$/i;
 
 const PC_PATH_RE: RegExp = /^(.*?)(?:^|\/)natives\/stm\/(.+)$/i;
 
@@ -55,6 +63,9 @@ export class PcConvertReport {
   classChanged: number = 0;   // objects whose CRC actually changed
   leftOut: number = 0;        // files with no converter (textures, banks)
   unmatched: number = 0;      // classes the Switch game's copies didn't know
+  banks: number = 0;          // sound banks rebuilt from the Switch samples
+  graphs: number = 0;         // motion graphs whose player flags were migrated
+  codecRefused: number = 0;   // WEM tracks needing a codec the Switch bank doesn't use
   pakPath: string = '';
   note: string = '';
 }
@@ -123,7 +134,7 @@ export class PcModConvert {
 
     const convertible: SourceFile[] = [];
     for (const f of files) {
-      if (SHARED_RE.test(f.rel)) convertible.push(f);
+      if (SHARED_RE.test(f.rel) || BANK_RE.test(f.rel) || MOTION_FSM_RE.test(f.rel)) convertible.push(f);
       else if (NEEDS_ENCODER_RE.test(f.rel)) report.leftOut++;
     }
     if (convertible.length === 0) {
@@ -167,6 +178,26 @@ export class PcModConvert {
       }
     } catch (e4) { /* no game index: convert without CRC data */ }
 
+    // Index of the game's own copies for the banks this mod ships (their DIDX drives the
+    // rebuild), looked up once.
+    const originalBanks: Map<number, PakEntry> = new Map<number, PakEntry>();
+    const bankCache: Map<string, Uint8Array> = new Map<string, Uint8Array>();
+    for (const f of convertible) {
+      if (!BANK_RE.test(f.rel)) continue;
+      const key: number = pakHash('natives/NSW/' + f.rel);
+      try {
+        const indexes: Map<string, Uint8Array> = PcModConvert.indexGame(gameRomfs);
+        for (const pakAbs of Array.from(indexes.keys())) {
+          const bytes: Uint8Array | undefined = indexes.get(pakAbs);
+          if (bytes === undefined) continue;
+          let idx: Map<number, PakEntry>;
+          try { idx = RisePak.entries(pakAbs, bytes, 600000); } catch (e) { continue; }
+          const e: PakEntry | undefined = idx.get(key);
+          if (e !== undefined) { originalBanks.set(key, e); break; }
+        }
+      } catch (e0) { /* no game index */ }
+    }
+
     // Rewrite the mod's own RSZ containers, then write them into a PAK.
     const stage: string = workDir + '/pcstage';
     try { fs.mkdirSync(stage, true); } catch (e5) { /* exists */ }
@@ -180,6 +211,31 @@ export class PcModConvert {
           const changed: number = RiseRsz.update(data, crcs);
           if (changed > 0) { report.crcUpdated++; report.classChanged += changed; }
         } catch (e7) { /* leave the file as it is */ }
+      }
+      // Motion graphs: migrate the player-flag enum and the class CRC in place.
+      if (MOTION_FSM_RE.test(f.rel)) {
+        try {
+          const rep = RiseMotionFsm.convert(data);
+          if (rep.flagsRemapped > 0) { report.graphs++; report.classChanged += rep.flagsRemapped; }
+        } catch (e8) {
+          failed++;
+          continue;   // a half-migrated graph hangs the game when the action fires
+        }
+      }
+      // Sound banks: rebuild from the Switch bank, taking only the changed tracks.
+      if (BANK_RE.test(f.rel)) {
+        const key: number = pakHash('natives/NSW/' + f.rel);
+        const entry: PakEntry | undefined = originalBanks.get(key);
+        if (entry === undefined) { report.leftOut++; continue; }
+        try {
+          let bankBytes: Uint8Array | undefined = bankCache.get(entry.pak);
+          if (bankBytes === undefined) { bankBytes = readWholeFile(entry.pak); bankCache.set(entry.pak, bankBytes); }
+          data = RiseSoundBank.convert(data, RisePak.decompress(entry, bankBytes));
+          report.banks++;
+        } catch (e9) {
+          report.codecRefused++;
+          continue;   // the message says which track and which codec pair
+        }
       }
       // The PAK key keeps the mod's path but under natives/NSW/, which is where the
       // Switch game looks for these resources.
@@ -214,7 +270,10 @@ export class PcModConvert {
     const bits: string[] = [];
     if (report.converted > 0) bits.push(report.converted + ' 个资源已转换');
     if (report.classChanged > 0) bits.push(report.classChanged + ' 个类型 CRC 已对齐 Switch');
-    if (report.leftOut > 0) bits.push(report.leftOut + ' 个需贴图/音库编码器，已跳过');
+    if (report.graphs > 0) bits.push(report.graphs + ' 个动作图已迁移');
+    if (report.banks > 0) bits.push(report.banks + ' 个音库已重建');
+    if (report.codecRefused > 0) bits.push(report.codecRefused + ' 个音库需 Wwise 重编码，已跳过');
+    if (report.leftOut > 0) bits.push(report.leftOut + ' 个需贴图编码器，已跳过');
     if (failed > 0) bits.push(failed + ' 个读取失败');
     report.note = bits.length > 0 ? bits.join('，') : '没有可转换的 PC 资源';
     return report;
