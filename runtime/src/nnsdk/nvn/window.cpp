@@ -407,13 +407,16 @@ GameClock* game_clock() {
 // resolution_648 o resolution_720: la escena a 1024x576, 1152x648 o 1280x720 (720p de verdad, sin escalar del juego), y
 // la dinámica baja desde ahí con los mismos pasos. Sin ninguno, 960x540 como el juego.
 constexpr size_t kRateField = 0x1a78;
-// 1.0.139: standard uses the first five steps. Wide adds 640, 576, 512 and 480 at the 960 base.
-// Steps below 0.5 are for GPUs that still can't hold the frame at 0.5 while the scene isn't
-// loading; they only engage when the bottom of the wide range is already in use and even that
-// overruns, so a healthy device never reaches them.
+// The full ladder. The first five are the game's own steps (704x396 at the bottom of the
+// 960x540 base); 0.66668..0.50001 are the old "wide" range.
 constexpr float kRates[] = {1.0f, 0.93334f, 0.86667f, 0.80001f, 0.73334f,
                             0.66668f, 0.60001f, 0.53335f, 0.50001f,
                             0.44445f, 0.40001f};
+// 0.44445 and 0.40001 (426x240 / 384x216 at the 960 base) are only for a GPU that still
+// can't hold the frame at 0.5. At that size the upscale is visibly soft, so they stay behind
+// an explicit switch rather than being reached automatically: <datos>/resolution_extreme.
+constexpr int kWideLevels = 9;
+constexpr int kExtremeLevels = static_cast<int>(std::size(kRates));
 
 // La base elegida: el ratio sobre 960x540 y las líneas, para el log
 struct BaseResolution {
@@ -469,11 +472,11 @@ void dynamic_resolution(int64_t period_ns) {
     const float now = *rate;
     if (!std::isfinite(now)) return;
     const bool wide = NVN_FLAG("dynres_wide");
-    // Standard keeps the game's own five steps going up, but is allowed to go below them
-    // when even the bottom of that range overruns: 704x396 is not enough for every GPU, and
-    // refusing to drop further only produced a heavy, hot frame rate. Wide starts at the top
-    // of the full range and uses all of it, as before.
-    const int levels = static_cast<int>(std::size(kRates));
+    // Both modes may drop below the game's five steps down to 0.5 (480x270 at the 960 base),
+    // because 704x396 is not enough for every GPU and staying there only made it hot. The two
+    // steps under 0.5 stay behind <datos>/resolution_extreme: at 384x216 the upscale is
+    // visibly soft, so that is the user's call, not an automatic one.
+    const int levels = NVN_FLAG("resolution_extreme") ? kExtremeLevels : kWideLevels;
     if (now < 0.2f) {  // The game owns the rate while loading.
         d.level = wide ? levels - 1 : 0;   // wide starts low after a load, standard starts full
         d.count = d.next = 0;
