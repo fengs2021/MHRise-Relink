@@ -408,8 +408,12 @@ GameClock* game_clock() {
 // la dinámica baja desde ahí con los mismos pasos. Sin ninguno, 960x540 como el juego.
 constexpr size_t kRateField = 0x1a78;
 // 1.0.139: standard uses the first five steps. Wide adds 640, 576, 512 and 480 at the 960 base.
+// Steps below 0.5 are for GPUs that still can't hold the frame at 0.5 while the scene isn't
+// loading; they only engage when the bottom of the wide range is already in use and even that
+// overruns, so a healthy device never reaches them.
 constexpr float kRates[] = {1.0f, 0.93334f, 0.86667f, 0.80001f, 0.73334f,
-                            0.66668f, 0.60001f, 0.53335f, 0.50001f};
+                            0.66668f, 0.60001f, 0.53335f, 0.50001f,
+                            0.44445f, 0.40001f};
 
 // La base elegida: el ratio sobre 960x540 y las líneas, para el log
 struct BaseResolution {
@@ -465,9 +469,13 @@ void dynamic_resolution(int64_t period_ns) {
     const float now = *rate;
     if (!std::isfinite(now)) return;
     const bool wide = NVN_FLAG("dynres_wide");
-    const int levels = wide ? static_cast<int>(std::size(kRates)) : 5;
+    // Standard keeps the game's own five steps going up, but is allowed to go below them
+    // when even the bottom of that range overruns: 704x396 is not enough for every GPU, and
+    // refusing to drop further only produced a heavy, hot frame rate. Wide starts at the top
+    // of the full range and uses all of it, as before.
+    const int levels = static_cast<int>(std::size(kRates));
     if (now < 0.2f) {  // The game owns the rate while loading.
-        d.level = wide ? levels - 1 : 0;
+        d.level = wide ? levels - 1 : 0;   // wide starts low after a load, standard starts full
         d.count = d.next = 0;
         d.since_change = 1000;
 #ifdef NVN_HAS_DYNRES_GUARD
@@ -529,12 +537,28 @@ void dynamic_resolution(int64_t period_ns) {
         if (d.guard.step_down(d.count, d.since_change, budget, nvn::last_frame_run_ns(), last) && level + 1 < levels)
             level++;
 #else
-        if (d.count >= 8 && d.since_change >= 15 && level + 1 < levels) {
-            double sum = 0;
-            int over = 0;
-            for (int k = 0; k < 8; k++) sum += last(k), over += last(k) > budget;
-            const bool cpu_fits = nvn::last_frame_run_ns() < 0.85 * budget;
-            if ((sum / 8 > 0.91 * budget || over >= 2) && cpu_fits) level++;
+        if (d.count >= 8 && level + 1 < levels) {
+            // Recent GPU times, sorted once: the median ignores a single hitch that a mean
+            // would turn into a resolution drop, and the p90 catches a scene that stays over
+            // even when the median still fits.
+            int64_t sorted[8];
+            for (int k = 0; k < 8; k++) sorted[k] = last(k);
+            std::sort(sorted, sorted + 8);
+            const int64_t median = sorted[4];
+            const int64_t p90 = sorted[7];
+            const bool emergency = p90 > 1.35 * budget;
+            // After a drop that clearly didn't help (still past the emergency line) the
+            // settle window shortens, so a heavy fight keeps stepping down instead of
+            // waiting the full 15 frames between each step.
+            const int settle_needed = level > 0 && emergency ? 6 : 15;
+            if (d.since_change >= settle_needed) {
+                const bool cpu_fits = nvn::last_frame_run_ns() < 0.85 * budget;
+                // Hop two steps when far over budget, so it settles in one adjustment.
+                int want = level;
+                if (emergency) want = std::min(level + 2, levels - 1);
+                else if (median > 0.97 * budget) want = level + 1;
+                if (want != level && cpu_fits) level = want;
+            }
         }
 #endif
         if (level == d.level && d.count >= 90 && d.since_change >= 90 && level > 0) {
