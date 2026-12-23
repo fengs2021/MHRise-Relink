@@ -313,33 +313,65 @@ interface PadGeom {
   w: number;
   h: number;
 }
+
+// 着色器包扫描状态（native shaderPackStatus 的 JSON）。
+interface ShaderScanStatus {
+  running: boolean;
+  phase: string;
+  percent: number;
+  rows: number;
+  total: number;
+  shaders: number;
+  computes: number;
+  skipped: number;
+  bytes: number;
+  error: string;
+  skip_unsupported: number;
+  skip_zstd: number;
+  skip_trunc: number;
+  skip_inflate: number;
+  skip_open: number;
+  skip_other: number;
+  last_err: string;
+}
+
+// 已安装着色器包校验结果（native shaderPackInfo 的 JSON）。
+interface ShaderPackInfo {
+  valid: boolean;
+  shaders: number;
+  computes: number;
+  warm: number;
+  bytes: number;
+  error: string;
+}
 // 声明式布局表：PadBtn 全部从这里取坐标（编辑器改这张表）。
 // ---- 虚拟按键坐标：安卓 Controls.HOME 默认布局（非 layout1219 自定义预设）----
 // 语义：x/y 是按键【中心点】占全屏宽高的比例（TouchPad.cx/cy = place.x*getWidth()）。
 // 尺寸：radius(c)=系数*u*scale，u=getHeight()*size/100；L/R 绘制为 2r×0.9r 胶囊、ZL/ZR 为 2r×1.3r 扳机。
 // 换算到 760×352 设计面（与安卓截图一致：L 左上、R 右上、ZL 左缘、ZR 右缘、−/+ 顶部、齿轮顶部中央）。
 const PAD_GEOM: PadGeom[] = [
-  { label: 'A', x: 689, y: 140, w: 44, h: 44 },
-  { label: 'B', x: 643, y: 189, w: 44, h: 44 },
-  { label: 'X', x: 643, y: 91, w: 44, h: 44 },
-  { label: 'Y', x: 598, y: 140, w: 44, h: 44 },
-  { label: 'L', x: 90, y: 20, w: 62, h: 30 },
-  { label: 'R', x: 600, y: 16, w: 78, h: 38 },
-  { label: 'ZL', x: 14, y: 57, w: 48, h: 34 },
-  { label: 'ZR', x: 698, y: 57, w: 48, h: 34 },
-  { label: '−', x: 304, y: 10, w: 30, h: 30 },
-  { label: '+', x: 426, y: 10, w: 30, h: 30 },
-  { label: 'L3', x: 19, y: 232, w: 30, h: 30 },
-  { label: 'R3', x: 430, y: 302, w: 30, h: 30 },
-  { label: '跑', x: 17, y: 159, w: 34, h: 34 },
-  // 安卓 HOME 表补键：MOD=(0.34,0.07) 30×30；WIREBUG A/X/B=(0.8964,0.4571)/(0.8887,0.3139)/(0.8887,0.6000) 42×42；
-  // PALAMUTE=(0.36,0.50) 34×34（0.8 系数按现有 34 尺寸落地）。x/y 为左上角 = 中心-半尺寸。
-  { label: 'MOD', x: 243.4, y: 9.6, w: 30, h: 30 },
+  { label: 'A', x: 688.8, y: 140.1, w: 43.65, h: 43.65 },
+  { label: 'B', x: 643.2, y: 189.4, w: 43.65, h: 43.65 },
+  { label: 'X', x: 643.2, y: 90.8, w: 43.65, h: 43.65 },
+  { label: 'Y', x: 597.6, y: 140.1, w: 43.65, h: 43.65 },
+  { label: 'L', x: 95.2, y: 23.3, w: 52.80, h: 23.76 },
+  { label: 'R', x: 612.0, y: 23.3, w: 52.80, h: 23.76 },
+  { label: 'ZL', x: 16.9, y: 60.2, w: 42.24, h: 27.46 },
+  { label: 'ZR', x: 700.9, y: 60.2, w: 42.24, h: 27.46 },
+  { label: '−', x: 304.4, y: 9.9, w: 29.57, h: 29.57 },
+  { label: '+', x: 426.0, y: 9.9, w: 29.57, h: 29.57 },
+  { label: 'L3', x: 19.4, y: 231.6, w: 29.57, h: 29.57 },
+  { label: 'R3', x: 429.8, y: 302.0, w: 29.57, h: 29.57 },
+  { label: '跑', x: 17.3, y: 159.1, w: 33.79, h: 33.79 },
+  // 安卓 HOME 表补键：MOD=(0.34,0.07)；WIREBUG A/X/B=(0.8964,0.4571)/(0.8887,0.3139)/(0.8887,0.6000)
+  // 半径 0.042u=14.78 → 29.57；WIREBUG 与 PALAMUTE 在安卓是覆盖游戏自绘 HUD 的透明区，这里同样只留命中框。
+  { label: 'MOD', x: 243.6, y: 9.9, w: 29.57, h: 29.57 },
   { label: '翔A', x: 668.3, y: 147.9, w: 26, h: 26 },
   { label: '翔X', x: 662.4, y: 97.5, w: 26, h: 26 },
   { label: '翔B', x: 662.4, y: 198.2, w: 26, h: 26 },
-  { label: '骑', x: 256.6, y: 159.0, w: 34, h: 34 },
-  { label: 'DPAD', x: 152, y: 232, w: 92, h: 92 }
+  { label: '骑', x: 256.7, y: 159.1, w: 33.79, h: 33.79 },
+  // 十字键：安卓 radius(DPAD)=0.13u=45.76 → 2r=91.52，中心 (0.26,0.79)*760x352=(197.6,278.1)
+  { label: 'DPAD', x: 151.8, y: 232.3, w: 91.52, h: 91.52 }
 ];
 
 // ---- Glyphs.java 调色板（ARGB；alpha 与安卓 plate()/inkColor() 的整数除法一致）----
@@ -719,9 +751,31 @@ struct Index {
   @State private romfsItemCount: number = 0;  // romfs 顶层项数
   @State private aocItemCount: number = 0;    // aoc 子目录（DLC）数
   @State private gameVersionText: string = ''; // 由 ExeFS main 的 NSO build ID 识别（如 US 16.0.1）
-  @State private shaderDlg: boolean = false;  // 着色器准备对话框
-  @State private shaderProg: number = 0;      // 伪进度（真扫描在 native 启动后）
+  // 启动器阶段着色器准备（对齐安卓 ShaderPackBuildDialog/GameShaderPackBuilder）：
+  // native 扫描游戏 RomFS/DLC 的 PAK 生成 rise_shaders.pack，可中断续做。
+  @State private shaderDlg: boolean = false;
+  @State private shaderPhase: string = 'idle';  // idle|index|scan|commit|done|failed|cancelled|ready
+  @State private shaderPct: number = 0;
+  @State private shaderRows: number = 0;
+  @State private shaderTotalRows: number = 0;
+  @State private shaderCount: number = 0;
+  @State private shaderComputes: number = 0;
+  @State private shaderSkipped: number = 0;
+  @State private shaderErr: string = '';
+  @State private shaderPackSummary: string = '';
+  @State private shaderAuto: boolean = false;   // 从「进入游戏」触发：完成/跳过后自动进入
+  @State private shaderStandalone: boolean = false;  // 从设置页发起：完成后只关闭对话框，不进入游戏
   private shaderTimer: number = -1;
+  // 游戏内着色器预热进度（runtime shader_warmup 模块写 <cfg>/shader_warmup.status）
+  @State private warmupDlg: boolean = false;
+  @State private warmupRunId: string = '';
+  @State private warmupTotal: number = 0;
+  @State private warmupDone: number = 0;
+  @State private warmupFailed: number = 0;
+  @State private warmupState: string = '';
+  @State private warmupReason: string = '';
+  private warmupTick: number = 0;
+  private warmupBgAt: number = 0;   // 「进入游戏，后台继续」点击时刻：短暂忽略旧 status，避免对话框闪回
   // ---- 多人 / MOD / 存档 ----
   @State private hubKey: string = '';
   @State private hubPort: string = '';
@@ -958,6 +1012,13 @@ struct Index {
           } catch (e2) {
             if (this.warmText.length > 0) this.warmText = '';
           }
+        }
+        // 游戏内着色器预热进度（每 ~500ms 读一次 <cfg>/shader_warmup.status）
+        this.warmupTick++;
+        if (this.warmupTick >= 5) {
+          this.warmupTick = 0;
+          if (this.playing) this.pollWarmupStatus();
+          else if (this.warmupDlg) this.warmupDlg = false;
         }
       } catch (e) { /* native not loaded yet */ }
     }, 100);
@@ -1245,6 +1306,17 @@ struct Index {
   }
 
   private enterGame(): void {
+    if (this.ctx === null) return;
+    if (this.gameDir.length === 0 || !fs.accessSync(this.gameDir + '/exefs')) {
+      this.status = 'game folder invalid: missing exefs/';
+      return;
+    }
+    // 安卓 beforeLaunch：没有有效着色器包时在启动器阶段先准备（可「跳过并启动」）。
+    if (this.beforeLaunchShader()) return;
+    this.doEnterGame();
+  }
+
+  private doEnterGame(): void {
     if (this.ctx === null) return;
     if (this.gameDir.length === 0 || !fs.accessSync(this.gameDir + '/exefs')) {
       this.status = 'game folder invalid: missing exefs/';
@@ -1878,28 +1950,254 @@ struct Index {
     }
   }
 
-  // 着色器准备对话框（SetupActivity 的 shaderPack 步骤简化）：伪进度推进到 90% 后等待用户选择。
-  private openShaderDlg(): void {
-    this.shaderProg = 0;
+  // ---- 启动器阶段着色器准备（对齐安卓 ShaderPackBuildDialog + GameShaderPackBuilder）----
+  // native 扫描游戏 RomFS/DLC 的 PAK 生成 <data>/rise_shaders.pack（RSPK），可中断续做。
+  private iniSwitch(key: string): boolean {
+    try { const v: string = mhrise.getIni(key); return v.length > 0 && v !== '0'; } catch (e) { return false; }
+  }
+
+  private shaderPackInfo(): ShaderPackInfo {
+    try {
+      return JSON.parse(mhrise.shaderPackInfo(this.cfgDir)) as ShaderPackInfo;
+    } catch (e) {
+      return { valid: false, shaders: 0, computes: 0, warm: 0, bytes: 0, error: '' };
+    }
+  }
+
+  private shaderPackSummaryText(info: ShaderPackInfo): string {
+    return '着色器包：' + info.shaders + ' 个变体（含 ' + info.computes + ' 个计算着色器）· ' +
+      (info.bytes / 1048576).toFixed(1) + ' MB';
+  }
+
+  // autoEnter=true：来自「进入游戏」的无包自动准备（安卓 beforeLaunch）；
+  // standalone=true：来自设置页「扫描当前游戏和 DLC」（完成后不进入游戏）。
+  private openShaderDlg(autoEnter: boolean = false, standalone: boolean = false): void {
+    this.shaderAuto = autoEnter;
+    this.shaderStandalone = standalone;
     this.shaderDlg = true;
-    this.closeShaderTimer();
-    this.shaderTimer = setInterval(() => {
-      if (this.shaderProg < 90) {
-        this.shaderProg = this.shaderProg + 2;
-      } else {
-        this.closeShaderTimer();
+    this.shaderErr = '';
+    this.shaderPct = 0;
+    this.shaderRows = 0;
+    this.shaderTotalRows = 0;
+    this.shaderCount = 0;
+    this.shaderComputes = 0;
+    this.shaderSkipped = 0;
+    try {
+      const cur: ShaderScanStatus = JSON.parse(mhrise.shaderPackStatus()) as ShaderScanStatus;
+      if (cur.running) {   // 已有扫描在跑：接上进度
+        this.applyShaderStatus(cur);
+        if (cur.phase === 'done') this.shaderPhase = 'done';
+        this.startShaderTimer();
+        return;
       }
-    }, 120);
+    } catch (e0) { /* native not loaded */ }
+    const info: ShaderPackInfo = this.shaderPackInfo();
+    if (info.valid) {
+      this.shaderPackSummary = this.shaderPackSummaryText(info);
+      this.shaderCount = info.shaders;
+      this.shaderComputes = info.computes;
+      if (autoEnter) {   // 已有有效包：直接进入游戏（由 runtime 预热）
+        this.shaderDlg = false;
+        this.shaderAuto = false;
+        this.doEnterGame();
+        return;
+      }
+      this.shaderPhase = 'ready';   // 手动打开：显示现成包，可「重新生成」或「进入游戏」
+      return;
+    }
+    this.startShaderScan();
+  }
+
+  private startShaderScan(): void {
+    this.shaderPhase = 'index';
+    this.shaderPct = 0;
+    this.shaderErr = '';
+    try {
+      const r: string = mhrise.shaderPackStart(this.gameDir, this.cfgDir);
+      if (r.length > 0) this.shaderErr = r;
+    } catch (e) {
+      this.shaderErr = this.err(e as Error);
+      this.shaderPhase = 'failed';
+      return;
+    }
+    this.startShaderTimer();
+  }
+
+  private applyShaderStatus(st: ShaderScanStatus): void {
+    this.shaderPhase = st.phase;
+    if (st.percent >= 0) this.shaderPct = st.percent;
+    this.shaderRows = st.rows;
+    this.shaderTotalRows = st.total;
+    this.shaderCount = st.shaders;
+    this.shaderComputes = st.computes;
+    this.shaderSkipped = st.skipped;
+    if (st.phase === 'failed' && st.error.length > 0) {
+      let d: string = st.error;
+      if (st.skipped > 0) {
+        d += ' [skipped=' + st.skipped + ' flags=' + st.skip_unsupported + ' zstd=' + st.skip_zstd +
+          ' trunc=' + st.skip_trunc + ' inflate=' + st.skip_inflate + ' open=' + st.skip_open +
+          ' other=' + st.skip_other + ' last=' + (st.last_err.length > 0 ? st.last_err : '-') + ']';
+      }
+      this.shaderErr = d;
+    }
+  }
+
+  private startShaderTimer(): void {
+    if (this.shaderTimer >= 0) return;
+    this.shaderTimer = setInterval(() => { this.shaderTick(); }, 250);
+    this.shaderTick();
+  }
+
+  private shaderTick(): void {
+    let st: ShaderScanStatus;
+    try { st = JSON.parse(mhrise.shaderPackStatus()) as ShaderScanStatus; } catch (e) { return; }
+    this.applyShaderStatus(st);
+    if (st.running) return;
+    this.closeShaderTimer();
+    if (st.phase === 'done' && this.shaderAuto) {
+      this.shaderDlg = false;
+      this.shaderAuto = false;
+      this.refreshShaderPack();
+      this.doEnterGame();
+    } else if (st.phase === 'cancelled' && this.shaderAuto) {
+      this.shaderDlg = false;
+      this.shaderAuto = false;
+      this.doEnterGame();
+    }
   }
 
   private closeShaderTimer(): void {
     if (this.shaderTimer >= 0) { clearInterval(this.shaderTimer); this.shaderTimer = -1; }
   }
 
+  // 「取消」/「跳过并启动」：取消扫描（.building 保留可续做）；自动触发时继续进入游戏。
+  private cancelShaderDlg(): void {
+    try { mhrise.shaderPackCancel(); } catch (e) { /* ignore */ }
+    this.closeShaderTimer();
+    this.shaderDlg = false;
+    this.shaderStandalone = false;
+    if (this.shaderAuto) {
+      this.shaderAuto = false;
+      this.doEnterGame();
+    }
+  }
+
+  // 对话框「进入游戏」：结束对话框并进入游戏。
   private finishShaderDlg(): void {
     this.closeShaderTimer();
     this.shaderDlg = false;
-    this.enterGame();
+    this.shaderAuto = false;
+    this.shaderStandalone = false;
+    this.refreshShaderPack();
+    this.doEnterGame();
+  }
+
+  // 对话框「关闭」：结束对话框，留在启动器/设置页。
+  private closeShaderDlg(): void {
+    this.closeShaderTimer();
+    this.shaderDlg = false;
+    this.shaderAuto = false;
+    this.shaderStandalone = false;
+    this.refreshShaderPack();
+  }
+
+  private retryShaderScan(): void {
+    this.shaderErr = '';
+    // 「重试 / 重新生成」：丢弃旧扫描检查点，从第 0 行重新扫描（取消后重新打开仍会续做）。
+    try { mhrise.shaderPackClear(this.cfgDir); } catch (e) { /* ignore */ }
+    this.shaderRows = 0;
+    this.shaderTotalRows = 0;
+    this.shaderCount = 0;
+    this.shaderComputes = 0;
+    this.shaderSkipped = 0;
+    this.startShaderScan();
+  }
+
+  // 安卓 beforeLaunch：没有有效着色器包时，在启动器阶段先扫描生成（可「跳过并启动」）。
+  // 返回 true 表示已打开准备对话框（调用方不要再进入游戏）。
+  private beforeLaunchShader(): boolean {
+    if (this.ctx === null || this.cfgDir.length === 0) return false;
+    if (this.iniSwitch('no_shader_warmup') || this.iniSwitch('no_spirv_cache')) return false;
+    try {
+      const pak: string = this.gameDir + '/romfs/re_chunk_000.pak';
+      if (!fs.statSync(pak).isFile()) return false;
+      const info: ShaderPackInfo = this.shaderPackInfo();
+      if (info.valid) return false;
+    } catch (e) {
+      return false;
+    }
+    this.openShaderDlg(true);
+    return true;
+  }
+
+  // ---- 游戏内着色器预热进度（runtime shader_warmup 模块，协议同安卓 ShaderWarmupProtocol）----
+  // 读 <cfg>/shader_warmup.status；「进入游戏，后台继续」写 <cfg>/shader_warmup.control。
+  private pollWarmupStatus(): void {
+    if (this.warmupBgAt > 0 && Date.now() - this.warmupBgAt < 2500) {
+      if (this.warmupDlg) this.warmupDlg = false;
+      return;
+    }
+    try {
+      const p: string = this.cfgDir + '/shader_warmup.status';
+      const raw: string = fs.readTextSync(p);
+      let version: string = ''; let runId: string = ''; let holding: string = '';
+      let state: string = ''; let reason: string = '';
+      let total: number = 0; let done: number = 0; let failed: number = 0;
+      for (const line of raw.split('\n')) {
+        const eq: number = line.indexOf('=');
+        if (eq <= 0) continue;
+        const k: string = line.substring(0, eq);
+        const v: string = line.substring(eq + 1).trim();
+        if (k === 'version') version = v;
+        else if (k === 'run_id') runId = v;
+        else if (k === 'holding') holding = v;
+        else if (k === 'state') state = v;
+        else if (k === 'reason') reason = v;
+        else if (k === 'total') total = Number(v);
+        else if (k === 'done') done = Number(v);
+        else if (k === 'failed') failed = Number(v);
+      }
+      let fresh: boolean = false;
+      try {
+        const st = fs.statSync(p);
+        fresh = st.mtime > 0 && (Date.now() / 1000 - st.mtime) < 10;
+      } catch (eS) { fresh = false; }
+      if (version === '1' && holding === '1' && fresh && state !== 'complete' && state !== 'failed') {
+        this.warmupDlg = true;
+        this.warmupRunId = runId;
+        this.warmupState = state;
+        this.warmupReason = reason;
+        this.warmupTotal = total;
+        this.warmupDone = done;
+        this.warmupFailed = failed;
+      } else if (this.warmupDlg) {
+        this.warmupDlg = false;
+      }
+    } catch (e) {
+      if (this.warmupDlg) this.warmupDlg = false;
+    }
+  }
+
+  private warmupMessage(): string {
+    const total: number = this.warmupTotal;
+    if (total <= 0) return '读取着色器包和缓存…';
+    let s: string = (this.warmupDone + this.warmupFailed) + ' / ' + total;
+    if (this.warmupFailed > 0) s += ' · 失败 ' + this.warmupFailed;
+    if (this.warmupReason === 'low_memory') s += ' · 等待可用内存';
+    return s;
+  }
+
+  private warmupBackground(): void {
+    try {
+      const p: string = this.cfgDir + '/shader_warmup.control';
+      const tmp: string = p + '.tmp';
+      const f: fs.File = fs.openSync(tmp, fs.OpenMode.CREATE | fs.OpenMode.READ_WRITE | fs.OpenMode.TRUNC);
+      fs.writeSync(f.fd, 'version=1\nrun_id=' + this.warmupRunId + '\ncommand=background\n');
+      fs.closeSync(f.fd);
+      fs.renameSync(tmp, p);
+    } catch (e) { /* ignore */ }
+    this.warmupBgAt = Date.now();
+    this.warmupDlg = false;
   }
 
   private applyPreset(fast: boolean): void {
@@ -1993,29 +2291,43 @@ struct Index {
   }
 
   // ---- Glyphs.java 矢量路径（ArkUI Path.commands，局部坐标）----
-  // 扳机形：从内侧下角→外下圆角→外上→外上圆弧到顶→内上；lift=h*0.35（外侧抬起）。
+  // 扳机形，逐点对齐 Glyphs.shoulder(trigger=true)：
+  //   moveTo(inner, b) / lineTo(outer + dir*h*0.45, b) / quadTo(outer,b → outer, b-h*0.45)
+  //   lineTo(outer, t + h*0.1) / quadTo(outer, t-lift → outer+dir*w*0.45, t-lift*0.4)
+  //   quadTo(inner-dir*w*0.1, t → inner, t+h*0.15)      (lift = h*0.35)
+  // 局部坐标：t=lift（顶边下移 lift 给抬起的圆弧留空间），b=lift+h。totalH = lift + h。
   private triggerPath(w: number, h: number, left: boolean): string {
     const lift: number = h * 0.35;
+    const t: number = lift;
+    const b: number = lift + h;
     const outer: number = left ? 0 : w;
     const inner: number = left ? w : 0;
     const dir: number = left ? 1 : -1;
-    let d: string = 'M' + this.pathNum(inner) + ' ' + this.pathNum(h + lift);
-    d += ' L' + this.pathNum(outer + dir * h * 0.45) + ' ' + this.pathNum(h + lift);
-    d += ' Q' + this.pathNum(outer) + ' ' + this.pathNum(h + lift) + ' ' + this.pathNum(outer) + ' ' + this.pathNum(h - h * 0.45 + lift);
-    d += ' L' + this.pathNum(outer) + ' ' + this.pathNum(h * 0.1 + lift);
-    d += ' Q' + this.pathNum(outer) + ' 0 ' + this.pathNum(outer + dir * w * 0.45) + ' ' + this.pathNum(lift * 0.6);
-    d += ' Q' + this.pathNum(inner - dir * w * 0.1) + ' ' + this.pathNum(lift) + ' ' + this.pathNum(inner) + ' ' + this.pathNum(h * 0.15 + lift);
+    let d: string = 'M' + this.pathNum(inner) + ' ' + this.pathNum(b);
+    d += ' L' + this.pathNum(outer + dir * h * 0.45) + ' ' + this.pathNum(b);
+    d += ' Q' + this.pathNum(outer) + ' ' + this.pathNum(b) + ' ' + this.pathNum(outer) + ' ' + this.pathNum(b - h * 0.45);
+    d += ' L' + this.pathNum(outer) + ' ' + this.pathNum(t + h * 0.1);
+    d += ' Q' + this.pathNum(outer) + ' ' + this.pathNum(t - lift) + ' ' + this.pathNum(outer + dir * w * 0.45) +
+      ' ' + this.pathNum(t - lift * 0.4);
+    d += ' Q' + this.pathNum(inner - dir * w * 0.1) + ' ' + this.pathNum(t) + ' ' + this.pathNum(inner) +
+      ' ' + this.pathNum(t + h * 0.15);
     return d + ' Z';
   }
 
-  // 摇杆边缘 8 个小菱形（i*45°，位置 r*0.86，半对角 r*0.07）。
+  // 扳机 Path 容器高度：安卓的几何从 t-lift 一直到 b，所以总高是 h + lift（不是 h）。
+  private triggerBoxH(h: number): number {
+    return h * 1.35;
+  }
+
+  // 摇杆边缘 8 个小菱形（Glyphs.stick：i*45°，位置 r*0.86，半对角 r*0.06 / r*0.04 交替——
+  // 交替才有安卓那种「长短刻度」的观感，统一大小会变成一圈均质小方块）。
   private stickTicks(r: number): string {
     let d: string = '';
     for (let i = 0; i < 8; i++) {
       const a: number = Math.PI / 4 * i;
       const mx: number = r + Math.cos(a) * r * 0.86;
       const my: number = r + Math.sin(a) * r * 0.86;
-      const k: number = r * 0.07;
+      const k: number = r * (i % 2 === 0 ? 0.06 : 0.04);
       d += 'M' + this.pathNum(mx) + ' ' + this.pathNum(my - k) + ' L' + this.pathNum(mx + k) + ' ' + this.pathNum(my);
       d += ' L' + this.pathNum(mx) + ' ' + this.pathNum(my + k) + ' L' + this.pathNum(mx - k) + ' ' + this.pathNum(my) + ' Z ';
     }
@@ -2053,6 +2365,28 @@ struct Index {
     const y3: number = half + sy * base - sx * w;
     return 'M' + this.pathNum(x1) + ' ' + this.pathNum(y1) + ' L' + this.pathNum(x2) + ' ' + this.pathNum(y2)
       + ' L' + this.pathNum(x3) + ' ' + this.pathNum(y3) + ' Z';
+  }
+
+  // 齿轮（Glyphs.gear）：8 齿 = 16 个交替半径的顶点（外 r、内 r*0.76），
+  // 每个顶点带半个齿宽的圆弧；中心挖 r*0.34 的孔。安卓是 Canvas 路径，这里生成等价的 commands。
+  // cx/cy 是容器中心，size = 2r。
+  private gearPath(size: number): string {
+    const r: number = size / 2;
+    const c: number = r;
+    const teeth: number = 8;
+    let d: string = '';
+    for (let i = 0; i < teeth * 2; i++) {
+      const a0: number = Math.PI * 2 * i / (teeth * 2) - Math.PI / (teeth * 2);
+      const a1: number = a0 + Math.PI / teeth;
+      const rr: number = i % 2 === 0 ? r : r * 0.76;
+      const x0: number = c + Math.cos(a0) * rr;
+      const y0: number = c + Math.sin(a0) * rr;
+      const x1: number = c + Math.cos(a1) * rr;
+      const y1: number = c + Math.sin(a1) * rr;
+      d += (i === 0 ? 'M' : 'L') + this.pathNum(x0) + ' ' + this.pathNum(y0);
+      d += ' L' + this.pathNum(x1) + ' ' + this.pathNum(y1);
+    }
+    return d + ' Z';
   }
 
   private knobOffX(): number {
@@ -2106,18 +2440,22 @@ struct Index {
           .textAlign(TextAlign.Center)
           .hitTestBehavior(HitTestMode.None)
       } else if (this.padShape(label) === 'trigger') {
-        // Glyphs.shoulder(trigger)：外侧抬起 h*0.35 的扳机形（ZL 外侧在左、ZR 外侧在右）
-        // 扳机形受外层 Stack 的 h 高裁剪：把形状高度压到 h/1.35，让抬起的外侧完整落在框内。
-        Path({ width: w, height: h }).commands(this.triggerPath(w, h / 1.35, label === 'ZL'))
+        // Glyphs.shoulder(trigger)：h=1.3r 的扳机，外侧抬起 h*0.35 的圆弧。
+        // 之前把几何压成 h/1.35 迁就外层裁剪，结果是整个扳机被压扁、圆弧变形；
+        // 现在路径按安卓原始点算，容器给足 h*1.35，形状不再失真。
+        Path({ width: w, height: this.triggerBoxH(h) }).commands(this.triggerPath(w, h, label === 'ZL'))
           .fill(this.plateFill(label))
           .stroke(this.padStroke(label))
           .strokeWidth(h * 0.08)
           .position({ x: 0, y: 0 })
         Text(label)
-          .fontSize(h * 0.46)
+          .fontSize(h * 0.62)
           .fontColor(this.padInk(label))
           .textAlign(TextAlign.Center)
-          .translate({ y: h * 0.12 })
+          .width(w)
+          // 文字按扳机「可见主体」居中：容器高 h*1.35，主体从 y=h*0.35 到 y=h*1.35，
+          // 所以主体中心在 h*0.85，而 Text 默认在容器中心 h*0.675 —— 下移 h*0.175。
+          .translate({ y: h * 0.175 })
           .hitTestBehavior(HitTestMode.None)
       } else if (this.padShape(label) === 'small') {
         // Glyphs.small：圆盘 + −/＋ 横竖杠（bar=r*0.5, thick=r*0.16）
@@ -2138,15 +2476,12 @@ struct Index {
             .fill(this.padInk(label))
         }
       } else if (this.padShape(label) === 'stickclick') {
-        // Glyphs.small(L3/R3)：摇杆俯视——外圈 0.8r + 上移 0.22r 的 0.36r 圆 + 0.14r 实心 + 下方文字
+        // Glyphs.small(L3/R3)，逐项对齐：外环 0.36r（描边 r*0.08）居中上移 0.22r，实心圆心 0.14r 同位置，
+        // 名字在 cy + r*0.45、字号 r*0.46。之前把外环当成实心圆再加一个内环，画出来是一枚「纽扣」而不是摇杆俯视。
         Circle({ width: w, height: w })
           .fill(this.plateFill(label))
           .stroke(this.padStroke(label))
           .strokeWidth(w / 2 * 0.09)
-        Circle({ width: w * 0.8, height: w * 0.8 })
-          .fill('#00000000')
-          .stroke(this.padInk(label))
-          .strokeWidth(w / 2 * 0.08)
         Circle({ width: w * 0.36, height: w * 0.36 })
           .fill('#00000000')
           .stroke(this.padInk(label))
@@ -2187,7 +2522,9 @@ struct Index {
       }
     }
     .width(w)
-    .height(h)
+    // 扳机的 Path 比可视高（外侧圆弧抬到 h*1.35），Stack 若按 h 裁剪会把圆弧切掉。
+    .height(this.padShape(label) === 'trigger' ? this.triggerBoxH(h) : h)
+    .clip(false)
     .position({ x: this.padX(label, x), y: this.padY(label, y) })
     .onTouch((e: TouchEvent) => {
         if (this.editLayout) {
@@ -2321,7 +2658,12 @@ struct Index {
 
   @Builder
   StickBase() {
-    // Glyphs.stick：DEEP*0.7 底盘 + 外圈 + 内圈 + 8 方向菱形刻度 + 跟随手指的旋钮（按下高亮 GOLD）
+    // Glyphs.stick，逐项对齐：
+    //   底盘 roundRect(round = r*0.34，近似安卓 shape=1 的圆) fill DEEP*0.7，edge BRONZE 宽 r*0.035
+    //   内环 r*0.70，edge BRONZE/2 宽 r*0.015
+    //   8 向菱形刻度（长短交替）
+    //   旋钮 knob=r*0.42：fill WINE*0.9（按下 GOLD），edge 宽 knob*0.1，内圈 knob*0.62 宽 knob*0.06，圆心 knob*0.12
+    // 旋钮位移 = kx*(r - knob*0.6)，与安卓一致（见 knobOffX/knobOffY）。
     Stack() {
       Circle({ width: this.stickRadius * 2, height: this.stickRadius * 2 })
         .fill(C_DEEP_70)
@@ -2333,17 +2675,20 @@ struct Index {
         .strokeWidth(this.stickRadius * 0.015)
       Path({ width: this.stickRadius * 2, height: this.stickRadius * 2 }).commands(this.stickTicks(this.stickRadius))
         .fill(C_BRONZE_75)
+      // knob = r*0.42 → 直径 0.84r
       Circle({ width: this.stickRadius * 0.84, height: this.stickRadius * 0.84 })
         .fill(this.leftStickDown ? C_GOLD : C_WINE_90)
         .stroke(C_BRONZE)
-        .strokeWidth(this.stickRadius * 0.042)
+        .strokeWidth(this.stickRadius * 0.42 * 0.1)
         .translate({ x: this.knobOffX(), y: this.knobOffY() })
-      Circle({ width: this.stickRadius * 0.84 * 0.62, height: this.stickRadius * 0.84 * 0.62 })
+      // 内圈 knob*0.62 = 0.42r*0.62 = 0.2604r → 直径 0.5208r；线宽 knob*0.06
+      Circle({ width: this.stickRadius * 0.5208, height: this.stickRadius * 0.5208 })
         .fill('#00000000')
         .stroke(this.leftStickDown ? C_DEEP : C_GOLD)
-        .strokeWidth(this.stickRadius * 0.0252)
+        .strokeWidth(this.stickRadius * 0.42 * 0.06)
         .translate({ x: this.knobOffX(), y: this.knobOffY() })
-      Circle({ width: this.stickRadius * 0.84 * 0.12, height: this.stickRadius * 0.84 * 0.12 })
+      // 圆心 knob*0.12 = 0.0504r → 直径 0.1008r
+      Circle({ width: this.stickRadius * 0.1008, height: this.stickRadius * 0.1008 })
         .fill(this.leftStickDown ? C_DEEP : C_GOLD)
         .translate({ x: this.knobOffX(), y: this.knobOffY() })
     }
@@ -2384,6 +2729,8 @@ struct Index {
     Stack() {
       Path({ width: this.dpadR() * 2, height: this.dpadR() * 2 }).commands(this.dpadPath(this.dpadR()))
         .fill(this.editLayout ? '#99C49646' : C_WINE_90)
+      // 按下臂块：Glyphs.dpad 里是 cx±arm / cy-half → cx±arm / cy-arm 的矩形（arm=half*0.36）。
+      // 局部坐标里 half=half、arm=0.36*half，于是块宽=2*arm、块高=half-arm。
       if ((this.dpadDirs & 1) !== 0) {
         Rect({ width: this.dpadR() * 0.72, height: this.dpadR() * 0.64 })
           .fill(C_GOLD)
@@ -2416,6 +2763,7 @@ struct Index {
         .fill(this.dpadInk(2))
       Path({ width: this.dpadR() * 2, height: this.dpadR() * 2 }).commands(this.dpadArrowPath(this.dpadR(), 3))
         .fill(this.dpadInk(3))
+      // 中心铜点：安卓 c.drawCircle(cx, cy, arm*0.35)。arm=0.36half → 直径 0.252half（=现在的 0.252R，正确）
       Circle({ width: this.dpadR() * 0.252, height: this.dpadR() * 0.252 })
         .fill(C_BRONZE)
     }
@@ -2740,22 +3088,35 @@ struct Index {
         this.Launcher()
       }
       if (this.playing) {
-        if (this.showPad && this.padVisibleNow) { this.VirtualPad() }
-        // 安卓 MENU 键位置：顶部正中 (0.50, 0.07) → (365,10) 30vp 圆盘齿轮
-        Button('⚙')
-          .fontSize(16 * (this.winH > 0 ? this.winH / 352 : 1))
-          .width(30 * (this.winH > 0 ? this.winH / 352 : 1))
-          .height(30 * (this.winH > 0 ? this.winH / 352 : 1))
-          .backgroundColor('#7A4A1816')
-          .borderRadius(15 * (this.winH > 0 ? this.winH / 352 : 1))
-          .borderWidth(1)
-          .borderColor('#C49646')
-          .fontColor('#E2B65C')
-          .position({
-            x: 365 * (this.winW > 0 ? this.winW / 760 : 1),
-            y: 10 * (this.winH > 0 ? this.winH / 352 : 1)
-          })
-          .onClick(() => { this.openSettings(); })
+        if (this.showPad && this.padVisible()) { this.VirtualPad() }
+        // 安卓 MENU：位置 (0.50,0.07)，Glyphs.small(MENU) 画的是 r*0.09 圆盘 + 8 齿齿轮(r*0.62) + 挖孔。
+        // 原先这里是 Button('⚙')：HarmonyOS 默认字体里没有 U+2699，格子里只剩下空圆盘。
+        Stack() {
+          Circle({ width: 29.57, height: 29.57 })
+            .fill(C_WINE_90)
+            .stroke(C_BRONZE)
+            .strokeWidth(29.57 / 2 * 0.09)
+            .position({ x: 0, y: 0 })
+          // 齿轮本体 r = 0.62*(29.57/2) = 9.17 → 直径 18.33，居中：x=y=(29.57-18.33)/2
+          Path({ width: 18.33, height: 18.33 })
+            .commands(this.gearPath(18.33))
+            .fill(C_GOLD)
+            .position({ x: 5.62, y: 5.62 })
+          // 中心孔 0.34*9.17=3.12 → 直径 6.24，居中：(29.57-6.24)/2
+          Circle({ width: 6.24, height: 6.24 })
+            .fill(C_WINE_90)
+            .position({ x: 11.67, y: 11.67 })
+        }
+        .width(29.57)
+        .height(29.57)
+        .alignContent(Alignment.TopStart)
+        .scale({
+          x: this.winW > 0 ? this.winW / 760 : 1,
+          y: this.winH > 0 ? this.winH / 352 : 1,
+          centerX: 0, centerY: 0
+        })
+        .position({ x: 365.2, y: 9.9 })
+        .onClick(() => { this.openSettings(); })
         if (this.warmText.length > 0) {
           Text(this.warmText)
             .fontSize(9)
@@ -2809,6 +3170,17 @@ struct Index {
         // 对话框遮罩：点击空白处不关闭（两按钮都进入游戏）
         Column() {
           this.ShaderDialog()
+        }
+        .width('100%')
+        .height('100%')
+        .justifyContent(FlexAlign.Center)
+        .alignItems(HorizontalAlign.Center)
+        .backgroundColor('#66000000')
+      }
+      if (this.playing && this.warmupDlg) {
+        // 游戏内着色器预热进度（安卓 RiseShaderWarmupModule 对话框）：可转入后台继续
+        Column() {
+          this.WarmupDialog()
         }
         .width('100%')
         .height('100%')
@@ -3537,9 +3909,9 @@ struct Index {
               ForEach(this.flagItems, (f: FlagItem) => {
                 if (f.key === 'no_shader_warmup') { this.FlagRow(f) }
               }, (f: FlagItem) => f.key + (f.on ? '1' : '0'))
-              this.ActionRow('扫描当前游戏和 DLC', '说明',
-                '扫描当前游戏和 DLC 生成着色器包（从下次启动生效）。（构建器后续接入）',
-                () => { this.helpKey = this.helpKey === 'act:扫描当前游戏和 DLC' ? '' : 'act:扫描当前游戏和 DLC'; })
+              this.ActionRow('扫描当前游戏和 DLC', '生成',
+                '扫描当前游戏 RomFS 与 DLC 生成着色器包（从下次启动生效）。中断后可续做；成功后替换着色器包，已编译缓存保留。',
+                () => { this.openShaderDlg(false, true); })
               this.ActionRow('导入着色器（.pack 或 .zip）', '选择',
                 '只有本次安装导出且通过校验的备份才能恢复。导入 rise_shaders.pack，重启后生效。',
                 () => { void this.importShaderPack(); })
@@ -4371,6 +4743,12 @@ struct Index {
 
   private stateTick(): void {
     try { this.gameStateNow = mhrise.gameTouchState(); } catch (e) { /* ignore */ }
+    // TEMP: report why the pad may be hidden. Remove once the display chain is confirmed.
+    if (this.padDebugTick++ % 8 === 0) {
+      console.info('MHRisePad probe playing=' + this.playing + ' showPad=' + this.showPad +
+        ' loadingControls=' + this.loadingControlsOn + ' state=' + this.gameStateNow +
+        ' visible=' + this.padVisible());
+    }
     this.gperfSample();
     if (this.radialTouch !== null) this.radialPush();
     if (this.sceneLayoutOn) this.sceneTick();
@@ -4803,7 +5181,10 @@ struct Index {
   private sceneSnap: string[] = ['', ''];  // 两场景的布局+组合键快照（JSON）
   private blankATimer: number = -1;
   private blankAHelding: boolean = false;
-  get padVisibleNow(): boolean {
+  // A plain method, not a getter: the @Builder template evaluates getters in a way that
+  // returned undefined for this one, which silently hid the whole virtual pad (state=65,
+  // playing/showPad both true, and still nothing drew).
+  private padVisible(): boolean {
     if (!this.loadingControlsOn) return true;
     return (this.gameStateNow & 64) === 0;
   }
@@ -4811,6 +5192,7 @@ struct Index {
   // ---- 道具栏触摸（item_bar_touch）：Lua 探针写 <cfgDir>/item_touch_bounds.txt，ArkTS 读边界并发送手势 ----
   // 游戏服务读数（GamePerformance）：每 4 个采样周期（约 1 秒）取一次，供 HUD 显示。
   private gperfTick: number = 0;
+  private padDebugTick: number = 0;
   private gperfSample(): void {
     if (++this.gperfTick < 4) return;
     this.gperfTick = 0;
@@ -6891,25 +7273,107 @@ struct Index {
     .backgroundColor('#FF26120E')
   }
 
-  // 着色器准备对话框（对齐 SetupActivity 的 shaderPack 准备步骤；进度为伪进度）
+  private shaderBusy(): boolean {
+    return this.shaderPhase === 'index' || this.shaderPhase === 'scan' || this.shaderPhase === 'commit';
+  }
+
+  private shaderStatusText(): string {
+    if (this.shaderPhase === 'index') return '正在读取游戏索引…';
+    if (this.shaderPhase === 'scan') {
+      return this.shaderTotalRows > 0
+        ? ('正在扫描：' + this.shaderPct + '%（' + this.shaderRows + ' / ' + this.shaderTotalRows + '）')
+        : '正在扫描…';
+    }
+    if (this.shaderPhase === 'commit') return '正在保存着色器包…';
+    if (this.shaderPhase === 'done') {
+      let s: string = '着色器包已生成：' + this.shaderCount + ' 个变体（含 ' + this.shaderComputes + ' 个计算着色器）';
+      if (this.shaderSkipped > 0) s += '；已跳过不可读条目或 DLC：' + this.shaderSkipped;
+      return s + '。下次启动时预热。';
+    }
+    if (this.shaderPhase === 'failed') {
+      return '生成失败：' + (this.shaderErr.length > 0 ? this.shaderErr : '未知错误');
+    }
+    if (this.shaderPhase === 'cancelled') return '已取消生成。';
+    if (this.shaderPhase === 'ready') return this.shaderPackSummary;
+    return '扫描当前游戏 RomFS 与 DLC 生成着色器包；中断后可续做，成功后替换着色器包，已编译缓存保留。';
+  }
+
+  // 着色器准备对话框（对齐安卓 ShaderPackBuildDialog：真的扫描游戏 PAK 生成着色器包）
   @Builder
   ShaderDialog() {
     Column({ space: 10 }) {
       Text('准备游戏着色器').fontSize(16).fontWeight(FontWeight.Bold).fontColor('#E2B65C')
-      Text('首次启动时 runtime 会在后台编译游戏管线（期间可能出现短暂停顿）。提前完成预热可以减少狩猎开始时的卡顿。' +
-        '着色器缓存: ' + (this.shaderCacheInfo.length > 0 ? this.shaderCacheInfo : '暂无，游玩时自动记录'))
+      Text(this.shaderStatusText())
         .fontSize(11).fontColor('#C49646').width('100%')
-      Progress({ value: this.shaderProg, total: 100, type: ProgressType.Linear })
+      if (this.shaderBusy()) {
+        Progress({ value: this.shaderPct, total: 100, type: ProgressType.Linear })
+          .width('100%')
+          .color('#C49646')
+        Text('着色器缓存: ' + (this.shaderCacheInfo.length > 0 ? this.shaderCacheInfo : '暂无，游玩时自动记录'))
+          .fontSize(10).opacity(0.8).fontColor('#F0E4C8').width('100%')
+        Row({ space: 10 }) {
+          Button(this.shaderAuto ? '跳过并启动' : '取消').fontSize(12).height(36).backgroundColor('#FF2C1614').fontColor('#F0E4C8').borderWidth(1).borderColor('#C49646')
+            .onClick(() => { this.cancelShaderDlg(); })
+        }
+      } else if (this.shaderPhase === 'done' || this.shaderPhase === 'ready') {
+        Row({ space: 10 }) {
+          if (!this.shaderStandalone) {
+            Button('进入游戏').fontSize(12).height(36).backgroundColor('#C49646').fontColor('#FF1A0C09')
+              .onClick(() => { this.finishShaderDlg(); })
+          } else {
+            Button('关闭').fontSize(12).height(36).backgroundColor('#FF2C1614').fontColor('#F0E4C8').borderWidth(1).borderColor('#C49646').backgroundColor('#C49646')
+              .onClick(() => { this.closeShaderDlg(); })
+          }
+          Button('重新生成').fontSize(12).height(36).backgroundColor('#FF2C1614').fontColor('#F0E4C8').borderWidth(1).borderColor('#C49646')
+            .onClick(() => { this.retryShaderScan(); })
+        }
+      } else if (this.shaderPhase === 'failed') {
+        Row({ space: 10 }) {
+          Button('重试').fontSize(12).height(36).backgroundColor('#C49646').fontColor('#FF1A0C09')
+            .onClick(() => { this.retryShaderScan(); })
+          Button(this.shaderAuto ? '跳过并启动' : '关闭').fontSize(12).height(36).backgroundColor('#FF2C1614').fontColor('#F0E4C8').borderWidth(1).borderColor('#C49646')
+            .onClick(() => { this.cancelShaderDlg(); })
+        }
+      } else if (this.shaderPhase === 'cancelled') {
+        Row({ space: 10 }) {
+          Button('重新生成').fontSize(12).height(36).backgroundColor('#FF2C1614').fontColor('#F0E4C8').borderWidth(1).borderColor('#C49646').backgroundColor('#C49646')
+            .onClick(() => { this.retryShaderScan(); })
+          Button('关闭').fontSize(12).height(36).backgroundColor('#FF2C1614').fontColor('#F0E4C8').borderWidth(1).borderColor('#C49646')
+            .onClick(() => { this.closeShaderDlg(); })
+        }
+      } else {
+        Row({ space: 10 }) {
+          Button('开始').fontSize(12).height(36).backgroundColor('#C49646').fontColor('#FF1A0C09')
+            .onClick(() => { this.startShaderScan(); })
+          Button(this.shaderAuto ? '跳过并启动' : '关闭').fontSize(12).height(36).backgroundColor('#FF2C1614').fontColor('#F0E4C8').borderWidth(1).borderColor('#C49646')
+            .onClick(() => { this.cancelShaderDlg(); })
+        }
+      }
+    }
+    .width('86%')
+    .padding(14)
+    .backgroundColor('#F0201010')
+    .borderRadius(12)
+    .borderWidth(1.5)
+    .borderColor('#C49646')
+    .alignItems(HorizontalAlign.Start)
+  }
+
+  // 游戏内着色器预热进度（对齐安卓 RiseShaderWarmupModule 的对话框）
+  @Builder
+  WarmupDialog() {
+    Column({ space: 10 }) {
+      Text('正在预热着色器').fontSize(16).fontWeight(FontWeight.Bold).fontColor('#E2B65C')
+      Progress({
+        value: this.warmupTotal > 0 ? Math.min(this.warmupDone + this.warmupFailed, this.warmupTotal) : 0,
+        total: this.warmupTotal > 0 ? this.warmupTotal : 1,
+        type: ProgressType.Linear
+      })
         .width('100%')
         .color('#C49646')
-      Text(this.shaderProg < 90 ? '准备中 ' + this.shaderProg + '%' : '预热队列已就绪，可随时进入游戏。')
-        .fontSize(10).opacity(0.8).fontColor('#F0E4C8').width('100%')
-      Row({ space: 10 }) {
-        Button('跳过并启动').fontSize(12).height(36)
-          .onClick(() => { this.finishShaderDlg(); })
-        Button('开始').fontSize(12).height(36).backgroundColor('#C49646')
-          .onClick(() => { this.finishShaderDlg(); })
-      }
+      Text(this.warmupMessage()).fontSize(11).fontColor('#F0E4C8').width('100%')
+      Button('进入游戏，后台继续').fontSize(12).height(36).backgroundColor('#C49646').fontColor('#FF1A0C09')
+        .onClick(() => { this.warmupBackground(); })
     }
     .width('86%')
     .padding(14)

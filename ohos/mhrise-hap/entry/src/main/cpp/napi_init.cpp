@@ -21,6 +21,8 @@
 #include <time.h>
 #include <vector>
 
+#include "shader_pack_scan.h"
+
 // 必须与 runtime/src/nnsdk/host.h 同步 — local mirror of NnsdkInput ABI.
 // build-hap.sh stages only the HAP tree, so runtime headers are not visible here.
 struct NnsdkInput {
@@ -1529,6 +1531,52 @@ napi_value MotionReset(napi_env env, napi_callback_info /*info*/) {
     return out;
 }
 
+// ---- Launcher-stage shader pack builder (Android GameShaderPackBuilder/ShaderPackBuildDialog) ----
+napi_value ShaderPackStart(napi_env env, napi_callback_info info) {
+    std::string game_root, data_dir;
+    if (GetStringArg(env, info, 0, &game_root) != napi_ok || GetStringArg(env, info, 1, &data_dir) != napi_ok)
+        return ThrowErr(env, "shaderPackStart expects (gameRoot, dataDir)");
+    if (data_dir.empty()) return ThrowErr(env, "shaderPackStart expects a data dir");
+    const std::string r = shaderpack::start(game_root, data_dir);
+    napi_value out = nullptr;
+    napi_create_string_utf8(env, r.c_str(), r.size(), &out);
+    return out;
+}
+
+napi_value ShaderPackStatus(napi_env env, napi_callback_info /*info*/) {
+    const std::string s = shaderpack::status();
+    napi_value out = nullptr;
+    napi_create_string_utf8(env, s.c_str(), s.size(), &out);
+    return out;
+}
+
+napi_value ShaderPackCancel(napi_env env, napi_callback_info /*info*/) {
+    shaderpack::cancel();
+    napi_value out = nullptr;
+    napi_get_undefined(env, &out);
+    return out;
+}
+
+napi_value ShaderPackClear(napi_env env, napi_callback_info info) {
+    std::string data_dir;
+    if (GetStringArg(env, info, 0, &data_dir) != napi_ok)
+        return ThrowErr(env, "shaderPackClear expects (dataDir)");
+    shaderpack::clear(data_dir);
+    napi_value out = nullptr;
+    napi_get_undefined(env, &out);
+    return out;
+}
+
+napi_value ShaderPackInfo(napi_env env, napi_callback_info info) {
+    std::string data_dir;
+    if (GetStringArg(env, info, 0, &data_dir) != napi_ok)
+        return ThrowErr(env, "shaderPackInfo expects (dataDir)");
+    const std::string s = shaderpack::info(data_dir);
+    napi_value out = nullptr;
+    napi_create_string_utf8(env, s.c_str(), s.size(), &out);
+    return out;
+}
+
 napi_value Init(napi_env env, napi_value exports) {
     napi_property_descriptor desc[] = {
         {"setSurface", nullptr, SetSurface, nullptr, nullptr, nullptr, napi_default, nullptr},
@@ -1573,6 +1621,11 @@ napi_value Init(napi_env env, napi_value exports) {
         {"rumbleRead", nullptr, RumbleRead, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"motionSample", nullptr, MotionSample, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"motionReset", nullptr, MotionReset, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"shaderPackStart", nullptr, ShaderPackStart, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"shaderPackStatus", nullptr, ShaderPackStatus, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"shaderPackCancel", nullptr, ShaderPackCancel, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"shaderPackClear", nullptr, ShaderPackClear, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"shaderPackInfo", nullptr, ShaderPackInfo, nullptr, nullptr, nullptr, napi_default, nullptr},
     };
     napi_define_properties(env, exports, sizeof(desc) / sizeof(desc[0]), desc);
     return exports;

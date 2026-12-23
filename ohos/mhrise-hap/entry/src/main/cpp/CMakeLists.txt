@@ -47,8 +47,8 @@ endif()
 # NAPI module name mhrise (nm_modname in napi_init.cpp), output libmhrise.so.
 # The loader bridge is inlined in napi_init.cpp (one implementation only):
 # build-hap.sh stages this tree into a temp dir, so ../../../loader is unavailable.
-add_library(mhrise SHARED napi_init.cpp)
-target_link_libraries(mhrise PUBLIC libace_napi.z.so libhilog_ndk.z.so libnative_window.so libdl.so)
+add_library(mhrise SHARED napi_init.cpp shader_pack_scan.cpp zstddeclib.c)
+target_link_libraries(mhrise PUBLIC libace_napi.z.so libhilog_ndk.z.so libnative_window.so libdl.so z)
 if(TARGET nier)
   target_link_libraries(mhrise PUBLIC nier)
 else()
