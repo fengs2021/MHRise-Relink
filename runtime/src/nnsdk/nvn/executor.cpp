@@ -8088,10 +8088,14 @@ VkPipeline Executor::pipeline(const cmd::Draw& d, VkRenderPass rp, Layout& l, ui
                 safe_rec.module[s] = v.cache_key;
             }
             if (!usable) continue;
+            // The list answers on the vertex half, which safe_variant does not change (a different module, same
+            // shader print): honoring it here skipped the driver entirely and reported "none of the changes work"
+            // without one build. The list is a crash record, not a verdict on this translation.
             {
                 LoadTimer timer(*this, kLdPipeline);
                 created = driver_cache_.compile([&](VkPipelineCache cache) {
-                    return make_graphics_pipeline(key, safe, inputs, l.pipeline, rp, cache, p);
+                    return make_graphics_pipeline(key, safe, inputs, l.pipeline, rp, cache, p, vkCreateGraphicsPipelines,
+                                                  /*honor_skip=*/false);
                 });
             }
             static std::atomic<int> logged{0};
@@ -8134,7 +8138,10 @@ VkPipeline Executor::pipeline(const cmd::Draw& d, VkRenderPass rp, Layout& l, ui
                 PipelineKey changed = key;
                 pr.change(changed);
                 VkPipeline test = VK_NULL_HANDLE;
-                if (make_graphics_pipeline(changed, modules, inputs, l.pipeline, rp, VK_NULL_HANDLE, test) == VK_SUCCESS) {
+                // Skip the crash list here too: every probe keeps this vertex shader and its formats, so the list
+                // matched all of them and they answered "no" without a single driver call.
+                if (make_graphics_pipeline(changed, modules, inputs, l.pipeline, rp, VK_NULL_HANDLE, test,
+                                           vkCreateGraphicsPipelines, /*honor_skip=*/false) == VK_SUCCESS) {
                     passes += std::string(passes.empty() ? "" : ", ") + pr.what;
                     vkDestroyPipeline(context.device, test, nullptr);
                 }
@@ -8144,8 +8151,12 @@ VkPipeline Executor::pipeline(const cmd::Draw& d, VkRenderPass rp, Layout& l, ui
                 const size_t at = strlen(formats);
                 snprintf(formats + at, sizeof formats - at, "%s%u", k ? "/" : "", key.pass_colors[k]);
             }
-            NVN_LOG("rejected pipeline, state: %u colors (formats %s, depth %u), blend 0x%x, %u samples, "
-                    "depth %d/%d, stencil %d; works with %s\n", key.color_count, formats, key.pass_depth,
+            // Say which of the two answers this is: the local crash list never reached the driver, so the state probes
+            // above still ran but the failed build did not, and "none of the changes" would be read as the driver's.
+            const bool listed = skip_list_blocks(key, inputs);
+            NVN_LOG("rejected pipeline%s, state: %u colors (formats %s, depth %u), blend 0x%x, %u samples, "
+                    "depth %d/%d, stencil %d; works with %s\n",
+                    listed ? " (on the local crash list; probes bypassed it)" : "", key.color_count, formats, key.pass_depth,
                     static_cast<unsigned>(key.color.blend_enable), key.samples, key.depth_stencil.depth_test,
                     key.depth_stencil.depth_write, key.depth_stencil.stencil_test,
                     passes.empty() ? "none of the changes (not the state: the shaders or how they link)" : passes.c_str());
@@ -8164,8 +8175,10 @@ VkPipeline Executor::pipeline(const cmd::Draw& d, VkRenderPass rp, Layout& l, ui
                 snprintf(b, sizeof b, "%016llx_%s", (unsigned long long)ps.print, nvnshader::stage_name(static_cast<Stage>(k)));
                 dump_rejected_spirv(b, ps.shader.spirv);
             }
-        NVN_LOG("vkCreateGraphicsPipelines: %s (%d), primitiva %d, etapas:%s;%s%s\n", vk_result_name(r), static_cast<int>(r),
+        NVN_LOG("vkCreateGraphicsPipelines: %s (%d), primitiva %d, etapas:%s;%s%s%s\n", vk_result_name(r), static_cast<int>(r),
                 d.primitive, stages.c_str(), attrib_formats(key, inputs).c_str(),
+                skip_list_blocks(key, inputs) ? " (on the local crash list: the driver was never asked)"
+                                              : " (the driver refused it)",
                 key.skip_gs ? " (sin el geometry shader: se vuelve a usar)" : "");
         if (key.skip_gs) const_cast<ProgramStage*>(gs)->compaction_gs = false;  // el siguiente draw, con él
     }

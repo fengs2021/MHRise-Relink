@@ -38,9 +38,14 @@ inline void normalize_dynamic(PipelineKey& key) {
     memset(&key.depth_stencil, 0, sizeof key.depth_stencil);
 }
 VkShaderStageFlagBits vk_stage(nvnshader::Stage s);
+// honor_skip: the crash list is advisory for diagnostics. A probe that asked "does this state work?" was itself
+// dropped by the list (it matches on the vertex half, which the probe does not change), so it answered "no" without
+// ever calling the driver. Pass false to reach the driver.
+bool skip_list_blocks(const PipelineKey& key, uint64_t vs_inputs);
 VkResult make_graphics_pipeline(const PipelineKey& key, const VkShaderModule* modules, uint64_t vs_inputs,
                                 VkPipelineLayout layout, VkRenderPass pass, VkPipelineCache cache, VkPipeline& pipeline,
-                                PFN_vkCreateGraphicsPipelines create = vkCreateGraphicsPipelines);
+                                PFN_vkCreateGraphicsPipelines create = vkCreateGraphicsPipelines,
+                                bool honor_skip = true);
 VkResult make_compute_pipeline(VkShaderModule module, VkPipelineLayout layout, VkPipelineCache cache, VkPipeline& pipeline);
 
 }  // namespace nvn

@@ -162,9 +162,43 @@ VkShaderStageFlagBits vk_stage(Stage s) {
     }
 }
 
+// The two ids the crash list stores: the whole key's FNV-1a, and the vertex half (its-vertex + the format at each
+// location it reads, nothing else). Split out so a diagnostic can ask "is this on the list?" without building.
+namespace {
+constexpr uint64_t kSkipIdSeed = 0xcbf29ce484222325ull;   // (FNV-1a of the key: zero-filled, padding included, as saved)
+constexpr uint64_t kSkipVertexSeed = 0x6a09e667f3bcc909ull;
+constexpr uint64_t kSkipPrime = 0x100000001b3ull;
+
+struct SkipIds {
+    uint64_t id, vertex;
+};
+
+SkipIds skip_ids(const PipelineKey& key, uint64_t vs_inputs) {
+    uint64_t id = kSkipIdSeed;
+    for (size_t i = 0; i < sizeof key; i++) id = (id ^ reinterpret_cast<const uint8_t*>(&key)[i]) * kSkipPrime;
+    id |= 1;
+    uint64_t vertex = 0;
+    if (const uint64_t vs = key.stages[static_cast<int>(Stage::Vertex)]) {
+        vertex = (kSkipVertexSeed ^ vs) * kSkipPrime;
+        for (uint32_t k = 0; k < 16; k++)
+            if (vs_inputs >> k & 1) vertex = (vertex ^ (k << 8 | key.attribs[k].format)) * kSkipPrime;
+        vertex |= 1;
+    }
+    return {id, vertex};
+}
+}  // namespace
+
+bool skip_list_blocks(const PipelineKey& key, uint64_t vs_inputs) {
+    Guard* g = guard();
+    if (g->skip.empty()) return false;
+    const SkipIds ids = skip_ids(key, vs_inputs);
+    std::lock_guard lock(g->skip_mutex);
+    return g->skip.count(ids.id) || (ids.vertex && g->skip.count(ids.vertex));
+}
+
 VkResult make_graphics_pipeline(const PipelineKey& key, const VkShaderModule* modules, uint64_t vs_inputs,
                                 VkPipelineLayout layout, VkRenderPass rp, VkPipelineCache cache, VkPipeline& p,
-                                PFN_vkCreateGraphicsPipelines create) {
+                                PFN_vkCreateGraphicsPipelines create, bool honor_skip) {
     p = VK_NULL_HANDLE;
     if (key.color_count > 8) return VK_ERROR_INITIALIZATION_FAILED;
     VkPipelineShaderStageCreateInfo stages[kStages];
@@ -280,18 +314,10 @@ VkResult make_graphics_pipeline(const PipelineKey& key, const VkShaderModule* mo
     // VK_INCOMPLETE con la pipeline hecha: fuera de la especificación, pero así contestan los drivers de las Adreno 5xx y
     // algunas Mali (lo mismo hace Eden): vale.
     Guard* g = guard();
-    uint64_t id = 0xcbf29ce484222325ull;  // (FNV-1a of the key: zero-filled, padding included, as it's saved)
-    for (size_t i = 0; i < sizeof key; i++) id = (id ^ reinterpret_cast<const uint8_t*>(&key)[i]) * 0x100000001b3ull;
-    id |= 1;
-    // The vertex half: the vertex shader and the format at each location it reads (not offsets or strides)
-    uint64_t vertex = 0;
-    if (const uint64_t vs = key.stages[static_cast<int>(Stage::Vertex)]) {
-        vertex = (0x6a09e667f3bcc909ull ^ vs) * 0x100000001b3ull;
-        for (uint32_t k = 0; k < 16; k++)
-            if (vs_inputs >> k & 1) vertex = (vertex ^ (k << 8 | key.attribs[k].format)) * 0x100000001b3ull;
-        vertex |= 1;
-    }
-    if (!g->skip.empty()) {
+    // Same two ids the split-out skip_ids() gives: the crash list is written from here.
+    const SkipIds ids = skip_ids(key, vs_inputs);
+    const uint64_t id = ids.id, vertex = ids.vertex;
+    if (honor_skip && !g->skip.empty()) {
         std::lock_guard lock(g->skip_mutex);
         // (their draws are skipped like any failed pipeline's)
         if (g->skip.count(id) || (vertex && g->skip.count(vertex))) return VK_ERROR_INITIALIZATION_FAILED;
