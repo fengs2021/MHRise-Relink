@@ -27,6 +27,7 @@
 #include "nnsdk/nvn/driver.h"
 #include "nnsdk/nvn/flags.h"
 #include "nnsdk/gperf.h"
+#include "nnsdk/frame_rate.h"
 #include "nnsdk/nvn/fsr.h"
 #include "nnsdk/nvn/hud.h"
 #include "nnsdk/nvn/lsfg/framegen.h"
@@ -957,6 +958,18 @@ void nvn::present(Window& w, int index) {
                               : (game_fps == 60.0f ? game_fps : 0.0f);
         const int64_t period_ns = fps > 0.0f ? static_cast<int64_t>(1e9 / fps) : 16'666'667LL * std::max(w.present_interval, 1);
         g_frame_period_ns.store(period_ns, std::memory_order_relaxed);
+        // Tell the system the range we actually present in. Without this the compositor
+        // assumes the buffer queue's default and votes for 60 Hz even when the game is
+        // deliberately paced at 30/45, which fights the pacing set just above.
+        {
+            // expected is the rate this frame is paced for; min stays at the game's floor
+            // so the panel is never voted below what a busy scene needs, and max covers
+            // the 60 Hz menus. A single-value range makes the system drop the panel to the
+            // low rate and the 60 fps screens stall on it.
+            const int target = static_cast<int>(std::lround(1e9 / period_ns));
+            const int floor_fps = cap ? std::min(cap, target) : target;
+            nnsdk::frame_rate::set(floor_fps, std::max(target, 60), target);
+        }
 #ifdef NVN_HAS_DYNRES_GUARD
         dynamic_resolution(g_dynres.guard.budget_ns(cap, game_fps, period_ns));
 #else

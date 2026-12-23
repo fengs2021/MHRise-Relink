@@ -87,6 +87,7 @@ add_library(nnsdk SHARED
   src/nnsdk/os.cpp
   src/nnsdk/qos.cpp
   src/nnsdk/gperf.cpp
+  src/nnsdk/frame_rate.cpp
   src/nnsdk/vi.cpp
   src/nnsdk/aoc.cpp
   src/nnsdk/album.cpp
