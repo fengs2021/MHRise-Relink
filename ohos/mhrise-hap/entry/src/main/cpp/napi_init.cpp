@@ -123,6 +123,12 @@ unsigned state() __attribute__((weak));  // rise_touch::State bits; Menu while t
 bool radial_geometry(float out[6]) __attribute__((weak));
 void interacting(bool active) __attribute__((weak));
 }
+namespace nnsdk_gperf {
+void init(const char* bundle, const char* version) __attribute__((weak));
+bool query_thermal(int* level, int* headroom, int* trend) __attribute__((weak));
+bool query_cpu(int* level, int* khz) __attribute__((weak));
+bool query_gpu(int* level, int* khz) __attribute__((weak));
+}
 namespace rise_hud_layout {
 void position(int part, float x, float y) __attribute__((weak));
 }
@@ -1344,6 +1350,47 @@ napi_value RadialGeometry(napi_env env, napi_callback_info /*info*/) {
     return out;
 }
 
+// nnsdk::gperf: tell the OHOS game service what this app is and how the scene looks.
+// Details and the graceful degradation live in runtime/src/nnsdk/gperf.cpp.
+napi_value GperfInit(napi_env env, napi_callback_info info) {
+    size_t argc = 2;
+    napi_value argv[2] = {nullptr};
+    std::string bundle, version;
+    if (napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr) != napi_ok || argc < 2 ||
+        GetStringArg(env, info, 0, &bundle) != napi_ok || GetStringArg(env, info, 1, &version) != napi_ok)
+        return ThrowErr(env, "gperfInit expects (bundleName, versionName)");
+    if (nnsdk_gperf::init != nullptr) nnsdk_gperf::init(bundle.c_str(), version.c_str());
+    napi_value out = nullptr;
+    napi_get_undefined(env, &out);
+    return out;
+}
+
+// Returns [level, extra1, extra2] or an empty array when the device can't answer.
+napi_value GperfQuery(napi_env env, napi_callback_info info) {
+    size_t argc = 1;
+    napi_value argv[1] = {nullptr};
+    double which = 0;
+    if (napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr) != napi_ok || argc < 1 ||
+        !NumArg(env, argv[0], &which))
+        return ThrowErr(env, "gperfQuery expects (0 thermal | 1 cpu | 2 gpu)");
+    int a = -1, b = -1, c = -1;
+    bool ok = false;
+    if (which < 0.5) ok = nnsdk_gperf::query_thermal != nullptr && nnsdk_gperf::query_thermal(&a, &b, &c);
+    else if (which < 1.5) ok = nnsdk_gperf::query_cpu != nullptr && nnsdk_gperf::query_cpu(&a, &b);
+    else ok = nnsdk_gperf::query_gpu != nullptr && nnsdk_gperf::query_gpu(&a, &b);
+    napi_value out = nullptr;
+    napi_create_array(env, &out);
+    if (!ok) return out;
+    const int vals[3] = {a, b, c};
+    const int n = which < 0.5 ? 3 : 2;
+    for (int i = 0; i < n; i++) {
+        napi_value v = nullptr;
+        napi_create_int32(env, vals[i], &v);
+        napi_set_element(env, out, static_cast<uint32_t>(i), v);
+    }
+    return out;
+}
+
 napi_value SetModUiOpacity(napi_env env, napi_callback_info info) {
     size_t argc = 1;
     napi_value argv[1] = {nullptr};
@@ -1455,6 +1502,8 @@ napi_value Init(napi_env env, napi_value exports) {
         {"luaErrors", nullptr, LuaErrors, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"setModUiOpacity", nullptr, SetModUiOpacity, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"radialGeometry", nullptr, RadialGeometry, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"gperfInit", nullptr, GperfInit, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"gperfQuery", nullptr, GperfQuery, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"rumbleRead", nullptr, RumbleRead, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"motionSample", nullptr, MotionSample, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"motionReset", nullptr, MotionReset, nullptr, nullptr, nullptr, napi_default, nullptr},

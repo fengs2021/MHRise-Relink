@@ -27,6 +27,7 @@
 #include <vector>
 
 #include "nnsdk/activity.h"
+#include "nnsdk/qos.h"
 #include "nnsdk/nvn/flags.h"
 #if __has_include("switch_tick_clock/tick_clock.h")
 #include "switch_tick_clock/tick_clock.h"
@@ -1477,9 +1478,15 @@ void nnsdk::thread_totals(size_t* stack_bytes, int* count) {
 // Declaradas en nvn/commands.h: los hilos críticos que no crea nn::os (NvnSubmit, el principal) se apuntan solos.
 namespace nvn {
 
-void pin_critical_thread() { pin_current_thread(); }
+void pin_critical_thread() {
+    pin_current_thread();
+    // The frame waits on these threads (presentation, command submission), so tell the
+    // OHOS scheduler they are interactive instead of leaving them at the default level.
+    nnsdk::qos::foreground();
+}
 
 void pin_background_thread() {
+    nnsdk::qos::background();
     const CpuMasks& m = cpu_masks();
     if (!m.usable || affinity_off()) return;
     cpu_set_t little;

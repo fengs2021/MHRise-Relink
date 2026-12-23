@@ -54,3 +54,6 @@ export const motionReset: () => void; // publish(nullptr): reset the motion filt
 export const setModUiOpacity: (percent: number) => void; // 0..100, MOD UI window background alpha
 
 export const radialGeometry: () => number[]; // [cx,cy,rx,ry,click,angle] window px; empty when hidden
+
+export const gperfInit: (bundleName: string, versionName: string) => void;
+export const gperfQuery: (which: 0 | 1 | 2) => number[]; // 0 thermal [level,headroom,trend], 1 cpu [level,khz], 2 gpu

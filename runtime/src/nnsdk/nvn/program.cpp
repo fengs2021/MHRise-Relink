@@ -32,6 +32,7 @@
 #include <vector>
 
 #include "nnsdk/ini.h"
+#include "nnsdk/qos.h"
 #include "nnsdk/nvn/commands.h"
 #include "nnsdk/nvn/count_check.h"
 #include "nnsdk/nvn/vertex_fetch.h"
@@ -1005,6 +1006,7 @@ std::unordered_set<uint64_t> g_prefetch_seen;  // código y sección de control 
 
 void prefetch_loop() {
     pthread_setname_np(pthread_self(), "PrecargaShaders");
+    nnsdk::qos::background();
     setpriority(PRIO_PROCESS, static_cast<id_t>(gettid()), 10);  // por debajo de los hilos del juego
     nvn::pin_background_thread();  // núcleos pequeños (el que lo crea puede ser un hilo crítico)
     t_prefetch = true;
@@ -1070,6 +1072,7 @@ void prefetch(uint64_t code, const void* control) {
 // The imported pack is compiled slowly on little cores after startup; gameplay still fills cache misses normally.
 void warmup_loop(std::string dir) {
     pthread_setname_np(pthread_self(), "ShaderWarmup");
+    nnsdk::qos::background();
     setpriority(PRIO_PROCESS, static_cast<id_t>(gettid()), 19);
     nvn::pin_background_thread();
     t_prefetch = t_warm = true;
@@ -1175,6 +1178,7 @@ std::unordered_map<uint64_t, AsyncShader> g_async;
 
 void async_shader_loop() {
     pthread_setname_np(pthread_self(), "ShaderAsync");
+    nnsdk::qos::background();
     setpriority(PRIO_PROCESS, static_cast<id_t>(gettid()), 5);
     t_prefetch = true;  // (its failures aren't counted or dumped: the executor translates those itself)
     for (;;) {

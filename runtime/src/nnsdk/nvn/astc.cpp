@@ -1,4 +1,5 @@
 #include "nnsdk/nvn/astc.h"
+#include "nnsdk/qos.h"
 
 #include <pthread.h>
 #include <sys/resource.h>
@@ -81,6 +82,7 @@ size_t g_write_bytes = 0;
 
 void writer() {
     pthread_setname_np(pthread_self(), "ASTCCache");
+    nnsdk::qos::background();
     setpriority(PRIO_PROCESS, static_cast<id_t>(gettid()), 19);
     for (;;) {
         std::pair<uint64_t, std::vector<uint8_t>> job;

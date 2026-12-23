@@ -26,6 +26,7 @@
 #include "nnsdk/nvn/commands.h"
 #include "nnsdk/nvn/driver.h"
 #include "nnsdk/nvn/flags.h"
+#include "nnsdk/gperf.h"
 #include "nnsdk/nvn/fsr.h"
 #include "nnsdk/nvn/hud.h"
 #include "nnsdk/nvn/lsfg/framegen.h"
@@ -618,7 +619,21 @@ void log_pace(const nvn::Window& w) {
         slowest = std::move(d.slow_summary);
         d.slow_summary.clear();
     }
+    // Report the scene to the OHOS game service so the scheduler sizes resources for it
+    // instead of treating the port as a generic app. Once per statistics window.
     if (slow || now - last_line >= std::chrono::seconds(60)) {
+        if (nnsdk::gperf::available()) {
+            const int measured = static_cast<int>(frames / std::max(secs, 0.001));
+            // present_interval is the frames per display refresh the game asked for, so the
+            // aiming ceiling is 60 / interval (1 → 60, 2 → 30). 0 means "cap unknown".
+            const int interval = w.present_interval > 0 ? w.present_interval : 1;
+            const int ceil_fps = 60 / interval;
+            nnsdk::gperf::update_config(static_cast<int>(w.extent.width), static_cast<int>(w.extent.height),
+                                        measured, ceil_fps);
+            nnsdk::gperf::update_scene(measured, static_cast<int>(live), 0, 0,
+                                       static_cast<int64_t>(gettid()),
+                                       measured * 2 >= ceil_fps ? 1 : 0);
+        }
         last_line = now;
         NVN_LOG("ritmo: %.1f fps, %llu frames de más de 40 ms (el peor %.0f ms), intervalo %d, resolución x%.3f (%llu cambios); "
                 "GPU del juego %.1f ms (peor "

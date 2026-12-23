@@ -1261,6 +1261,8 @@ struct Index {
         if (moved > 0) this.status = 'PC MOD patch 槽已重排 ' + moved + ' 个';
       }
     } catch (eSL) { /* no managed mods: nothing to renumber */ }
+    // 告诉鸿蒙游戏服务这是什么应用、要什么规格（设备无 libgame_performance 时内部直接返回）。
+    try { mhrise.gperfInit('com.mhrise.relink.ohos', '0.1.1'); } catch (eGP) { /* 库不存在 */ }
     this.installItemBarProbe();
     this.rumbleSync();     // 游戏震动 / 陀螺仪桥随进入游戏启动（开启时）
     void this.gyroSync();
@@ -2765,6 +2767,18 @@ struct Index {
             .borderColor('#C49646')
             .padding({ left: 10, right: 10, top: 5, bottom: 5 })
             .position({ x: 64, y: 16 })
+        }
+        if (this.gperfLine.length > 0) {
+          Text(this.gperfLine)
+            .fontSize(9)
+            .maxLines(1)
+            .fontColor('#E2B65C')
+            .backgroundColor('#992A1E1E')
+            .borderRadius(12)
+            .borderWidth(1)
+            .borderColor('#C49646')
+            .padding({ left: 10, right: 6, top: 5, bottom: 5 })
+            .position({ x: 64, y: 40 })
         }
         if (this.flagOn('capture_button')) {
           Button('◉')
@@ -4355,6 +4369,7 @@ struct Index {
 
   private stateTick(): void {
     try { this.gameStateNow = mhrise.gameTouchState(); } catch (e) { /* ignore */ }
+    this.gperfSample();
     if (this.radialTouch !== null) this.radialPush();
     if (this.sceneLayoutOn) this.sceneTick();
   }
@@ -4782,6 +4797,7 @@ struct Index {
   private itemBarBoundsCache: number[] = [];
   private itemBarBoundsAt: number = 0;
   private sceneActive: number = -1;   // scene_layout：0 村庄 1 任务 -1 未知
+  @State private gperfLine: string = '';   // 游戏服务返回的 CPU/GPU/温度等级（无库时为空）
   private sceneSnap: string[] = ['', ''];  // 两场景的布局+组合键快照（JSON）
   private blankATimer: number = -1;
   private blankAHelding: boolean = false;
@@ -4791,6 +4807,23 @@ struct Index {
   }
 
   // ---- 道具栏触摸（item_bar_touch）：Lua 探针写 <cfgDir>/item_touch_bounds.txt，ArkTS 读边界并发送手势 ----
+  // 游戏服务读数（GamePerformance）：每 4 个采样周期（约 1 秒）取一次，供 HUD 显示。
+  private gperfTick: number = 0;
+  private gperfSample(): void {
+    if (++this.gperfTick < 4) return;
+    this.gperfTick = 0;
+    try {
+      const t: number[] = mhrise.gperfQuery(0);
+      const c: number[] = mhrise.gperfQuery(1);
+      const g: number[] = mhrise.gperfQuery(2);
+      const bits: string[] = [];
+      if (t.length >= 1) bits.push('热 ' + t[0]);
+      if (c.length >= 1) bits.push('CPU ' + c[0]);
+      if (g.length >= 1) bits.push('GPU ' + g[0]);
+      this.gperfLine = bits.join(' · ');
+    } catch (e) { this.gperfLine = ''; }
+  }
+
   private installItemBarProbe(): void {
     const ctx = this.ctx;
     if (ctx === null || this.cfgDir.length === 0) return;

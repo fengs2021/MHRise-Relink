@@ -86,6 +86,8 @@
 #include "nnsdk/nvn/hud.h"
 #include "nnsdk/nvn/lsfg/framegen.h"
 #include "nnsdk/nvn/flags.h"
+#include "nnsdk/qos.h"
+#include "nnsdk/gperf.h"
 #include "nnsdk/runtime.h"
 #include "nnsdk/nvn/flags.h"
 #include "nnsdk/nvn/formats.h"
@@ -458,6 +460,10 @@ struct LayoutKeyData {
 constexpr int kSubmitNice = -10;
 int submit_nice() { return NVN_FLAG("no_submit_priority") ? 0 : kSubmitNice; }
 void set_thread_nice(int nice, const char* who) {
+    // nice() is only a hint to the OHOS scheduler; the QoS level is what decides the
+    // bucket. A raised thread (negative nice) is frame-critical, a lowered one is
+    // catch-up work the frame doesn't wait for.
+    if (nice <= 0) nnsdk::qos::foreground(); else nnsdk::qos::background();
     if (setpriority(PRIO_PROCESS, static_cast<id_t>(gettid()), nice) == 0) {
         NVN_LOG("prioridad de %s: nice %d\n", who, nice);
         return;
@@ -4769,6 +4775,7 @@ void Executor::defer_astc(AstcJob job) {
 
 void Executor::astc_worker() {
     pthread_setname_np(pthread_self(), "AstcEncode");
+    nnsdk::qos::background();
     // Below the game's threads: this is catch-up work (the encoder's helper threads inherit it)
     setpriority(PRIO_PROCESS, static_cast<id_t>(gettid()), 10);
     std::vector<uint8_t> texels;
@@ -12640,6 +12647,7 @@ Executor::PipelineFuture Executor::enqueue_pipeline(PipelineTask task, PipelineQ
 
 void Executor::async_loop() {
     pthread_setname_np(pthread_self(), "PipelinesAsync");
+    nnsdk::qos::background();
     setpriority(PRIO_PROCESS, static_cast<id_t>(gettid()), 10);  // por debajo de los hilos del juego
     pin_background_thread();  // núcleos pequeños (lo crea NvnSubmit, que está en los grandes)
     for (;;) {
