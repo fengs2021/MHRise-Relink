@@ -77,14 +77,18 @@ struct Api {
 Api g_api;
 std::mutex g_mutex;
 std::atomic<bool> g_inited{false};
+// Read without the lock on the per-frame path: the frame loop asks whether the library is
+// there on every present, and taking a mutex for a value that never changes after the first
+// probe only adds contention against the presenting thread.
+std::atomic<int> g_present{-1};  // -1 unknown, 0 absent, 1 present
 
 template <class T>
 void resolve(const char* name, T* slot) {
     *slot = reinterpret_cast<T>(dlsym(g_api.lib, name));
 }
 
+// Callers hold g_mutex; see the note in frame_rate.cpp.
 bool probe() {
-    std::lock_guard lock(g_mutex);
     if (!g_api.probed) {
         g_api.probed = true;
         for (const char* name : kLibs) {
@@ -106,6 +110,7 @@ bool probe() {
                 g_api.lib ? "loaded" : "absent (scene reporting off)", g_api.init ? "yes" : "no",
                 g_api.update_scene ? "yes" : "no", g_api.query_thermal ? "yes" : "no",
                 g_api.query_cpu ? "yes" : "no", g_api.query_gpu ? "yes" : "no");
+        g_present.store(g_api.present ? 1 : 0, std::memory_order_release);
     }
     return g_api.present;
 }
@@ -113,6 +118,8 @@ bool probe() {
 }  // namespace
 
 extern "C" int nnsdk_gperf_available(void) {
+    const int cached = g_present.load(std::memory_order_acquire);
+    if (cached >= 0) return cached;
     std::lock_guard lock(g_mutex);
     return probe() ? 1 : 0;
 }

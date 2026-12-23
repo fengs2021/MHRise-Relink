@@ -56,8 +56,9 @@ void on_frame(long long /*timestamp*/, long long /*target*/, void* /*data*/) {
     g_frames.fetch_add(1, std::memory_order_relaxed);
 }
 
+// Callers already hold g_mutex: taking it here again would deadlock the presenting thread
+// (std::mutex is not recursive), which is exactly what the first frame did.
 bool probe() {
-    std::lock_guard lock(g_mutex);
     if (!g_api.probed) {
         g_api.probed = true;
         g_api.lib = dlopen(kLib, RTLD_NOW | RTLD_LOCAL);
