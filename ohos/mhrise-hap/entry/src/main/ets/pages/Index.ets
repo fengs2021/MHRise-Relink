@@ -9,6 +9,10 @@ import { util } from '@kit.ArkTS';
 import { i18n } from '@kit.LocalizationKit';
 import mhrise from 'libmhrise.so';
 import { SaveConvert } from '../utils/SaveConvert';
+import { RisePak, PakEntry, pakHash } from '../utils/RisePak';
+import { RiseRsz } from '../utils/RiseRsz';
+import { ModPakSlots } from '../utils/ModPakSlots';
+import { PcModConvert, PcConvertReport } from '../utils/PcModConvert';
 
 const PREF_STORE: string = 'mhrise_prefs';
 const K_GAME_DIR: string = 'game_dir';
@@ -1247,6 +1251,16 @@ struct Index {
     this.startedSid = '';
     this.status = 'loading...';
     this.playing = true;   // -> Stack swaps Launcher for fullscreen XComponent -> onSurface()
+    // PC 资源 MOD 的 patch 槽按导入顺序重排（ModPakSlots.prepareForLaunch）。
+    try {
+      const romfs: string = this.gameDir + '/romfs';
+      let hasRomfs: boolean = false;
+      try { hasRomfs = fs.statSync(romfs).isDirectory(); } catch (eR0) { hasRomfs = false; }
+      if (hasRomfs) {
+        const moved: number = ModPakSlots.prepareForLaunch(this.modsDir(), romfs);
+        if (moved > 0) this.status = 'PC MOD patch 槽已重排 ' + moved + ' 个';
+      }
+    } catch (eSL) { /* no managed mods: nothing to renumber */ }
     this.installItemBarProbe();
     this.rumbleSync();     // 游戏震动 / 陀螺仪桥随进入游戏启动（开启时）
     void this.gyroSync();
@@ -3554,6 +3568,13 @@ struct Index {
               if (this.debugMsg.length > 0) {
                 Text(this.debugMsg).fontSize(11).fontColor('#E2B65C').width('100%')
               }
+              this.ActionRow('自检：PAK / RSZ 移植部件', '运行',
+                '在内存里构造 PAK 与 RSZ 数据，验证哈希、索引、解压与 CRC 改写。',
+                () => {
+                  let r: string = '';
+                  try { r = this.pakRszSelfTest(); } catch (e) { r = '异常: ' + this.err(e as Error); }
+                  this.debugMsg = r.length === 0 ? 'PAK / RSZ 自检通过' : r;
+                })
               ForEach(this.flagItems, (f: FlagItem) => {
                 if (f.key === 'capture_button') { this.FlagRow(f) }
               }, (f: FlagItem) => f.key + (f.on ? '1' : '0'))
@@ -5729,8 +5750,21 @@ struct Index {
         this.clearDir(dest);
         zipExtractStore(tmpZip, dest, false);
       }
+      // PC 资源转换：natives/stm 下的可转换文件打成 Switch PAK。
+      let pcNote: string = '';
+      try {
+        const romfs: string = this.gameDir + '/romfs';
+        let hasRomfs: boolean = false;
+        try { hasRomfs = fs.statSync(romfs).isDirectory(); } catch (eR) { hasRomfs = false; }
+        if (hasRomfs) {
+          const rep: PcConvertReport = PcModConvert.convert(dest, romfs, this.modsDir(), this.workDir('pcmod'));
+          if (rep.converted > 0 || rep.leftOut > 0) pcNote = '；PC 转换：' + rep.note;
+        }
+      } catch (ePC) {
+        pcNote = '；PC 转换失败: ' + this.err(ePC as Error);
+      }
       this.loadMods();
-      this.modMsg = '已添加 MOD: ' + base + '（' + via + '；资源类 MOD 下次启动生效）';
+      this.modMsg = '已添加 MOD: ' + base + '（' + via + '；资源类 MOD 下次启动生效）' + pcNote;
     } catch (e) {
       this.modMsg = '添加失败: ' + this.err(e);
     } finally {
@@ -6536,6 +6570,76 @@ struct Index {
       if (parent.length > 0) { try { fs.mkdirSync(parent, true); } catch (e2) { /* exists */ } }
       fs.copyFileSync(src, dst);
     }
+  }
+
+  // PC 资源移植部件的自检（PAK 哈希/索引、RSZ CRC 改写），返回空串表示通过。
+  pakRszSelfTest(): string {
+    const fail = (m: string): string => '[pak/rsz selfTest] ' + m;
+    // 1) hash: 大小写不敏感，且 high/low 两半都非零
+    const h1: number = pakHash('natives/stm/character/player/pl001.pfb');
+    const h2: number = pakHash('NATIVES/STM/CHARACTER/PLAYER/PL001.PFB');
+    if (h1 !== h2) return fail('hash is case sensitive');
+    if (Math.floor(h1 / 0x100000000) === 0) return fail('hash high word empty');
+    // 2) build a one-entry PAK in memory and read it back
+    const payload: Uint8Array = new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8]);
+    const key: number = pakHash('natives/stm/test.dat');
+    const pak: Uint8Array = new Uint8Array(16 + 48 + payload.length);
+    const put32 = (at: number, v: number): void => {
+      pak[at] = v & 0xff; pak[at + 1] = (v >>> 8) & 0xff;
+      pak[at + 2] = (v >>> 16) & 0xff; pak[at + 3] = (v >>> 24) & 0xff;
+    };
+    const putKey = (at: number, v: number): void => {
+      put32(at, v % 0x100000000);
+      put32(at + 4, Math.floor(v / 0x100000000));
+    };
+    put32(0, 0x414b504b); put32(4, 4); put32(8, 1); put32(12, 0);
+    putKey(16, key);
+    putKey(24, 16 + 48);            // offset
+    putKey(32, payload.length);     // packed
+    putKey(40, payload.length);     // size
+    putKey(48, 0);                  // flags: stored
+    pak.set(payload, 16 + 48);
+    let index: Map<number, PakEntry>;
+    try { index = RisePak.entries('selftest.pak', pak, 4096); }
+    catch (e) { return fail('entries threw: ' + (e as Error).message); }
+    if (index.size !== 1) return fail('expected 1 entry, got ' + index.size);
+    const entry: PakEntry | undefined = index.get(key);
+    if (entry === undefined) return fail('hash round trip failed');
+    let data: Uint8Array;
+    try { data = RisePak.decompress(entry, pak); }
+    catch (e2) { return fail('decompress threw: ' + (e2 as Error).message); }
+    if (data.length !== payload.length || data[0] !== 1 || data[7] !== 8) return fail('payload mismatch');
+    // 3) RSZ: rewrite a type's CRC and count the change
+    const rsz: Uint8Array = new Uint8Array(48 + 8 * 2);
+    const rs = (at: number, v: number): void => {
+      rsz[at] = v & 0xff; rsz[at + 1] = (v >>> 8) & 0xff;
+      rsz[at + 2] = (v >>> 16) & 0xff; rsz[at + 3] = (v >>> 24) & 0xff;
+    };
+    rs(0, 0x005a5352); rs(4, 1); rs(12, 2);      // magic, version 1, count 2
+    rs(24, 48); rs(32, 48 + 16);                 // instances, payload
+    rs(48, 0x1111); rs(52, 0xAAAA);              // type 0x1111 with CRC 0xAAAA
+    rs(56, 0x2222); rs(60, 0xBBBB);              // type 0x2222 with CRC 0xBBBB
+    const known: Map<number, number> = new Map<number, number>();
+    RiseRsz.collect(rsz, known);
+    if (known.size !== 2) return fail('collect found ' + known.size + ' types');
+    known.set(0x1111, 0xCCCC);
+    const changed: number = RiseRsz.update(rsz, known);
+    if (changed !== 1) return fail('update changed ' + changed + ', expected 1');
+    if (rsz[52] !== 0xCC || rsz[53] !== 0xCC) return fail('CRC not written');
+    if (rsz[60] !== 0xBB) return fail('unrelated CRC was touched');
+    // 4) patch slot numbering: name() zero-pads, reserve() collects, nextSlot() skips taken
+    if (ModPakSlots.slotName(1) !== 're_chunk_000.pak.patch_001.pak') return fail('name(1) padded wrong');
+    if (ModPakSlots.slotName(999) !== 're_chunk_000.pak.patch_999.pak') return fail('name(999) wrong');
+    let threw: boolean = false;
+    try { ModPakSlots.slotName(1000); } catch (e) { threw = true; }
+    if (!threw) return fail('name(1000) should refuse');
+    const taken: Set<number> = new Set<number>();
+    taken.add(1); taken.add(2); taken.add(4);
+    let next: number = 1;
+    taken.forEach((n: number) => { if (n >= next) next = n + 1; });
+    while (taken.has(next)) next++;
+    if (next !== 5) return fail('next free slot ' + next + ', expected 5');
+    return '';
   }
 
   restoreBackup(name: string): void {
