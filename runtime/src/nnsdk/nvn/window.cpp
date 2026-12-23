@@ -28,6 +28,7 @@
 #include "nnsdk/nvn/flags.h"
 #include "nnsdk/gperf.h"
 #include "nnsdk/frame_rate.h"
+#include "nnsdk/diag.h"
 #include "nnsdk/nvn/fsr.h"
 #include "nnsdk/nvn/hud.h"
 #include "nnsdk/nvn/lsfg/framegen.h"
@@ -468,9 +469,15 @@ volatile float* game_quality_rate() {
 void dynamic_resolution(int64_t period_ns) {
     DynamicResolution& d = g_dynres;
     volatile float* rate = game_quality_rate();
-    if (!rate) return;
+    if (!rate) {
+        nnsdk::diag::dynres_blocked("no rate field (unknown build id)");
+        return;
+    }
     const float now = *rate;
-    if (!std::isfinite(now)) return;
+    if (!std::isfinite(now)) {
+        nnsdk::diag::dynres_blocked("rate is not finite");
+        return;
+    }
     const bool wide = NVN_FLAG("dynres_wide");
     // Both modes may drop below the game's five steps down to 0.5 (480x270 at the 960 base),
     // because 704x396 is not enough for every GPU and staying there only made it hot. The two
@@ -478,6 +485,7 @@ void dynamic_resolution(int64_t period_ns) {
     // visibly soft, so that is the user's call, not an automatic one.
     const int levels = NVN_FLAG("resolution_extreme") ? kExtremeLevels : kWideLevels;
     if (now < 0.2f) {  // The game owns the rate while loading.
+        nnsdk::diag::dynres_blocked("loading (game owns the rate)");
         d.level = wide ? levels - 1 : 0;   // wide starts low after a load, standard starts full
         d.count = d.next = 0;
         d.since_change = 1000;
@@ -520,6 +528,8 @@ void dynamic_resolution(int64_t period_ns) {
     }
     int64_t gpu = 0;
     bool fresh = nvn::game_gpu_frame(d.serial, gpu);
+    if (!fresh) nnsdk::diag::dynres_blocked("no fresh GPU time sample");
+    else if (gpu <= 0) nnsdk::diag::dynres_blocked("GPU time is zero");
 #ifdef NVN_HAS_DYNRES_GUARD
     const auto& stalls = nvn::g_drop_stats;
     const uint64_t sum = stalls.pipelines_live.load(std::memory_order_relaxed) +
@@ -588,6 +598,7 @@ void dynamic_resolution(int64_t period_ns) {
         *rate = want;
         d.written = d.written || want != 1.0f;
     }
+    nnsdk::diag::dynres(d.level, levels, want, base.rate, NVN_FLAG("resolution_extreme"), wide);
 }
 
 // Registro de ritmo (siempre, sin <datos>/verbose_log): cada 10 s, si hubo algún frame de más de 40 ms (por debajo de 30 fps,

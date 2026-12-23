@@ -123,6 +123,12 @@ unsigned state() __attribute__((weak));  // rise_touch::State bits; Menu while t
 bool radial_geometry(float out[6]) __attribute__((weak));
 void interacting(bool active) __attribute__((weak));
 }
+// Probe entry points from runtime/src/nnsdk/diag.cpp (weak: absent if the runtime predates them).
+extern "C" void nnsdk_diag_touch(int owner, float x, float y, float w, float h) __attribute__((weak));
+extern "C" void nnsdk_diag_item_bar(const char* state, float x0, float y0, float x1, float y1)
+    __attribute__((weak));
+extern "C" void nnsdk_diag_summary(const char* reason) __attribute__((weak));
+
 namespace nnsdk_gperf {
 void init(const char* bundle, const char* version) __attribute__((weak));
 bool query_thermal(int* level, int* headroom, int* trend) __attribute__((weak));
@@ -1391,6 +1397,63 @@ napi_value GperfQuery(napi_env env, napi_callback_info info) {
     return out;
 }
 
+// Probe: which subsystem claimed a touch. owner: 0 game, 1 item bar, 2 radial, 3 blank-A.
+napi_value DiagTouch(napi_env env, napi_callback_info info) {
+    size_t argc = 5;
+    napi_value argv[5] = {nullptr};
+    if (napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr) != napi_ok || argc < 5) {
+        return ThrowErr(env, "diagTouch expects (owner, x, y, w, h)");
+    }
+    double owner = 0, x = 0, y = 0, w = 0, h = 0;
+    if (!NumArg(env, argv[0], &owner) || !NumArg(env, argv[1], &x) || !NumArg(env, argv[2], &y) ||
+        !NumArg(env, argv[3], &w) || !NumArg(env, argv[4], &h)) {
+        return ThrowErr(env, "diagTouch expects numbers");
+    }
+    if (nnsdk_diag_touch != nullptr)
+        nnsdk_diag_touch(static_cast<int>(owner), static_cast<float>(x), static_cast<float>(y),
+                         static_cast<float>(w), static_cast<float>(h));
+    napi_value out = nullptr;
+    napi_get_undefined(env, &out);
+    return out;
+}
+
+// Probe: the item bar bounds probe's current state and the box it resolved to.
+napi_value DiagItemBar(napi_env env, napi_callback_info info) {
+    size_t argc = 5;
+    napi_value argv[5] = {nullptr};
+    std::string state;
+    if (napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr) != napi_ok || argc < 5 ||
+        GetStringArg(env, info, 0, &state) != napi_ok) {
+        return ThrowErr(env, "diagItemBar expects (state, x0, y0, x1, y1)");
+    }
+    double x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+    if (!NumArg(env, argv[1], &x0) || !NumArg(env, argv[2], &y0) || !NumArg(env, argv[3], &x1) ||
+        !NumArg(env, argv[4], &y1)) {
+        return ThrowErr(env, "diagItemBar expects numbers after the state");
+    }
+    if (nnsdk_diag_item_bar != nullptr)
+        nnsdk_diag_item_bar(state.c_str(), static_cast<float>(x0), static_cast<float>(y0),
+                            static_cast<float>(x1), static_cast<float>(y1));
+    napi_value out = nullptr;
+    napi_get_undefined(env, &out);
+    return out;
+}
+
+// Probe: write the accumulated summary (call when leaving the game).
+napi_value DiagSummary(napi_env env, napi_callback_info info) {
+    size_t argc = 1;
+    napi_value argv[1] = {nullptr};
+    std::string reason;
+    if (napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr) != napi_ok) {
+        return ThrowErr(env, "diagSummary expects (reason)");
+    }
+    if (argc >= 1 && GetStringArg(env, info, 0, &reason) != napi_ok) reason = "exit";
+    if (nnsdk_diag_summary != nullptr) nnsdk_diag_summary(reason.c_str());
+    napi_value out = nullptr;
+    napi_get_undefined(env, &out);
+    return out;
+}
+
 napi_value SetModUiOpacity(napi_env env, napi_callback_info info) {
     size_t argc = 1;
     napi_value argv[1] = {nullptr};
@@ -1504,6 +1567,9 @@ napi_value Init(napi_env env, napi_value exports) {
         {"radialGeometry", nullptr, RadialGeometry, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"gperfInit", nullptr, GperfInit, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"gperfQuery", nullptr, GperfQuery, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"diagTouch", nullptr, DiagTouch, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"diagItemBar", nullptr, DiagItemBar, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"diagSummary", nullptr, DiagSummary, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"rumbleRead", nullptr, RumbleRead, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"motionSample", nullptr, MotionSample, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"motionReset", nullptr, MotionReset, nullptr, nullptr, nullptr, napi_default, nullptr},

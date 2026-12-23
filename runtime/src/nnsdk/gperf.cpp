@@ -11,6 +11,8 @@
 #include <cstdio>
 #include <mutex>
 
+#include "nnsdk/diag.h"
+
 namespace {
 
 // The library name HMS documents for the C API. Some images expose it without the .z
@@ -151,6 +153,7 @@ extern "C" void nnsdk_gperf_update_scene(int frame_rate, int draws, int vertices
     scene.render_thread_id = render_thread_id;
     scene.heavy = heavy;
     g_api.update_scene(&scene);
+    nnsdk::diag::gperf_scene(frame_rate, draws, 0, heavy);
 }
 
 extern "C" int nnsdk_gperf_query_thermal(int* level, int* headroom, int* trend) {

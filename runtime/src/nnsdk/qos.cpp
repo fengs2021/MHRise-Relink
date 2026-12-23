@@ -11,6 +11,8 @@
 #include <atomic>
 #include <cstdio>
 
+#include "nnsdk/diag.h"
+
 namespace nnsdk::qos {
 namespace {
 
@@ -54,8 +56,13 @@ bool probe() {
 }
 
 void set_level(int level, const char* what) {
-    if (!probe()) return;
-    if (g_api.set_level(level) != 0) {
+    if (!probe()) {
+        nnsdk::diag::qos(what, "unavailable", -1);
+        return;
+    }
+    const int rc = g_api.set_level(level);
+    nnsdk::diag::qos(what, what, rc);
+    if (rc != 0) {
         static std::atomic<int> warned{0};
         if (warned.fetch_add(1) < 4)
             fprintf(stdout, "[qos] %s refused for tid %d\n", what, static_cast<int>(gettid()));

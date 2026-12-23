@@ -11,6 +11,8 @@
 #include <cstdio>
 #include <mutex>
 
+#include "nnsdk/diag.h"
+
 namespace {
 
 constexpr const char* kLib = "libnative_display_soloist.so";
@@ -127,6 +129,7 @@ extern "C" void nnsdk_frame_rate_set(int min_fps, int max_fps, int expected_fps)
     if (range.min == 0 && range.max == 0) return;  // nothing sensible to declare
     static int logged_min = -1, logged_max = -1, logged_expected = -1;
     const int rc = g_api.set_range(g_soloist, &range);
+    nnsdk::diag::frame_rate(range.min, range.max, range.expected, rc);
     if (rc != 0) {
         static std::atomic<int> warned{0};
         if (warned.fetch_add(1) < 3)

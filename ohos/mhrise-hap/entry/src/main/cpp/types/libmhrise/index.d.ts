@@ -57,3 +57,8 @@ export const radialGeometry: () => number[]; // [cx,cy,rx,ry,click,angle] window
 
 export const gperfInit: (bundleName: string, versionName: string) => void;
 export const gperfQuery: (which: 0 | 1 | 2) => number[]; // 0 thermal [level,headroom,trend], 1 cpu [level,khz], 2 gpu
+
+// Probe entry points: they write [probe] lines to <data folder>/probe_<pid>.log.
+export const diagTouch: (owner: number, x: number, y: number, w: number, h: number) => void;
+export const diagItemBar: (state: string, x0: number, y0: number, x1: number, y1: number) => void;
+export const diagSummary: (reason: string) => void;

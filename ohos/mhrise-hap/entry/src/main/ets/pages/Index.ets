@@ -964,6 +964,7 @@ struct Index {
   }
 
   aboutToDisappear(): void {
+    try { mhrise.diagSummary('leaving'); } catch (eDs) { /* no probe */ }
     if (this.textTimer >= 0) { clearInterval(this.textTimer); this.textTimer = -1; }
     if (this.stateTimer >= 0) { clearInterval(this.stateTimer); this.stateTimer = -1; }
     this.closeShaderTimer();
@@ -4840,6 +4841,13 @@ struct Index {
     } catch (e) { /* ignore */ }
   }
 
+  private itemBarProbe(state: string, box: number[]): void {
+    try {
+      if (box.length === 6) mhrise.diagItemBar(state, box[0], box[1], box[2], box[3]);
+      else mhrise.diagItemBar(state, 0, 0, 0, 0);
+    } catch (e) { /* no probe */ }
+  }
+
   private itemBarBounds(): number[] {
     const now: number = Date.now();
     if (this.itemBarBoundsCache.length === 7 && now - this.itemBarBoundsAt < 1500) return this.itemBarBoundsCache;
@@ -4847,9 +4855,13 @@ struct Index {
     try {
       const p: string = this.cfgDir + '/item_touch_bounds.txt';
       const st = fs.statSync(p);
-      if (now - st.mtime * 1000 > 1800 || st.size > 1024) { this.itemBarBoundsCache = []; return []; }
+      if (now - st.mtime * 1000 > 1800 || st.size > 1024) {
+        this.itemBarBoundsCache = []; this.itemBarProbe('stale', []); return [];
+      }
       const vals: string[] = fs.readTextSync(p).trim().split(/\s+/);
-      if (vals.length !== 7 || vals[0] !== 'v1') { this.itemBarBoundsCache = []; return []; }
+      if (vals.length !== 7 || vals[0] !== 'v1') {
+        this.itemBarBoundsCache = []; this.itemBarProbe('none', []); return [];
+      }
       const out: number[] = [];
       for (let i = 1; i < 7; i++) {
         const v: number = Number(vals[i]);
@@ -4857,8 +4869,9 @@ struct Index {
         out.push(v);
       }
       this.itemBarBoundsCache = out;
+      this.itemBarProbe('ok', out);
       return out;
-    } catch (e) { this.itemBarBoundsCache = []; return []; }
+    } catch (e) { this.itemBarBoundsCache = []; this.itemBarProbe('missing', []); return []; }
   }
 
   private itemBarHits(x: number, y: number): boolean {
@@ -5042,9 +5055,16 @@ struct Index {
     // kind: 0 down, 1 move, 2 up, 3 cancel
     if (kind === 0) {
       // 快捷轮盘优先：命中显示中的轮盘图标即接管
-      if (this.radialDown(t.id, t.x, t.y)) return;
+      if (this.radialDown(t.id, t.x, t.y)) {
+        try { mhrise.diagTouch(2, t.x, t.y, this.surfW, this.surfH); } catch (eD2) { /* no probe */ }
+        return;
+      }
       // 道具栏优先：命中可见道具栏则消费该触点（不送触控通道）
-      if (this.itemBarHits(t.x, t.y) && this.itemBarDown(t.id, t.x, t.y)) return;
+      if (this.itemBarHits(t.x, t.y) && this.itemBarDown(t.id, t.x, t.y)) {
+        try { mhrise.diagTouch(1, t.x, t.y, this.surfW, this.surfH); } catch (eD1) { /* no probe */ }
+        return;
+      }
+      try { mhrise.diagTouch(0, t.x, t.y, this.surfW, this.surfH); } catch (eD0) { /* no probe */ }
       if (!this.camFingerDown(t.id, t.x, t.y, now)) this.sendTouchEx(t.id, t.x, t.y, 1);
       if (this.blankAEnabled()) this.blankTouches.set(t.id, { x: t.x, y: t.y, t: now, moved: false });
     } else if (kind === 1) {
@@ -5074,6 +5094,7 @@ struct Index {
       if (bt !== undefined) {
         this.blankTouches.delete(t.id);
         if (kind === 2 && !bt.moved && this.blankAEnabled() && now - bt.t < 1000) {
+          try { mhrise.diagTouch(3, t.x, t.y, this.surfW, this.surfH); } catch (eD3) { /* no probe */ }
           // 轻点：短促按 A（90ms 脉冲）
           this.pressQuiet(NPAD_A);
           if (this.blankATimer >= 0) clearTimeout(this.blankATimer);
