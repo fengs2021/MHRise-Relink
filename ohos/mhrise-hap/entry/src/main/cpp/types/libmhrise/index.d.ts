@@ -50,3 +50,7 @@ export const motionSample: (ts: number, ax: number, ay: number, az: number,
   gx: number, gy: number, gz: number, rotation: number, sensitivity: number,
   deadzone: number, smoothing: number, shock: boolean, yaw: boolean, pitch: boolean) => void;
 export const motionReset: () => void; // publish(nullptr): reset the motion filter
+
+export const setModUiOpacity: (percent: number) => void; // 0..100, MOD UI window background alpha
+
+export const radialGeometry: () => number[]; // [cx,cy,rx,ry,click,angle] window px; empty when hidden

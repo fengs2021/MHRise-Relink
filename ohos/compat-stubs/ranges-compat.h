@@ -42,13 +42,17 @@ template <class R, class P>
 constexpr auto find_if_not(R&& r, P p) {
     return std::find_if_not(std::begin(r), std::end(r), p);
 }
+// Member-pointer projections (&Voice::playing) go through std::invoke, which is what
+// ranges::any_of accepts; a bare callable still works the same way.
 template <class R, class P>
 constexpr bool any_of(R&& r, P p) {
-    return std::any_of(std::begin(r), std::end(r), p);
+    return std::any_of(std::begin(r), std::end(r),
+                       [&](const auto& x) { return static_cast<bool>(std::invoke(p, x)); });
 }
 template <class R, class P>
 constexpr bool none_of(R&& r, P p) {
-    return std::none_of(std::begin(r), std::end(r), p);
+    return std::none_of(std::begin(r), std::end(r),
+                        [&](const auto& x) { return static_cast<bool>(std::invoke(p, x)); });
 }
 template <class R, class F>
 constexpr F for_each(R&& r, F f) {

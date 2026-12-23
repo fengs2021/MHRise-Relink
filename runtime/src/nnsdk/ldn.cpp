@@ -68,6 +68,7 @@
 #if __has_include("lan_diagnostics/ldn_diagnostics.h")
 // Platform-neutral now (the header no longer needs JNI): Android surfaces the
 // line to Java, OHOS writes it to the loader log below.
+#include "lan_diagnostics/ldn_diagnostics.h"
 #define LDN_HAS_DIAGNOSTICS 1
 #endif
 #if __has_include("mhgu_hub/mhgu_hub.h")
@@ -1608,6 +1609,7 @@ Result GetSecurityParameter(SecurityParameter* out) {
 }
 
 #ifdef LDN_HAS_DIAGNOSTICS
+#if defined(__ANDROID__)
 extern "C" JNIEXPORT jstring JNICALL
 Java_io_github_iamwilmar_mhriseport_LanDiagnosticsProbe_nativeRecord(JNIEnv* env, jclass, jboolean active) {
     const char* state;
@@ -1626,15 +1628,31 @@ Java_io_github_iamwilmar_mhriseport_LanDiagnosticsProbe_nativeRecord(JNIEnv* env
         default: state = "unknown"; break;
         }
     }
-#if defined(__ANDROID__)
     return env->NewStringUTF(diagnostics::record(active == JNI_TRUE, state, links).c_str());
-#else
-    // OHOS: no Java layer to hand the line to; the loader log is the sink (grep ldn).
-    const std::string line = diagnostics::record(active == JNI_TRUE, state, links);
-    if (!line.empty()) fprintf(stderr, "[ldn] %s\n", line.c_str());
-    return nullptr;
-#endif
 }
+#else
+// OHOS: no Java layer to hand the line to; the loader log is the sink (grep ldn).
+extern "C" void rise_lan_diagnostics_record(bool active) {
+    const char* state;
+    size_t links;
+    {
+        std::lock_guard lock(g_mu);
+        links = g_links.size();
+        switch (GetState()) {
+        case State_None: state = "none"; break;
+        case State_Initialized: state = "initialized"; break;
+        case State_AccessPoint: state = "access_point"; break;
+        case State_AccessPointCreated: state = "hosting"; break;
+        case State_Station: state = "station"; break;
+        case State_StationConnected: state = "station_connected"; break;
+        case State_Error: state = "error"; break;
+        default: state = "unknown"; break;
+        }
+    }
+    const std::string line = diagnostics::record(active, state, links);
+    if (!line.empty()) fprintf(stderr, "[ldn] %s\n", line.c_str());
+}
+#endif
 #endif
 
 }  // namespace nn::ldn

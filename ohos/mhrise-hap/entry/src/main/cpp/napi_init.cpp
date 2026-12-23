@@ -164,6 +164,7 @@ struct Packet {          // field-for-field (the struct is consumed by rise_moti
 extern "C" {
 bool rise_rumble_read(float* left, float* right) __attribute__((weak));
 void rise_motion_publish(const rise_motion::Packet* packet) __attribute__((weak));
+extern "C" void rise_mod_ui_set_opacity(float alpha) __attribute__((weak));
 }
 
 namespace {
@@ -1327,6 +1328,35 @@ napi_value LuaErrors(napi_env env, napi_callback_info /*info*/) {
 
 // Android nativeRead: Java polls ~16 ms and turns the floats into phone vibration.
 // Returns "left,right" (%.4f); "" when the runtime lacks game_rumble or no fresh rumble.
+// rise_touch::radial_geometry: 6 floats (cx, cy, rx, ry, click, angle) in window pixels.
+// Returns an empty array when the ring isn't on screen.
+napi_value RadialGeometry(napi_env env, napi_callback_info /*info*/) {
+    napi_value out = nullptr;
+    napi_create_array(env, &out);
+    if (rise_touch::radial_geometry == nullptr) return out;
+    float g[6] = {0, 0, 0, 0, 0, 0};
+    if (!rise_touch::radial_geometry(g)) return out;
+    for (int i = 0; i < 6; i++) {
+        napi_value v = nullptr;
+        napi_create_double(env, static_cast<double>(g[i]), &v);
+        napi_set_element(env, out, static_cast<uint32_t>(i), v);
+    }
+    return out;
+}
+
+napi_value SetModUiOpacity(napi_env env, napi_callback_info info) {
+    size_t argc = 1;
+    napi_value argv[1] = {nullptr};
+    double pct = 94;
+    if (napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr) != napi_ok || argc < 1 ||
+        !NumArg(env, argv[0], &pct))
+        return ThrowErr(env, "setModUiOpacity expects (percent)");
+    if (rise_mod_ui_set_opacity != nullptr) rise_mod_ui_set_opacity(static_cast<float>(pct) / 100.0f);
+    napi_value out = nullptr;
+    napi_get_undefined(env, &out);
+    return out;
+}
+
 napi_value RumbleRead(napi_env env, napi_callback_info /*info*/) {
     std::string text;
     if (&rise_rumble_read != nullptr) {
@@ -1423,6 +1453,8 @@ napi_value Init(napi_env env, napi_value exports) {
         {"luaReport", nullptr, LuaReport, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"luaScripts", nullptr, LuaScripts, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"luaErrors", nullptr, LuaErrors, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"setModUiOpacity", nullptr, SetModUiOpacity, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"radialGeometry", nullptr, RadialGeometry, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"rumbleRead", nullptr, RumbleRead, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"motionSample", nullptr, MotionSample, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"motionReset", nullptr, MotionReset, nullptr, nullptr, nullptr, napi_default, nullptr},

@@ -1729,6 +1729,11 @@ Java_io_github_iamwilmar_mhriseport_ModUi_nativeOpacity(JNIEnv *, jclass, jfloat
   window_alpha = std::clamp(float(alpha), .3f, 1.f);
 }
 
+// OHOS: NAPI bridge (same effect as ModUi.nativeOpacity above).
+extern "C" void rise_mod_ui_set_opacity(float alpha) {
+  window_alpha = std::clamp(alpha, .3f, 1.f);
+}
+
 // Settings → Display → Menu size changed (or the screen did): the same font, scaled
 extern "C" JNIEXPORT void JNICALL
 Java_io_github_iamwilmar_mhriseport_ModUi_nativeScale(JNIEnv *, jclass, jfloat scale) {

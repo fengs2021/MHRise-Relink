@@ -8,6 +8,7 @@ import { zlib } from '@kit.BasicServicesKit';
 import { util } from '@kit.ArkTS';
 import { i18n } from '@kit.LocalizationKit';
 import mhrise from 'libmhrise.so';
+import { SaveConvert } from '../utils/SaveConvert';
 
 const PREF_STORE: string = 'mhrise_prefs';
 const K_GAME_DIR: string = 'game_dir';
@@ -96,15 +97,19 @@ const SECTION_ORDER: number[] = [0, 1, 2, 3, 8, 10, 9, 5, 7, 6, 4];
 // group 相同的候选构成单选组（exclusive），''=默认全删行。
 const ALL_FLAGS: FlagDef[] = [
   // 显示（0）
-  { key: 'no_fps', help: '', label: 'FPS 计数器', section: 0, group: '', inverted: true },
+  { key: 'no_fps', help: '在屏幕角落显示帧率。', label: '帧率计数器', section: 0, group: '', inverted: true },
   { key: 'no_hud_frametime', help: '', label: '帧时间', section: 0, group: '', inverted: true },
-  { key: 'no_hud_cpu', help: '', label: 'CPU 占用', section: 0, group: '', inverted: true },
-  { key: 'no_hud_gpu', help: '', label: 'GPU 占用', section: 0, group: '', inverted: true },
-  { key: 'no_hud_ram', help: '', label: '内存', section: 0, group: '', inverted: true },
-  { key: 'no_hud_shaders', help: '仅在后台构建管线时显示其数量：表示正在准备新区域或特效，此时可能出现短暂停顿。', label: '着色器编译提示', section: 0, group: '', inverted: true },
-  { key: 'no_hud_power', help: 'EST 为电池端整机估算功耗，单位 W。插电显示 PWR PLUG，读数缺失显示 PWR N/A。', label: '功耗', section: 0, group: '', inverted: true },
+  { key: 'no_hud_cpu', help: '游戏使用的 CPU 比例，合计所有核心。', label: 'CPU 占用率', section: 0, group: '', inverted: true },
+  { key: 'no_hud_gpu', help: '', label: 'GPU 占用率', section: 0, group: '', inverted: true },
+  { key: 'no_hud_ram', help: '显示游戏内存，以及设备已用和总内存。', label: '内存', section: 0, group: '', inverted: true },
+  { key: 'no_hud_shaders', help: '仅在后台构建管线时显示其数量：表示正在准备新区域或特效，此时可能出现短暂停顿。', label: '正在编译着色器', section: 0, group: '', inverted: true },
+  { key: 'no_hud_power', help: 'EST 为电池端整机估算功耗，单位 W。插电显示 PWR PLUG，读数缺失显示 PWR N/A。', label: '整机功耗', section: 0, group: '', inverted: true },
   { key: 'no_hud_heat', help: 'BATT 为电池温度，可读取芯片传感器时另显示 SOC，单位为摄氏度。', label: '温度', section: 0, group: '', inverted: true },
-  { key: 'dock_mode', help: '使用主机的电视模式（1080p 输出，像素约为掌机的两倍），控制器作为玩家一的 Pro 手柄。GPU 负载较高，下次启动生效。', label: '底座模式 (1080p, 启动生效)', section: 0, group: '', inverted: false },
+    { key: 'touch_gpu', help: '使用 GPU 绘制触控按键（安卓 OpenGL 覆盖层）；OHOS 触控由 ArkUI 绘制，本项仅记录偏好。', label: '使用 GPU 绘制触控按键', section: 0, group: '', inverted: false },
+  { key: 'cutout', help: '允许游戏延伸到摄像头挖孔旁的区域，配合宽屏比例或铺满屏幕可显示到边缘。下次启动生效。', label: '使用摄像头挖孔区域', section: 0, group: '', inverted: false },
+  { key: 'system_bars', help: '显示状态栏和导航栏。关闭后仍可从边缘滑动临时显示。下次返回游戏时生效。', label: '显示 Android 系统栏', section: 0, group: '', inverted: false },
+  { key: 'no_present_grid', help: '向系统请求匹配的刷新率。设备支持时，根据实际呈现时间调整帧间隔。', label: '均匀帧间隔', section: 0, group: '', inverted: true },
+{ key: 'dock_mode', help: '使用主机的电视模式（1080p 输出，像素约为掌机的两倍），控制器作为玩家一的 Pro 手柄。GPU 负载较高，下次启动生效。', label: '底座模式', section: 0, group: '', inverted: false },
   { key: 'resolution_240', help: '', label: '240p', section: 0, group: 'res', inverted: false },
   { key: 'resolution_360', help: '', label: '360p', section: 0, group: 'res', inverted: false },
   { key: 'resolution_432', help: '', label: '432p', section: 0, group: 'res', inverted: false },
@@ -129,31 +134,41 @@ const ALL_FLAGS: FlagDef[] = [
   { key: 'no_shadows', help: '绘制猎人、怪物及场景的阴影。关闭可减少 GPU 负载；着色器模式随此设置在下次启动时切换。', label: '阴影', section: 1, group: '', inverted: true },
   { key: 'no_dynamic_shadows', help: '绘制猎人、怪物和摇曳植物等移动物体的阴影。关闭后仅保留场景阴影。立即生效。', label: '动态阴影', section: 1, group: '', inverted: true },
   { key: 'no_foliage_sway', help: '草木随风摆动。关闭可减少顶点处理。立即生效。', label: '植被摆动', section: 1, group: '', inverted: true },
-  { key: 'no_ao', help: '在物体接触处添加柔和的暗部。关闭后画面更平，GPU 负载更低。立即生效。', label: '环境光遮蔽 (实验)', section: 1, group: '', inverted: true },
+  { key: 'no_ao', help: '在物体接触处添加柔和的暗部。关闭后画面更平，GPU 负载更低。立即生效。', label: '环境光遮蔽（实验性）', section: 1, group: '', inverted: true },
   { key: 'fast_depth', help: '在颜色绘制时提前剔除被遮挡的像素，部分 Adreno 设备可提升帧率。草木保留游戏的深度测试。立即生效。', label: '快速深度测试', section: 1, group: '', inverted: false },
   { key: 'no_readback_copies', help: '将 GPU 可见性结果提供给游戏，用于绘制环境生物、翔虫和部分光源。关闭后仍能采集不可见的对象。开销很小，立即生效。', label: '遮挡查询结果', section: 1, group: '', inverted: true },
   { key: 'no_af', help: '让远处倾斜的地面与墙面更清晰。关闭可降低 GPU 负载，游戏中切换即可生效。', label: '各向异性过滤', section: 1, group: '', inverted: true },
   { key: 'shadow_half', help: '相对于游戏默认值的阴影贴图大小。调低后阴影边缘更模糊，阴影绘制的 GPU 开销也会降低。立即生效。', label: '二分之一', section: 1, group: 'shadowq', inverted: false },
   { key: 'shadow_quarter', help: '相对于游戏默认值的阴影贴图大小。调低后阴影边缘更模糊，阴影绘制的 GPU 开销也会降低。立即生效。', label: '四分之一', section: 1, group: 'shadowq', inverted: false },
-  { key: 'tess_accurate', help: '游戏为部分地面添加的额外细节。精确：保留游戏的细分等级，GPU 开销更高。关闭：不绘制，开销最低。下次启动生效。', label: '精确 (启动生效)', section: 1, group: 'tess', inverted: false },
-  { key: 'no_tess', help: '游戏为部分地面添加的额外细节。精确：保留游戏的细分等级，GPU 开销更高。关闭：不绘制，开销最低。下次启动生效。', label: '关闭 (启动生效)', section: 1, group: 'tess', inverted: false },
-  { key: 'effects_lower', help: '粒子、烟雾等半透明特效的绘制分辨率。继续调低会使特效变模糊，同时减轻大型战斗的 GPU 负载。立即生效。', label: '低一级', section: 1, group: 'effects', inverted: false },
-  { key: 'effects_lowest', help: '粒子、烟雾等半透明特效的绘制分辨率。继续调低会使特效变模糊，同时减轻大型战斗的 GPU 负载。立即生效。', label: '低两级', section: 1, group: 'effects', inverted: false },
+  { key: 'tess_accurate', help: '游戏为部分地面添加的额外细节。精确：保留游戏的细分等级，GPU 开销更高。关闭：不绘制，开销最低。下次启动生效。', label: '精确', section: 1, group: 'tess', inverted: false },
+  { key: 'no_tess', help: '游戏为部分地面添加的额外细节。精确：保留游戏的细分等级，GPU 开销更高。关闭：不绘制，开销最低。下次启动生效。', label: '关闭', section: 1, group: 'tess', inverted: false },
+  { key: 'effects_lower', help: '粒子、烟雾等半透明特效的绘制分辨率。继续调低会使特效变模糊，同时减轻大型战斗的 GPU 负载。立即生效。', label: '降低一级', section: 1, group: 'effects', inverted: false },
+  { key: 'effects_lowest', help: '粒子、烟雾等半透明特效的绘制分辨率。继续调低会使特效变模糊，同时减轻大型战斗的 GPU 负载。立即生效。', label: '降低两级', section: 1, group: 'effects', inverted: false },
   { key: 'model_detail_low', help: '调整随距离切换低细节模型的时机。调低后，更近的模型也会简化，GPU 负载随之下降。立即生效。', label: '低', section: 1, group: 'model', inverted: false },
   { key: 'model_detail_lowest', help: '', label: '更低', section: 1, group: 'model', inverted: false },
   { key: 'model_detail_min', help: '', label: '最低', section: 1, group: 'model', inverted: false },
   { key: 'model_detail_high', help: '', label: '高', section: 1, group: 'model', inverted: false },
   { key: 'texture_bias_1', help: '跳过最高的若干级纹理。较小的纹理在近处更模糊，但可节省内存和带宽。加载纹理时生效。', label: '缩小一级', section: 1, group: 'texture', inverted: false },
   { key: 'texture_bias_2', help: '', label: '缩小两级', section: 1, group: 'texture', inverted: false },
-  { key: 'bindless_arrays', help: '', label: '绑定贴图数组', section: 1, group: '', inverted: false },
-  { key: 'short_subgroups', help: '', label: '短子组', section: 1, group: '', inverted: false },
+  { key: 'bindless_arrays', help: '独立于阴影开关。自动模式使用驱动兼容策略；开、关可分别测试设备表现。重启游戏生效。', label: '开', section: 1, group: 'bindless', inverted: false },
+  { key: 'no_bindless_arrays', help: '', label: '关', section: 1, group: 'bindless', inverted: false },
+  { key: 'short_subgroups', help: '在小于 32 通道的子组上使用子组操作。自动模式对 PanVK 启用；ARM 驱动上关闭。', label: '开', section: 4, group: 'subgroups', inverted: false },
+  { key: 'no_short_subgroups', help: '关闭子组操作（自动模式之外手动选择）。', label: '关', section: 4, group: 'subgroups', inverted: false },
   { key: 'precise_trig', help: '', label: '精确三角函数', section: 1, group: '', inverted: false },
   { key: 'finite_colors', help: '', label: '有限浮点颜色', section: 1, group: '', inverted: false },
   { key: 'pack_half_fix', help: '', label: '半精度打包修复', section: 1, group: '', inverted: false },
+  { key: 'other_hunters_no_effects', help: '完整：保持原状；关闭特效：仅关闭其他玩家及其随从特效；简化：使用彩色猎人／猫／狗标记与可读取的玩家名。保留自己的猎人和随从。实时生效。', label: '关闭特效', section: 1, group: 'otherhunters', inverted: false },
+  { key: 'other_hunters_hidden', help: '', label: '简化', section: 1, group: 'otherhunters', inverted: false },
+  { key: 'widescreen_menu_map_disabled', help: '按游戏窗口已校验生效的比例适配加载画面、对话框、地图、结算背景及过场滤镜；16:9 保持原状。与显示→屏幕比例一起在下次启动游戏时生效。', label: '宽屏菜单／地图修正', section: 1, group: '', inverted: true },
+  { key: 'hud_stretch', help: '让 HUD 和菜单整体随画面拉伸。更改后需完全退出并重新启动游戏。', label: '拉伸 HUD', section: 1, group: '', inverted: false },
   { key: 'demote_reorder', help: '', label: '着色器降级重排', section: 1, group: '', inverted: false },
-  { key: 'bc_astc', help: '把游戏的 BC 压缩纹理在加载时转成 ASTC 4x4（本机 GPU 只认 ASTC，不认 BC）。默认开启：省一半以上显存、加载更快。关闭后改为解压成未压缩 RGBA8，显存翻 4-8 倍，可能更慢。启动时生效。', label: 'BC 纹理转 ASTC', section: 1, group: '', inverted: false, defaultOn: true },
-  { key: 'dynamic_state', help: '', label: '扩展动态状态 (启动生效)', section: 1, group: '', inverted: false },
-  { key: 'vertex_input_state', help: '', label: '顶点输入动态状态 (启动生效)', section: 1, group: '', inverted: false },
+  { key: 'bc_astc', help: '把游戏的 BC 压缩纹理在加载时转成 ASTC 4x4（本机 GPU 只认 ASTC，不认 BC）。默认开启：省一半以上显存、加载更快。关闭后改为解压成未压缩 RGBA8，显存翻 4-8 倍，可能更慢。启动时生效。', label: '使用 ASTC 纹理', section: 1, group: '', inverted: false, defaultOn: true },
+  { key: 'draw_distance_75', help: '降低远处物体的绘制距离，减少远景几何处理；100% 恢复游戏原值。实时生效。', label: '75%', section: 1, group: 'drawdist', inverted: false },
+  { key: 'draw_distance_50', help: '', label: '50%', section: 1, group: 'drawdist', inverted: false },
+  { key: 'draw_distance_33', help: '', label: '33%', section: 1, group: 'drawdist', inverted: false },
+  { key: 'draw_distance_25', help: '', label: '25%', section: 1, group: 'drawdist', inverted: false },
+  { key: 'dynamic_state', help: '', label: '扩展动态状态', section: 1, group: '', inverted: false },
+  { key: 'vertex_input_state', help: '', label: '动态顶点输入', section: 1, group: '', inverted: false },
   // 帧生成（2）
   { key: 'lsfg', help: '游戏中可随时开关，与游戏内面板的选项相同。', label: '帧生成', section: 2, group: '', inverted: false },
   { key: 'fg_target_60', help: '设定目标后按需插帧，例如从 20 帧到 60 帧需插入两帧，最高不超过屏幕刷新率。每多插一帧都会增加 GPU 负载，可能拉低实际帧率。', label: '60 FPS', section: 2, group: 'fgtarget', inverted: false },
@@ -165,19 +180,26 @@ const ALL_FLAGS: FlagDef[] = [
   { key: 'fg_mako', help: '', label: 'MAKO 实验 (启动生效)', section: 2, group: 'fgalgo', inverted: false },
   // 性能（3）
   { key: 'tight_barriers', help: '省略中间没有任务的连续 GPU 屏障，减少等待与发热。默认关闭，若开启后画面异常可关闭。立即生效。', label: '跳过空 GPU 屏障', section: 3, group: '', inverted: false },
-  { key: 'barrier_bits', help: '狩猎中游戏的许多 GPU 屏障只要求先画完像素。开启后这些屏障只等待像素部分而不是整个 GPU，等待更少、发热略低。默认关闭，若开启后画面异常可关闭。立即生效。', label: '轻量 GPU 屏障', section: 3, group: '', inverted: false },
+  { key: 'barrier_bits', help: '狩猎中游戏的许多 GPU 屏障只要求先画完像素。开启后这些屏障只等待像素部分而不是整个 GPU，等待更少、发热略低。默认关闭，若开启后画面异常可关闭。立即生效。', label: '更轻的 GPU 屏障', section: 3, group: '', inverted: false },
   { key: 'fast_textures', help: '按存放位置查找纹理，减少 CPU 开销。可能出现粒子被放大等画面异常。立即生效。', label: '快速纹理', section: 3, group: '', inverted: false },
-  { key: 'no_core_tiers', help: '支持分级的 CPU 会将负载最高的关键线程分配给最快的核心。', label: '自动 CPU 核心分配', section: 3, group: '', inverted: true },
+  { key: 'no_adpf', help: '向 Android 13+ 报告每帧目标/实际耗时，帮助及时调频。', label: '性能提示', section: 3, group: '', inverted: true },
+  { key: 'adreno_turbo', help: '通过 libadrenotools 保持 Adreno 高频，无需 root（本机非 Adreno，未启用）。', label: 'GPU 加速（Adreno）', section: 3, group: '', inverted: false },
+  { key: 'no_core_tiers', help: '支持分级的 CPU 会将负载最高的关键线程分配给最快的核心。', label: '自动分配 CPU 核心', section: 3, group: '', inverted: true },
   { key: 'thread_priority_map', help: '只降低游戏中最低优先级线程的调度权重。关闭后需重启游戏恢复。', label: '降低后台线程优先级', section: 3, group: '', inverted: false },
   { key: 'async_present', help: '使用独立线程呈现已完成的帧，让渲染器提前开始下一帧。部分设备可提高帧率。若出现抖动或撕裂可关闭，默认关闭。立即生效。', label: '异步呈现', section: 3, group: '', inverted: false },
   { key: 'gpu_unswizzle', help: '使用 GPU 将 Switch 的分块纹理重排为行布局，CPU 只需复制原始数据，可减轻区域或怪物加载时的卡顿。默认关闭，立即生效。', label: 'GPU 纹理重排', section: 3, group: '', inverted: false },
-  { key: 'no_affinity', help: '将关键帧处理线程分配给高性能核心。支持分级的 2+6 处理器可将最繁忙的线程分配给最快的两个核心。关闭后由系统调度。', label: '游戏线程绑定大核', section: 3, group: '', inverted: true },
-  { key: 'low_memory', help: '减小缓存。内存不足 5 GB 的设备默认启用。下次启动生效。', label: '低内存模式 (启动生效)', section: 3, group: '', inverted: false },
+  { key: 'no_affinity', help: '将关键帧处理线程分配给高性能核心。支持分级的 2+6 处理器可将最繁忙的线程分配给最快的两个核心。关闭后由系统调度。', label: '将游戏线程绑定至大核', section: 3, group: '', inverted: true },
+  { key: 'low_memory', help: '减小缓存。内存不足 5 GB 的设备默认启用。下次启动生效。', label: '低内存模式', section: 3, group: '', inverted: false },
   { key: 'memory_saver', help: '适用于连续狩猎几次后游戏被系统关闭的设备。立即生效。', label: '内存回收', section: 3, group: '', inverted: false },
   { key: 'no_warmup', help: '启动时编译之前用过的管线，减少它们再次出现时的卡顿。下次启动生效。', label: '着色器预热', section: 3, group: '', inverted: true },
   { key: 'no_async_shaders', help: '后台翻译首次出现的着色器，对应物体可能稍晚显示。关闭后游戏会等待翻译完成。', label: '异步着色器', section: 3, group: '', inverted: true },
   { key: 'sync_spirv_opt', help: '计算着色器先使用普通翻译，再由后台运行 spirv-opt；完成后切换到优化模块。若驱动对优化结果有问题可关闭。', label: '异步 SPIR-V 优化', section: 3, group: '', inverted: true },
-  { key: 'single_thread_pipelines', help: '关闭后台编译及预热，可能增加卡顿，适用于并行编译会崩溃的驱动。下次启动生效。', label: '单线程管线编译 (启动生效)', section: 3, group: '', inverted: false },
+  { key: 'no_cmd_thread', help: '在独立线程录制 Vulkan 命令；若驱动不稳定可关闭。', label: '命令录制线程', section: 3, group: '', inverted: true },
+  { key: 'no_pso_stamp', help: '提交命令时复用未变化的管线状态。', label: '管线状态缓存', section: 3, group: '', inverted: true },
+  { key: 'no_compute_skip', help: '连续计算调度时跳过兼容的无绑定描述符集重绑。', label: '计算绑定复用', section: 3, group: '', inverted: true },
+  { key: 'no_mirror_memo', help: '复用已校验的 CPU 缓冲副本；若数据异常陈旧可关闭。', label: '缓冲镜像复用', section: 3, group: '', inverted: true },
+  { key: 'hud_horizontal', help: '', label: '性能悬浮窗横向排列', section: 3, group: '', inverted: false },
+  { key: 'single_thread_pipelines', help: '关闭后台编译及预热，可能增加卡顿，适用于并行编译会崩溃的驱动。下次启动生效。', label: '单线程管线编译', section: 3, group: '', inverted: false },
   { key: 'pipeline_threads_1', help: '可用于编译 GPU 管线的线程数。增加线程可加快预热；绘制仍会等待正在构建的管线。下次启动生效。', label: '1', section: 3, group: 'pthreads', inverted: false },
   { key: 'pipeline_threads_3', help: '可用于编译 GPU 管线的线程数。增加线程可加快预热；绘制仍会等待正在构建的管线。下次启动生效。', label: '3', section: 3, group: 'pthreads', inverted: false },
   { key: 'pipeline_threads_4', help: '可用于编译 GPU 管线的线程数。增加线程可加快预热；绘制仍会等待正在构建的管线。下次启动生效。', label: '4', section: 3, group: 'pthreads', inverted: false },
@@ -188,18 +210,21 @@ const ALL_FLAGS: FlagDef[] = [
   { key: 'no_audio', help: '把游戏自身音频流音量置 0（只影响本应用，不动系统音量），用于夜间/测试。立即生效。', label: '静音游戏音频', section: 4, group: '', inverted: false },
   { key: 'verbose_log', help: '将每次绘制的状态、纹理等写入 log.txt，会降低性能。仅建议在收集报告时开启。', label: '详细日志', section: 4, group: '', inverted: false },
   { key: 'perf_stats', help: '每 10 秒将 CPU 耗时分布写入日志，开启后游玩一分钟再保存报告即可。', label: '性能统计', section: 4, group: '', inverted: false },
-  { key: 'breadcrumbs', help: '', label: 'GPU 执行标记 (启动生效)', section: 4, group: '', inverted: false },
-  { key: 'keep_dead_functions', help: '在交给驱动前移除未调用的着色器代码。部分高通驱动曾因这些代码拒绝角色管线，导致角色变黑。', label: '移除未用着色器函数 (启动生效)', section: 4, group: '', inverted: true },
-  { key: 'no_spirv_opt_brx', help: '优化包含 switch（BRX）的着色器，解决部分驱动的编译问题。', label: 'switch 着色器 spirv-opt (启动生效)', section: 4, group: '', inverted: true },
+  { key: 'breadcrumbs', help: '', label: 'GPU 执行标记', section: 4, group: '', inverted: false },
+  { key: 'keep_dead_functions', help: '在交给驱动前移除未调用的着色器代码。部分高通驱动曾因这些代码拒绝角色管线，导致角色变黑。', label: '移除未使用的着色器函数', section: 4, group: '', inverted: true },
+  { key: 'no_spirv_opt_brx', help: '优化包含 switch（BRX）的着色器，解决部分驱动的编译问题。', label: '对含 switch 的着色器运行 spirv-opt', section: 4, group: '', inverted: true },
   { key: 'no_safe_translation', help: '驱动拒绝管线时，使用更保守的选项重新翻译着色器。', label: '重试被拒绝的管线', section: 4, group: '', inverted: true },
   { key: 'no_shader_warmup', help: '仅在内存充足时于小核后台翻译。关闭即暂停后台工作，立即生效。', label: '着色器包预热', section: 4, group: '', inverted: true },
   { key: 'gpu_occlusion', help: '', label: '开', section: 4, group: 'gpuocc', inverted: false },
   { key: 'no_gpu_occlusion', help: '', label: '关', section: 4, group: 'gpuocc', inverted: false },
-  { key: 'count_check', help: '', label: '间接绘制计数校验', section: 4, group: '', inverted: false },
-  { key: 'no_count_check', help: '', label: '跳过计数校验', section: 4, group: '', inverted: true },
+  { key: 'count_check', help: '在缺少 draw-indirect-count 的驱动上，由顶点着色器丢弃超出实际计数的绘制。', label: '开', section: 4, group: 'countc', inverted: false },
+  { key: 'no_count_check', help: '关闭计数校验（自动模式之外手动选择）。', label: '关', section: 4, group: 'countc', inverted: false },
   { key: 'upload_v1', help: '', label: '旧版贴图上传路径', section: 4, group: '', inverted: false },
   { key: 'return_by_value', help: '', label: '按值返回（调试）', section: 4, group: '', inverted: false },
   { key: 'log_lines', help: '', label: '日志逐行刷新 (启动生效)', section: 4, group: '', inverted: false },
+  { key: 'no_quest_loader_ui', help: '在 MOD 界面重新加载和开关任务，并导出游戏任务。下次启动生效。', label: 'MOD 界面中的 Quest Loader', section: 6, group: '', inverted: true },
+  { key: 'capture_button', help: '屏幕上显示一个悬浮圆形按钮；点按即可捕获当前帧。', label: '悬浮捕获按钮', section: 4, group: '', inverted: false },
+  { key: 'object_explorer', help: '在 MOD 界面加入 REFramework 对象浏览器（本版未启用）。', label: '对象浏览器', section: 4, group: '', inverted: false },
   { key: 'no_deferred_clear', help: '游戏请求清除时单独执行，不并入下一次渲染通道的开头。用于排查 Turnip 分块渲染时的闪烁，每项都会增加少许开销。立即生效。', label: '独立执行清除', section: 4, group: '', inverted: false },
   { key: 'no_store_ops', help: '将每次渲染的结果写回，即使预计不会再次读取也保存。用于排查 Turnip 分块渲染时的闪烁，每项都会增加少许开销。立即生效。', label: '保存所有图像', section: 4, group: '', inverted: false },
   { key: 'no_area', help: '每个渲染通道覆盖整张图像，而不是只覆盖实际绘制的部分。用于排查 Turnip 分块渲染时的闪烁，每项都会增加少许开销。立即生效。', label: '使用完整渲染区域', section: 4, group: '', inverted: false },
@@ -343,11 +368,42 @@ const COMBO_TARGETS: ComboTarget[] = [
 const COMBO_TRIGS: string[] = ['A', 'B', 'X', 'Y', 'L', 'R', 'ZL', 'ZR'];
 const COMBO_IDX: number[] = [0, 1, 2, 3, 4, 5, 6, 7];
 // 组合键页「当前栏」：v1 仅基础栏，自定义栏 1-20 后续版本实现。
+// 模块设置：性能悬浮窗位置/字号（模块 performance_hud 读 hud_pos/hud_size）
+const HUD_POS_VALUES: ChoiceVal[] = [
+  { value: '0', label: '左上' }, { value: '1', label: '上中' }, { value: '2', label: '右上' },
+  { value: '3', label: '左下' }, { value: '4', label: '下中' }, { value: '5', label: '右下' }];
+const HUD_SIZE_VALUES: ChoiceVal[] = [{ value: '0', label: '小' }, { value: '1', label: '标准' }, { value: '2', label: '大' }];
+const ITEM_BAR_MODE_VALUES: ChoiceVal[] = [{ value: '0', label: '按住 L' }, { value: '1', label: '十字键左右' }];
+// HUD 调整（hud_adjustment）：part 序号与 Android RiseHudEditor.PARTS 一致（0 map,1 items,2 wirebug,3 scroll,4 radial,5 shortcut,6 ammo）
+interface HudPartDef { idx: number; label: string; hx: number; hy: number; w: number; h: number; }
+const HUD_PARTS: HudPartDef[] = [
+  { idx: 0, label: '小地图', hx: 0.13, hy: 0.78, w: 0.18, h: 0.26 },
+  { idx: 1, label: '道具袋', hx: 0.83, hy: 0.91, w: 0.08, h: 0.12 },
+  { idx: 2, label: '翔虫', hx: 0.55, hy: 0.92, w: 0.06, h: 0.05 },
+  { idx: 3, label: '武器卷轴', hx: 0.54, hy: 0.89, w: 0.22, h: 0.20 },
+  { idx: 4, label: '轮盘', hx: 0.64, hy: 0.84, w: 0.12, h: 0.20 },
+  { idx: 5, label: '快捷栏', hx: 0.55, hy: 0.66, w: 0.16, h: 0.14 },
+  { idx: 6, label: '弹药', hx: 0.42, hy: 0.52, w: 0.16, h: 0.14 },
+];
+
 const COMBO_LANE_VALUES: ChoiceVal[] = [{ value: '0', label: '基础栏' }];
+const ACTION_BAR_SLOTS: number = 21;
+const ACTION_BAR_IDX: number[] = [0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20];
+// 控制器绑定（controller_bindings）：16 条独立物理绑定，存 'controles'/module_controller_bindings (JSON 数组)
+interface CtlBinding { output: number; pad: number; key: number; }
+const CTL_BINDING_SLOTS: number = 16;
+const CTL_BINDING_TARGETS: ComboTarget[] = COMBO_TARGETS;
 // 布局预设 20 槽（'controles'/layout_preset_<N>）。
 const PRESET_SLOTS: number[] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19];
 
 // 金手指文件（<gameDir>/mods/<MOD>/cheats/<name>.txt，关闭时文件名为 <name>.txt.off）
+interface BlankTouch { x: number; y: number; t: number; moved: boolean; }
+interface ItemBarTouchState { id: number; stepX: number; startY: number; stepDist: number; horizontal: boolean; vertical: boolean; }
+// 快捷轮盘触摸（radial_item_touch）：按下显示中的快捷轮盘图标即接管该触点，松手按选中扇区发 L(+R3)
+interface RadialTouch { id: number; phase: number; started: number; cx: number; cy: number; rx: number; ry: number; click: boolean; x: number; y: number; selected: boolean; released: boolean; }
+interface QuestInfo { file: string; id: number; name: string; on: boolean; }
+interface QuestPackInfo { dir: string; name: string; on: boolean; quests: QuestInfo[]; spawns: number; }
+
 interface CheatFile {
   mod: string;   // 显示用 MOD 名（去掉停用前缀 #）
   dir: string;   // mods 下真实目录名（可能是 #xxx）
@@ -675,6 +731,16 @@ struct Index {
   @State private saveSizes: string[] = [];
   @State private backups: string[] = [];
   @State private saveMsg: string = '';
+  @State private steamIdText: string = '';   // mhr.ini steam_id（Switch↔Steam 存档转换的账户）
+  @State private shaderPackMsg: string = '';
+  @State private debugMsg: string = '';
+  @State private portMsg: string = '';    // 「复制 port 文件」结果
+  @State private modUiOpacity: number = 94;   // mhr.ini mod_ui_opacity (30-100, MOD UI 窗口透明度)
+  @State private modUiHotkey: string = '';     // mhr.ini mod_ui_hotkey（Android 键码用 + 连接，空=默认 L3+R3）
+  @State private questPacks: QuestPackInfo[] = [];
+  @State private questMsg: string = '';
+  @State private questsOpen: boolean = false;
+  @State private questPackName: string = '';
   @State private restoreArmed: string = '';
   @State private restoreAllArmed: boolean = false;  // 恢复默认设置的两段确认
   @State private helpKey: string = '';              // 当前展开帮助文本的开关 key
@@ -682,7 +748,8 @@ struct Index {
   @State private envKeys: string[] = [];            // 'controles'/env_keys：已添加的 env 变量名（换行分隔）
   @State private envName: string = '';
   @State private envValue: string = '';
-  @State private perfCsvOn: boolean = false;        // 'controles'/perf_csv，默认关
+  @State private perfCsvOn: boolean = false;
+  @State private hudOpacity: number = 100;   // performance_hud 的 hud_opacity (0-100)        // 'controles'/perf_csv，默认关
   @State private perfPresetMsg: string = '';         // 性能预设应用后的提示文本
   // ---- 窗口与触控偏好 ----
   @State private winCutout: boolean = false;
@@ -698,6 +765,27 @@ struct Index {
   @State private floatCy: number = 0;
   @State private floatStickVisible: boolean = false;
   @State private autoZr: boolean = false;          // 'controles'/auto_zr（v1 仅存档）
+  @State private autoRunOn: boolean = false;       // 'controles'/auto_run_enabled（模块 auto_run）
+  @State private loadingControlsOn: boolean = true; // 'controles'/module_loading_controls
+  @State private questTouchAOn: boolean = true;     // 'controles'/module_quest_touch_a
+  @State private itemBarSwipeMode: string = '0';    // 'controles'/item_bar_touch_mode 0=按住L 1=十字键
+  @State private itemBarTapUse: boolean = true;     // 'controles'/item_bar_touch_tap_use
+  @State private sceneLayoutOn: boolean = false;    // 'controles'/module_scene_layout
+  @State private hudAdjustOpen: boolean = false;
+  @State private activeActionBar: number = 0;              // 当前动作栏 0..20（action_bars 模块）
+  @State private actionBarNames: string[] = [];            // 各栏自定义名（空=默认）
+  @State private ctlBindings: CtlBinding[] = [];            // 控制器绑定 16 条
+  @State private wheelEnabled: boolean[] = [false, false, false];   // A/X/ZR 轮盘开关
+  @State private wheelCombo: number[][] = [[0,0,0,0],[0,0,0,0],[0,0,0,0]]; // 每主键 上右下左 对应的组合槽 1..8（0=空）
+  private wheelOpenMain: number = -1;
+  private wheelBranchBits: number[] = [];
+  private wheelBranchX: number = 0;
+  private wheelBranchY: number = 0;
+
+
+  private hudPartPos: number[] = new Array<number>(14).fill(0);   // [x0,y0,x1,y1,...] 每 part 的屏幕归一化位置（0=默认）
+
+  private autoRunPressed: boolean = false;          // 自动奔跑当前是否按住 R
   @State private wireLead: number = 70;            // 'controles'/wireLead，0-180ms
   @State private sprintDistance: number = 170;     // 'controles'/sprintDistance，110-240%
   @State private cancelRadius: number = 24;        // 'controles'/cancelRadius，15-40%
@@ -872,6 +960,7 @@ struct Index {
 
   aboutToDisappear(): void {
     if (this.textTimer >= 0) { clearInterval(this.textTimer); this.textTimer = -1; }
+    if (this.stateTimer >= 0) { clearInterval(this.stateTimer); this.stateTimer = -1; }
     this.closeShaderTimer();
     this.pageVisible = false;
     this.rumbleSync();
@@ -1158,8 +1247,10 @@ struct Index {
     this.startedSid = '';
     this.status = 'loading...';
     this.playing = true;   // -> Stack swaps Launcher for fullscreen XComponent -> onSurface()
+    this.installItemBarProbe();
     this.rumbleSync();     // 游戏震动 / 陀螺仪桥随进入游戏启动（开启时）
     void this.gyroSync();
+    if (this.stateTimer < 0) this.stateTimer = setInterval(() => this.stateTick(), 250);
   }
 
   // ---- Virtual gamepad overlay (touch -> NnsdkInput buttons/sticks) ----
@@ -1202,6 +1293,17 @@ struct Index {
       if (next !== this.sprint) {
         this.sprint = next;
         if (this.sprint) this.pressQuiet(NPAD_R); else this.release(NPAD_R);
+      }
+    }
+    // 自动奔跑（模块 auto_run）：前推超过 30% 按 R，回到 20% 以下松开
+    if (this.autoRunOn) {
+      const push = -y;
+      if (!this.autoRunPressed && push > 0.30) {
+        this.autoRunPressed = true;
+        this.pressQuiet(NPAD_R);
+      } else if (this.autoRunPressed && push < 0.20) {
+        this.autoRunPressed = false;
+        this.release(NPAD_R);
       }
     }
   }
@@ -1282,6 +1384,7 @@ struct Index {
     this.leftStickDown = false;
     // 抬手：runLock 武装过则锁定前推（游戏继续收到前推），下一次触摸摇杆解除。
     if (this.sprint) { this.sprint = false; this.release(NPAD_R); }
+    if (this.autoRunPressed) { this.autoRunPressed = false; this.release(NPAD_R); }
     this.sprintLocked = this.runLockOn && this.sprintArmed;
     this.sprintArmed = false;
     this.stickX = 0; this.stickY = 0;
@@ -1399,6 +1502,35 @@ struct Index {
 
   // ---- 组合键（安卓 Controls.combo 简化版）----
   // 触发键 label 绑定的全部组合位并集（多个组合挂同一触发键时合并、去重）。
+  private wheelComboLabel(w: number, d: number): string {
+    const slot: number = this.wheelCombo[w][d];
+    if (slot < 1) return '无';
+    const bits: number[] = this.combos[slot - 1].bits;
+    if (bits.length === 0) return '空';
+    const names: string[] = [];
+    for (const t of COMBO_TARGETS) {
+      if (bits.indexOf(t.bit) >= 0) names.push(t.label);
+    }
+    return names.length > 0 ? names.join('+') : '空';
+  }
+
+  private wheelMainIndex(label: string): number {
+    if (label === 'A') return 0;
+    if (label === 'X') return 1;
+    if (label === 'ZR') return 2;
+    return -1;
+  }
+
+  private wheelAssignedSlot(slot: number): boolean {
+    for (let w = 0; w < 3; w++) {
+      if (!this.wheelEnabled[w]) continue;
+      for (let d = 0; d < 4; d++) {
+        if (this.wheelCombo[w][d] === slot + 1) return true;
+      }
+    }
+    return false;
+  }
+
   private comboBitsFor(label: string): number[] {
     const out: number[] = [];
     for (const c of this.combos) {
@@ -1432,6 +1564,142 @@ struct Index {
     this.padPref('combo_trig' + i, t);
   }
   // 摘要按 COMBO_TARGETS 顺序展示，如 "ZL+A"；未配置显示占位。
+  // 动作栏名（action_bars：最多 24 字符，空=默认「基础栏 / 自定义栏 N」）
+  actionBarLabel(i: number): string {
+    const n: string = this.actionBarNames[i] || '';
+    if (n.length > 0) return n.substring(0, 24);
+    return i === 0 ? '基础栏' : ('自定义栏 ' + i);
+  }
+
+  private setActionBarName(i: number, name: string): void {
+    const arr: string[] = this.actionBarNames.slice();
+    while (arr.length < ACTION_BAR_SLOTS) arr.push('');
+    arr[i] = name.substring(0, 24);
+    this.actionBarNames = arr;
+    this.padPref('action_bar_names', JSON.stringify(arr));
+  }
+
+  private async switchActionBar(i: number): Promise<void> {
+    if (this.ctx === null) { this.activeActionBar = i; return; }
+    if (i === this.activeActionBar) return;
+    try {
+      const store = await preferences.getPreferences(this.ctx, 'controles');
+      // 保存当前栏（0 = 基础栏沿用旧键 layout / comboN）
+      const cur: number = this.activeActionBar;
+      const layoutKey: string = cur === 0 ? 'layout' : ('layout_bar_' + cur);
+      await store.put(layoutKey, this.layoutJson());
+      for (let k = 0; k < 8; k++) {
+        const ck: string = cur === 0 ? ('combo' + k) : ('combo_bar_' + cur + '_' + k);
+        await store.put(ck, this.combos[k].bits.join(','));
+        const tk: string = cur === 0 ? ('combo_trig' + k) : ('combo_trig_bar_' + cur + '_' + k);
+        await store.put(tk, this.combos[k].trigger);
+      }
+      await store.flush();
+      // 载入目标栏
+      const tLayoutKey: string = i === 0 ? 'layout' : ('layout_bar_' + i);
+      const raw: string = await store.get(tLayoutKey, '') as string;
+      this.layoutPos = raw.length > 0 ? this.parseLayout(raw) : [];
+      for (let k = 0; k < 8; k++) {
+        const ck: string = i === 0 ? ('combo' + k) : ('combo_bar_' + i + '_' + k);
+        const tk: string = i === 0 ? ('combo_trig' + k) : ('combo_trig_bar_' + i + '_' + k);
+        const bs: string = await store.get(ck, '') as string;
+        const tg: string = await store.get(tk, '') as string;
+        this.combos[k] = { bits: this.parseBits(bs), trigger: tg };
+      }
+      this.activeActionBar = i;
+      await store.put('action_bar_active', '' + i);
+      await store.flush();
+    } catch (e) {
+      this.activeActionBar = i;
+    }
+  }
+
+  // 控制器绑定（16 条）存取
+  private ensureBindings(): CtlBinding[] {
+    const out: CtlBinding[] = [];
+    for (let i = 0; i < CTL_BINDING_SLOTS; i++) {
+      const b: CtlBinding | undefined = this.ctlBindings[i];
+      out.push(b === undefined ? { output: 0, pad: 0, key: 0 } : { output: b.output, pad: b.pad, key: b.key });
+    }
+    return out;
+  }
+
+  private bindingOutLabel(slot: number): string {
+    const b: CtlBinding | undefined = this.ctlBindings[slot];
+    if (b === undefined || b.output === 0) return '无';
+    for (const t of COMBO_TARGETS) {
+      if (t.bit === b.output) return t.label;
+    }
+    return '#' + b.output;
+  }
+
+  private cycleBindingOutput(slot: number): void {
+    const arr: CtlBinding[] = this.ensureBindings();
+    const cur: number = arr[slot].output;
+    let at: number = 0;
+    for (let i = 0; i < COMBO_TARGETS.length; i++) {
+      if (COMBO_TARGETS[i].bit === cur) { at = (i + 1) % COMBO_TARGETS.length; break; }
+    }
+    arr[slot].output = COMBO_TARGETS[at].bit;
+    this.saveBindings(arr);
+  }
+
+  private saveBindings(arr: CtlBinding[]): void {
+    this.ctlBindings = arr;
+    this.padPref('module_controller_bindings', JSON.stringify(arr));
+  }
+
+  private setBindingPad(slot: number, mask: number): void {
+    const arr: CtlBinding[] = this.ensureBindings();
+    for (let i = 0; i < arr.length; i++) {
+      if (i !== slot && arr[i].pad === mask && mask !== 0) arr[i].pad = 0;
+    }
+    arr[slot].pad = mask;
+    this.saveBindings(arr);
+  }
+
+  private setBindingOutput(slot: number, mask: number): void {
+    const arr: CtlBinding[] = this.ensureBindings();
+    arr[slot].output = mask;
+    this.saveBindings(arr);
+  }
+
+  private clearBinding(slot: number): void {
+    const arr: CtlBinding[] = this.ensureBindings();
+    arr[slot] = { output: 0, pad: 0, key: 0 };
+    this.saveBindings(arr);
+  }
+
+  // 导出触控偏好 XML（controls_export）：把当前触控设置写成 XML 到数据目录。
+  private exportControlsXml(): void {
+    const ctx = this.ctx;
+    if (ctx === null) return;
+    if (this.cfgDir.length === 0) { this.padPref('msg', 'no cfg'); return; }
+    try {
+      const stamp: string = this.stampNow();
+      const lines: string[] = [];
+      lines.push('<?xml version="1.0" encoding="utf-8"?>');
+      lines.push('<map>');
+      lines.push('  <boolean name="touch_on" value="' + (this.showPad ? 'true' : 'false') + '" />');
+      lines.push('  <int name="opacity" value="' + this.padOpacity + '" />');
+      lines.push('  <int name="size" value="' + this.padScale + '" />');
+      lines.push('  <int name="deadzone" value="' + this.padDead + '" />');
+      lines.push('  <int name="vibration" value="' + this.vibLevel + '" />');
+      lines.push('  <boolean name="slide" value="' + (this.slideSwitchOn ? 'true' : 'false') + '" />');
+      lines.push('  <boolean name="show_dpad" value="' + (this.showDpad ? 'true' : 'false') + '" />');
+      lines.push('  <boolean name="camera_swipe" value="' + (this.cameraSwipeOn ? 'true' : 'false') + '" />');
+      lines.push('  <boolean name="auto_run_enabled" value="' + (this.autoRunOn ? 'true' : 'false') + '" />');
+      lines.push('  <boolean name="module_loading_controls" value="' + (this.loadingControlsOn ? 'true' : 'false') + '" />');
+      lines.push('  <boolean name="module_quest_touch_a" value="' + (this.questTouchAOn ? 'true' : 'false') + '" />');
+      lines.push('  <boolean name="module_scene_layout" value="' + (this.sceneLayoutOn ? 'true' : 'false') + '" />');
+      lines.push('  <int name="action_bar_active" value="' + this.activeActionBar + '" />');
+      lines.push('</map>');
+      const path: string = this.cfgDir + '/controles_export_' + stamp + '.xml';
+      this.writeLines(path, lines);
+      this.padPref('last_xml', path);
+    } catch (e) { /* ignore */ }
+  }
+
   private comboAbbr(i: number): string {
     const c: ComboDef = this.combos[i];
     if (c.bits.length === 0) return '未配置';
@@ -1950,6 +2218,45 @@ struct Index {
           }
           return;
         }
+        // 动作轮盘（action_wheel）：A/X/ZR 启用且该键按下时展开 4 分支（轻点主键仍走原键位）。
+        const wi: number = this.wheelMainIndex(label);
+        if (wi >= 0 && this.wheelEnabled[wi] && e.type === TouchType.Down) {
+          this.wheelOpenMain = wi;
+          this.wheelBranchX = 0; this.wheelBranchY = 0;
+        }
+        if (wi >= 0 && this.wheelOpenMain === wi && e.type === TouchType.Move) {
+          const t0 = e.touches[0];
+          if (t0 !== undefined) {
+            const g = PAD_GEOM.find((p: PadGeom) => p.label === label);
+            if (g !== undefined) {
+              const dx = t0.x - (g.x + g.w / 2), dy = t0.y - (g.y + g.h / 2);
+              const dist = Math.hypot(dx, dy);
+              if (dist > 30) {
+                const ang = Math.atan2(dy, dx);
+                const dir: number = Math.round(ang / (Math.PI / 2)) & 3;   // 0 右 1 下 2 左 3 上
+                const dmap: number[] = [1, 2, 3, 0];   // → 右, 下, 左, 上（我们的顺序 上右下左）
+                const slot: number = this.wheelCombo[wi][dmap[dir]];
+                if (slot >= 1) {
+                  const bits: number[] = this.combos[slot - 1].bits;
+                  if (bits.length > 0) {
+                    for (const b of bits) this.pressQuiet(b);
+                    this.wheelBranchBits = bits;
+                  }
+                }
+              }
+            }
+          }
+        }
+        if (wi >= 0 && this.wheelOpenMain === wi && (e.type === TouchType.Up || e.type === TouchType.Cancel)) {
+          if (this.wheelBranchBits.length > 0) {
+            for (const b of this.wheelBranchBits) this.release(b);
+            this.wheelBranchBits = [];
+            this.wheelOpenMain = -1;
+            this.setPadPressed(label, false);
+            return;
+          }
+          this.wheelOpenMain = -1;
+        }
         // 组合键路径：绑定了组合的触发键，原键位 + 组合位集合一起按/一起抬。
         // 优先于 ZL 引线（A/X/B 绑了组合时走组合、引线跳过）。
         const cbits: number[] = this.comboBitsFor(label);
@@ -2297,6 +2604,22 @@ struct Index {
           this.showDpad = !this.showDpad;
           this.padPref('show_dpad', this.showDpad ? '1' : '0');
         })
+      // 动作轮盘分支（action_wheel）：主键按下后显示 4 方向分支（仅启用时）
+      if (this.wheelOpenMain >= 0 && this.wheelEnabled[this.wheelOpenMain]) {
+        ForEach([0,1,2,3], (d: number) => {
+          if (this.wheelCombo[this.wheelOpenMain][d] >= 1) {
+            Text(this.wheelComboLabel(this.wheelOpenMain, d))
+              .fontSize(11).fontColor('#E2B65C').textAlign(TextAlign.Center)
+              .width(52).height(26)
+              .backgroundColor('#7A4A1816').borderRadius(13).borderWidth(1).borderColor('#C49646')
+              .position({
+                x: (this.wheelOpenMain === 0 ? 689 : this.wheelOpenMain === 1 ? 643 : 698) + [0, 40, 0, -40][d] - 4,
+                y: (this.wheelOpenMain === 0 ? 140 : this.wheelOpenMain === 1 ? 91 : 57) + [-40, 0, 40, 0][d] + 8
+              })
+              .hitTestBehavior(HitTestMode.None)
+          }
+        }, (d: number) => '' + d)
+      }
       if (this.wheelOpen) {
         Stack() {
           Circle({ width: WHEEL_RING * 2, height: WHEEL_RING * 2 })
@@ -2399,7 +2722,7 @@ struct Index {
         this.Launcher()
       }
       if (this.playing) {
-        if (this.showPad) { this.VirtualPad() }
+        if (this.showPad && this.padVisibleNow) { this.VirtualPad() }
         // 安卓 MENU 键位置：顶部正中 (0.50, 0.07) → (365,10) 30vp 圆盘齿轮
         Button('⚙')
           .fontSize(16 * (this.winH > 0 ? this.winH / 352 : 1))
@@ -2428,6 +2751,22 @@ struct Index {
             .borderColor('#C49646')
             .padding({ left: 10, right: 10, top: 5, bottom: 5 })
             .position({ x: 64, y: 16 })
+        }
+        if (this.flagOn('capture_button')) {
+          Button('◉')
+            .fontSize(14 * (this.winH > 0 ? this.winH / 352 : 1))
+            .width(28 * (this.winH > 0 ? this.winH / 352 : 1))
+            .height(28 * (this.winH > 0 ? this.winH / 352 : 1))
+            .backgroundColor('#994A1816')
+            .borderRadius(14 * (this.winH > 0 ? this.winH / 352 : 1))
+            .borderWidth(1)
+            .borderColor('#C49646')
+            .fontColor('#E2B65C')
+            .position({
+              x: 700 * (this.winW > 0 ? this.winW / 760 : 1),
+              y: 280 * (this.winH > 0 ? this.winH / 352 : 1)
+            })
+            .onClick(() => { this.requestCfg('trazar', 'completa'); this.debugMsg = '已请求捕获下一帧'; })
         }
       }
       if (this.showSettings) {
@@ -2771,6 +3110,45 @@ struct Index {
     this.pickRadio(group, '');
   }
 
+  // ChoiceRow 带默认值版本：ini 未写时显示并采用 defVal（如 hud_size 默认 "1" 标准）。
+  private choiceDefValue(key: string, defVal: string): string {
+    const cur = this.currentValue(key);
+    return cur.length > 0 ? cur : defVal;
+  }
+
+  private choiceLabelDef(key: string, values: ChoiceVal[], defVal: string): string {
+    const cur = this.choiceDefValue(key, defVal);
+    for (const c of values) {
+      if (c.value === cur) return c.label;
+    }
+    return values.length > 0 ? values[0].label : '';
+  }
+
+  private cycleChoiceDef(key: string, values: ChoiceVal[], defVal: string): void {
+    const cur = this.choiceDefValue(key, defVal);
+    let next = 0;
+    for (let i = 0; i < values.length; i++) {
+      if (values[i].value === cur) { next = (i + 1) % values.length; break; }
+    }
+    this.setChoice(key, values[next].value);
+  }
+
+  @Builder
+  ChoiceRowDef(title: string, key: string, values: ChoiceVal[], defVal: string) {
+    Row() {
+      Text(title).fontSize(this.msp(16)).fontColor('#F0E4C8').layoutWeight(1)
+      Text(this.choiceLabelDef(key, values, defVal) + ' ▾').fontSize(this.msp(16)).fontColor('#E2B65C')
+    }
+    .width('100%')
+    .padding({ left: this.mdp(14), right: this.mdp(8), top: this.mdp(10), bottom: this.mdp(10) })
+    .margin({ top: this.mdp(4) })
+    .backgroundColor('#FF2C1614')
+    .borderRadius(this.mdp(2))
+    .borderWidth(this.mdp(1))
+    .borderColor('#C49646')
+    .onClick(() => { this.cycleChoiceDef(key, values, defVal); })
+  }
+
   private choiceLabel(key: string, values: ChoiceVal[]): string {
     const cur = this.currentValue(key);
     for (const c of values) {
@@ -2837,6 +3215,8 @@ struct Index {
     else if (which === 'hudX') { this.hudX = v; this.setIniValue('hud_x', '' + v); }
     else if (which === 'hudY') { this.hudY = v; this.setIniValue('hud_y', '' + v); }
     else if (which === 'hudScale') { this.hudScale = v; this.setIniValue('hud_scale', '' + v); }
+    else if (which === 'hudOpacity') { this.hudOpacity = v; this.setIniValue('hud_opacity', '' + v); }
+    else if (which === 'modUiOpacity') { this.modUiOpacity = v; this.setIniValue('mod_ui_opacity', '' + v); try { mhrise.setModUiOpacity(v); } catch (eM) { /* ignore */ } }
     else if (which === 'gameRumbleStrength') { this.gameRumbleStrength = v; this.padPref('game_rumble_strength', '' + v); }
     else if (which === 'gyroSensitivity') { this.gyroSensitivity = v; this.padPref('gyro_sens', '' + v); }
     else if (which === 'gyroDeadzone') { this.gyroDeadzone = v; this.padPref('gyro_dead', '' + v); }
@@ -2906,6 +3286,7 @@ struct Index {
                 this.restoreAllArmed = false;
                 this.helpKey = '';
                 if (idx === 4) void this.loadDebugPrefs();
+                else if (idx === 3) this.refreshShaderPack();
                 else if (idx === 5) this.loadHub();
                 else if (idx === 6) this.loadMods();
                 else if (idx === 7) this.loadSaves();
@@ -2930,7 +3311,7 @@ struct Index {
             Column({ space: this.mdp(4) }) {
             if (this.settingsSection === 0) {
               this.SecTitle('菜单')
-              // 菜单语言：ChoiceRow key 'menu_language'，仅存偏好 'menu'/language（不实现 UI 翻译）。
+              // 菜单语言（Android buildDisplay 第一条：row + dropDown）
               Column() {
                 Row() {
                   Text('菜单语言').fontSize(this.msp(16)).fontColor('#F0E4C8').layoutWeight(1)
@@ -2961,71 +3342,128 @@ struct Index {
               Row({ space: 8 }) {
                 this.Chip(this.restoreAllArmed ? '再点一次恢复默认设置' : '恢复默认设置', this.restoreAllArmed,
                   () => { this.restoreAllDefaults(); })
-                Text('把所有设置开关与单选恢复为默认（删除 mhr.ini 对应行）')
+                Text('重置图形、性能、调试及驱动变量。保留触控布局、组合键和按键映射。部分设置重启后生效。')
                   .fontSize(10).opacity(0.6).fontColor('#F0E4C8').layoutWeight(1)
               }.width('100%')
-              Divider().color('#55C49646')
+
               this.SecTitle('分辨率')
+              this.NoteRow('掌机模式原本以 960×540 绘制 3D 场景，再将 720p 输出缩放至屏幕。提高分辨率会让画面更清晰，也会增加 GPU 负载。', '')
               this.RadioGroup('基础分辨率', 'res', this.groupItems('res'))
               this.RadioGroup('宽高比', 'aspect', this.groupItems('aspect'))
-              this.RadioGroup('动态分辨率', 'dynres', this.groupItems('dynres'))
-              this.RadioGroup('超分辨率', 'upscale', this.groupItems('upscale'))
-              Divider().color('#55C49646')
-              this.SecTitle('图像')
-              // 安卓 RadioGroup group 'touchfps'：值键 touch_fps，空=15（默认）/ 30 / 60。
+              ForEach(this.flagItems, (f: FlagItem) => {
+                if (f.key === 'cutout' || f.key === 'system_bars' || f.key === 'touch_gpu') { this.FlagRow(f) }
+              }, (f: FlagItem) => f.key + (f.on ? '1' : '0'))
               this.ChoiceRow('虚拟手柄刷新率', 'touch_fps', TOUCH_FPS_VALUES)
-              this.RadioGroup('帧率上限', 'fpscap', this.groupItems('fpscap'))
+              ForEach(this.flagItems, (f: FlagItem) => {
+                if (f.key === 'dock_mode') { this.FlagRow(f) }
+              }, (f: FlagItem) => f.key + (f.on ? '1' : '0'))
+              this.NoteRow('V6.6 固定使用所选基础分辨率，不随负载降低。', '')
+              this.RadioGroup('超分辨率', 'upscale', this.groupItems('upscale'))
               this.ChoiceRow('画面滤镜', 'filter', FILTER_VALUES)
               this.ChoiceRow('滤镜强度', 'filter_strength', FILTER_STRENGTH)
-              Divider().color('#55C49646')
-              this.SecTitle('窗口')
-              Row() {
-                Text('使用摄像头挖孔区域').fontSize(13).fontColor('#F0E4C8').layoutWeight(1)
-                Toggle({ type: ToggleType.Switch, isOn: this.winCutout })
-                  .selectedColor('#C49646')
-                  .onChange((v: boolean) => { this.setWinCutout(v); })
-              }.width('100%').height(34)
-              Row() {
-                Text('显示系统栏').fontSize(13).fontColor('#F0E4C8').layoutWeight(1)
-                Toggle({ type: ToggleType.Switch, isOn: this.winBars })
-                  .selectedColor('#C49646')
-                  .onChange((v: boolean) => { this.setWinBars(v); })
-              }.width('100%').height(34)
-              Divider().color('#55C49646')
-              this.SecTitle('性能监视')
+
+              this.SecTitle('图像')
+              this.RadioGroup('帧率上限', 'fpscap', this.groupItems('fpscap'))
               ForEach(this.flagItems, (f: FlagItem) => {
-                if (f.section === 0 && f.group === '') { this.FlagRow(f) }
+                if (f.key === 'no_fps') { this.FlagRow(f) }
+              }, (f: FlagItem) => f.key + (f.on ? '1' : '0'))
+
+              this.SecTitle('性能监视')
+              this.NoteRow('各项独立显示，关闭帧率计数器不影响性能监视。开启计数器并使用插帧时，REAL 表示实际渲染帧率。', '')
+              ForEach(this.flagItems, (f: FlagItem) => {
+                if (f.key === 'no_hud_frametime' || f.key === 'no_hud_cpu' || f.key === 'no_hud_gpu'
+                  || f.key === 'no_hud_ram' || f.key === 'no_hud_shaders' || f.key === 'no_hud_power'
+                  || f.key === 'no_hud_heat') { this.FlagRow(f) }
+              }, (f: FlagItem) => f.key + (f.on ? '1' : '0'))
+              Divider().color('#55C49646')
+              this.SecTitle('动态分辨率（OHOS 扩展）')
+              this.RadioGroup('动态分辨率', 'dynres', this.groupItems('dynres'))
+              ForEach(this.flagItems, (f: FlagItem) => {
+                if (f.key === 'no_present_grid') { this.FlagRow(f) }
               }, (f: FlagItem) => f.key + (f.on ? '1' : '0'))
             } else if (this.settingsSection === 1) {
+              this.SecTitle('特效')
               ForEach(this.flagItems, (f: FlagItem) => {
-                if (f.section === 1 && f.group === '') { this.FlagRow(f) }
+                if (f.key === 'no_shadows') { this.FlagRow(f) }
               }, (f: FlagItem) => f.key + (f.on ? '1' : '0'))
               this.RadioGroup('阴影质量', 'shadowq', this.groupItems('shadowq'))
               this.RadioGroup('曲面细分', 'tess', this.groupItems('tess'))
-              this.RadioGroup('特效分辨率', 'effects', this.groupItems('effects'))
+              ForEach(this.flagItems, (f: FlagItem) => {
+                if (f.key === 'no_dynamic_shadows' || f.key === 'no_foliage_sway') { this.FlagRow(f) }
+              }, (f: FlagItem) => f.key + (f.on ? '1' : '0'))
+              this.RadioGroup('特效分辨率（实验性）', 'effects', this.groupItems('effects'))
+              ForEach(this.flagItems, (f: FlagItem) => {
+                if (f.key === 'no_ao' || f.key === 'fast_depth') { this.FlagRow(f) }
+              }, (f: FlagItem) => f.key + (f.on ? '1' : '0'))
+              this.SecTitle('细节')
+              ForEach(this.flagItems, (f: FlagItem) => {
+                if (f.key === 'no_readback_copies' || f.key === 'bc_astc') { this.FlagRow(f) }
+              }, (f: FlagItem) => f.key + (f.on ? '1' : '0'))
+              this.ActionRow('清除 ASTC 缓存', '清除', '删除应用内已编码的纹理（下次加载重新编码）。',
+                () => { this.clearAstcCache(); })
               this.RadioGroup('模型细节', 'model', this.groupItems('model'))
               this.RadioGroup('纹理流送', 'texture', this.groupItems('texture'))
+              this.SecTitle('纹理')
+              ForEach(this.flagItems, (f: FlagItem) => {
+                if (f.key === 'no_af') { this.FlagRow(f) }
+              }, (f: FlagItem) => f.key + (f.on ? '1' : '0'))
+              this.SecTitle('扩展')
+              ForEach(this.flagItems, (f: FlagItem) => {
+                if (f.key === 'dynamic_state' || f.key === 'vertex_input_state') { this.FlagRow(f) }
+              }, (f: FlagItem) => f.key + (f.on ? '1' : '0'))
+              // 以下为 OHOS 附加调试开关（Android SettingsMenu 无对应行）
+              ForEach(this.flagItems, (f: FlagItem) => {
+                if (f.key === 'precise_trig' || f.key === 'finite_colors'
+                  || f.key === 'pack_half_fix' || f.key === 'demote_reorder') { this.FlagRow(f) }
+              }, (f: FlagItem) => f.key + (f.on ? '1' : '0'))
+              // Android 图形页的模块注入项（SettingsMenu buildGraphics 之后 cfg.optional().settings(page=1)）
+              this.RadioGroup('渲染距离', 'drawdist', this.groupItems('drawdist'))
+              this.RadioGroup('无绑定纹理数组', 'bindless', this.groupItems('bindless'))
+              this.RadioGroup('其他玩家猎人／随从显示', 'otherhunters', this.groupItems('otherhunters'))
+              ForEach(this.flagItems, (f: FlagItem) => {
+                if (f.key === 'widescreen_menu_map_disabled' || f.key === 'hud_stretch') { this.FlagRow(f) }
+              }, (f: FlagItem) => f.key + (f.on ? '1' : '0'))
             } else if (this.settingsSection === 2) {
-              Text('帧生成开关立即生效；算法与质量在下次启动时读取。')
-                .fontSize(11).opacity(0.7).fontColor('#C49646').width('100%')
+              this.SecTitle('帧生成')
+              this.NoteRow('在相邻两帧之间生成中间帧，例如将 30 帧提升至 60 帧。可从自己的 Lossless Scaling 程序导入 Lossless.dll；也可选择随应用提供的 MAKO-FG V1.24；否则使用内置算法。', '')
               ForEach(this.flagItems, (f: FlagItem) => {
                 if (f.section === 2 && f.group === '') { this.FlagRow(f) }
               }, (f: FlagItem) => f.key + (f.on ? '1' : '0'))
               this.RadioGroup('目标帧率', 'fgtarget', this.groupItems('fgtarget'))
               this.RadioGroup('质量预设', 'fgquality', this.groupItems('fgquality'))
-              this.RadioGroup('生成算法', 'fgalgo', this.groupItems('fgalgo'))
-              Divider().color('#55C49646')
+              this.RadioGroup('帧生成算法', 'fgalgo', this.groupItems('fgalgo'))
               this.ActionRow('导入 Lossless.dll', '说明',
-                '请手动把 Lossless.dll 放到数据目录的 lossless/Lossless.dll；v1 不提供文件选择器，选择 Lossless Scaling 仅记录偏好（runtime 侧未接）。',
+                '从自己的 Lossless Scaling 目录选择 Lossless.dll，下次启动生效。请手动放到数据目录的 lossless/Lossless.dll。',
                 () => { this.helpKey = this.helpKey === 'act:导入 Lossless.dll' ? '' : 'act:导入 Lossless.dll'; })
               this.ActionRow('移除 Lossless.dll', '说明',
-                '请手动删除数据目录中的 lossless/Lossless.dll；v1 不提供文件选择器。',
+                '删除导入副本，之后用内置帧生成算法。请手动删除数据目录中的 lossless/Lossless.dll。',
                 () => { this.helpKey = this.helpKey === 'act:移除 Lossless.dll' ? '' : 'act:移除 Lossless.dll'; })
             } else if (this.settingsSection === 3) {
+              this.SecTitle('GPU 负载')
               ForEach(this.flagItems, (f: FlagItem) => {
-                if (f.section === 3 && f.group === '') { this.FlagRow(f) }
+                if (f.key === 'tight_barriers' || f.key === 'barrier_bits' || f.key === 'fast_textures') { this.FlagRow(f) }
               }, (f: FlagItem) => f.key + (f.on ? '1' : '0'))
               this.RadioGroup('管线编译线程数', 'pthreads', this.groupItems('pthreads'))
+              ForEach(this.flagItems, (f: FlagItem) => {
+                if (f.key === 'no_core_tiers' || f.key === 'thread_priority_map'
+                  || f.key === 'async_present' || f.key === 'gpu_unswizzle') { this.FlagRow(f) }
+              }, (f: FlagItem) => f.key + (f.on ? '1' : '0'))
+              this.SecTitle('GPU')
+              ForEach(this.flagItems, (f: FlagItem) => {
+                if (f.key === 'adreno_turbo') { this.FlagRow(f) }
+              }, (f: FlagItem) => f.key + (f.on ? '1' : '0'))
+              this.SecTitle('CPU')
+              ForEach(this.flagItems, (f: FlagItem) => {
+                if (f.key === 'no_adpf' || f.key === 'no_affinity') { this.FlagRow(f) }
+              }, (f: FlagItem) => f.key + (f.on ? '1' : '0'))
+              this.SecTitle('内存与着色器')
+              ForEach(this.flagItems, (f: FlagItem) => {
+                if (f.key === 'low_memory' || f.key === 'memory_saver' || f.key === 'no_warmup'
+                  || f.key === 'no_async_shaders' || f.key === 'sync_spirv_opt'
+                  || f.key === 'single_thread_pipelines') { this.FlagRow(f) }
+              }, (f: FlagItem) => f.key + (f.on ? '1' : '0'))
+
+              // 扩展：保留原有预设按钮
               Divider().color('#55C49646')
               this.SecTitle('预设')
               Row({ space: 6 }) {
@@ -3043,55 +3481,102 @@ struct Index {
                 Text(this.perfPresetMsg)
                   .fontSize(this.msp(11)).opacity(0.7).fontColor('#C49646').width('100%')
               }
-            } else if (this.settingsSection === 4) {
-              this.ActionRow('Lua / TDB 报告', '打开',
-                '查看 Lua 运行时报告：REFramework 参考、GC 统计与运行时日志（等宽文本）。',
-                () => { this.openModUi('report'); })
-              this.SecTitle('性能日志')
-              Row() {
-                Text('性能日志（CSV）').fontSize(this.msp(16)).fontColor('#F0E4C8').layoutWeight(1)
-                Toggle({ type: ToggleType.Switch, isOn: this.perfCsvOn })
-                  .selectedColor('#C49646')
-                  .onChange((v: boolean) => {
-                    this.perfCsvOn = v;
-                    void this.padPref('perf_csv', v ? '1' : '0');
-                  })
-              }
-              .width('100%')
-              .padding({ left: this.mdp(14), right: this.mdp(8), top: this.mdp(10), bottom: this.mdp(10) })
-              .margin({ top: this.mdp(4) })
-              .backgroundColor('#FF2C1614')
-              .borderRadius(this.mdp(2))
-              .borderWidth(this.mdp(1))
-              .borderColor('#C49646')
-              Text('开启后 runtime 每 10 秒写入 perfil 行到 log.txt（需重启生效）。runtime 已有「性能统计」开关，请优先使用该现有项。')
-                .fontSize(this.msp(11)).opacity(0.65).fontColor('#C49646').width('100%')
-              Divider().color('#55C49646')
-              this.SecTitle('性能 HUD 位置 / 字号')
-              this.StepperRow('位置 X', this.hudX, 0, 1000, 10, 'px', 'hudX')
-              this.StepperRow('位置 Y', this.hudY, 0, 500, 10, 'px', 'hudY')
-              this.StepperRow('字号', this.hudScale, 50, 200, 10, '%', 'hudScale')
-              Text('左上角性能监测 HUD 的偏移与缩放。写 mhr.ini 的 hud_x / hud_y / hud_scale（默认 0 / 0 / 100），重启游戏后生效。')
-                .fontSize(this.msp(11)).opacity(0.65).fontColor('#C49646').width('100%')
-              Divider().color('#55C49646')
-              this.ActionRow('捕获当前帧', '执行',
-                '写入一次性请求文件 <配置目录>/trazar（内容 completa），runtime 在下一帧抓取完整轨迹。',
-                () => { this.requestCfg('trazar', 'completa'); })
-              this.ActionRow('保存报告', '说明',
-                'v1 仅提供提示：报告保存功能后续版本实现。',
-                () => { this.helpKey = this.helpKey === 'act:保存报告' ? '' : 'act:保存报告'; })
-              this.ActionRow('分析一帧 GPU 耗时', '执行',
-                '写入一次性请求文件 <配置目录>/profile_gpu，runtime 会记录一帧内各渲染通道的 GPU 时间。',
-                () => { this.requestCfg('profile_gpu', '1'); })
-              Divider().color('#55C49646')
+              // Android 性能页的模块注入项（cfg.optional().settings(page=4)）
+              this.SecTitle('性能悬浮窗')
+              this.ChoiceRowDef('性能悬浮窗位置', 'hud_pos', HUD_POS_VALUES, '0')
+              this.ChoiceRowDef('性能悬浮窗字号', 'hud_size', HUD_SIZE_VALUES, '1')
               ForEach(this.flagItems, (f: FlagItem) => {
-                if (f.section === 4 && f.group === '') { this.FlagRow(f) }
+                if (f.key === 'hud_horizontal') { this.FlagRow(f) }
+              }, (f: FlagItem) => f.key + (f.on ? '1' : '0'))
+              this.StepperRow('性能悬浮窗背景透明度', this.hudOpacity, 0, 100, 5, '%', 'hudOpacity')
+              ForEach(this.flagItems, (f: FlagItem) => {
+                if (f.key === 'no_hud_power' || f.key === 'no_hud_heat') { this.FlagRow(f) }
+              }, (f: FlagItem) => f.key + (f.on ? '1' : '0'))
+              this.SecTitle('CPU 工作')
+              ForEach(this.flagItems, (f: FlagItem) => {
+                if (f.key === 'no_cmd_thread' || f.key === 'no_pso_stamp' || f.key === 'no_compute_skip'
+                  || f.key === 'no_mirror_memo') { this.FlagRow(f) }
+              }, (f: FlagItem) => f.key + (f.on ? '1' : '0'))
+
+              this.SecTitle('着色器包')
+              if (this.shaderPackMsg.length > 0) {
+                this.NoteRow(this.shaderPackMsg, '')
+              } else {
+                this.NoteRow('尚无着色器包。可扫描当前游戏与 DLC 生成，或在下方导入。', '')
+              }
+              ForEach(this.flagItems, (f: FlagItem) => {
+                if (f.key === 'no_shader_warmup') { this.FlagRow(f) }
+              }, (f: FlagItem) => f.key + (f.on ? '1' : '0'))
+              this.ActionRow('扫描当前游戏和 DLC', '说明',
+                '扫描当前游戏和 DLC 生成着色器包（从下次启动生效）。（构建器后续接入）',
+                () => { this.helpKey = this.helpKey === 'act:扫描当前游戏和 DLC' ? '' : 'act:扫描当前游戏和 DLC'; })
+              this.ActionRow('导入着色器（.pack 或 .zip）', '选择',
+                '只有本次安装导出且通过校验的备份才能恢复。导入 rise_shaders.pack，重启后生效。',
+                () => { void this.importShaderPack(); })
+              this.ActionRow('导出着色器（.zip）', '导出',
+                '将着色器包 rise_shaders.pack 导出为 ZIP。', () => { void this.exportShaderPack(); })
+              this.ActionRow('清除 SPIR-V 缓存', '清除',
+                '删除已翻译的着色器与管线缓存（spirv.bin / pipelines_*.bin）。重启后生效，之后由预热重新生成。',
+                () => { this.clearShaderCache(); })
+              this.ActionRow('移除着色器包', '移除',
+                '移除 rise_shaders.pack 与进度标记，保留已编译的 SPIR-V 缓存。',
+                () => { this.removeShaderPack(); })
+            } else if (this.settingsSection === 4) {
+              this.ActionRow('Lua / TDB 报告', '打开', '查看启动时脚本的运行结果。',
+                () => { this.openModUi('report'); })
+              ForEach(this.flagItems, (f: FlagItem) => {
+                if (f.key === 'object_explorer') { this.FlagRow(f) }
+              }, (f: FlagItem) => f.key + (f.on ? '1' : '0'))
+              this.NoteRow('用于测试驱动和收集日志。画面正常时可保留默认设置。', '')
+
+              this.SecTitle('日志')
+              ForEach(this.flagItems, (f: FlagItem) => {
+                if (f.key === 'verbose_log' || f.key === 'breadcrumbs') { this.FlagRow(f) }
+              }, (f: FlagItem) => f.key + (f.on ? '1' : '0'))
+              this.ActionRow('分析一帧 GPU 耗时', '执行',
+                '将一帧各渲染阶段耗时写入日志。请在性能差的位置使用。',
+                () => { this.requestCfg('profile_gpu', '1'); })
+              ForEach(this.flagItems, (f: FlagItem) => {
+                if (f.key === 'perf_stats') { this.FlagRow(f) }
+              }, (f: FlagItem) => f.key + (f.on ? '1' : '0'))
+
+              this.SecTitle('问题报告')
+              this.NoteRow('在能看到问题的位置点「捕获当前帧」。保存报告会把日志、设置与捕获帧打包到下载目录。', '')
+              this.ActionRow('捕获当前帧', '执行',
+                '保存下一帧所有 render target、深度、阴影纹理和绘制记录；捕获时短暂停顿。',
+                () => { this.requestCfg('trazar', 'completa'); })
+              this.ActionRow('捕获加载插画', '执行',
+                '捕获下一次绑定加载插画时的绘制状态及缩放前像素。',
+                () => { this.requestCfg('trazar', 'loading_iam'); })
+              this.ActionRow('保存报告', '保存',
+                '把 log.txt、mhr.ini 等日志与设置打包为 mhrise-report.zip，并选择保存位置。',
+                () => { void this.saveBugReport(); })
+              if (this.debugMsg.length > 0) {
+                Text(this.debugMsg).fontSize(11).fontColor('#E2B65C').width('100%')
+              }
+              ForEach(this.flagItems, (f: FlagItem) => {
+                if (f.key === 'capture_button') { this.FlagRow(f) }
+              }, (f: FlagItem) => f.key + (f.on ? '1' : '0'))
+
+              this.SecTitle('着色器')
+              ForEach(this.flagItems, (f: FlagItem) => {
+                if (f.key === 'keep_dead_functions' || f.key === 'int_attribs'
+                  || f.key === 'no_spirv_opt_brx' || f.key === 'no_safe_translation') { this.FlagRow(f) }
               }, (f: FlagItem) => f.key + (f.on ? '1' : '0'))
               this.RadioGroup('GPU 遮挡剔除', 'gpuocc', this.groupItems('gpuocc'))
-              Divider().color('#55C49646')
+              this.RadioGroup('精确绘制计数（旧驱动）', 'countc', this.groupItems('countc'))
+              this.RadioGroup('小于 32 的子组', 'subgroups', this.groupItems('subgroups'))
+
+              this.SecTitle('驱动兼容选项')
+              this.NoteRow('用于排查 Turnip 分块渲染时的闪烁等驱动问题。仅 Adreno 生效。', '')
+              ForEach(this.flagItems, (f: FlagItem) => {
+                if (f.key === 'no_deferred_clear' || f.key === 'no_store_ops' || f.key === 'no_area'
+                  || f.key === 'no_return_qualcomm' || f.key === 'no_shuffle_qualcomm'
+                  || f.key === 'no_robust' || f.key === 'no_return_mali') { this.FlagRow(f) }
+              }, (f: FlagItem) => f.key + (f.on ? '1' : '0'))
+
               this.SecTitle('驱动环境变量')
-              Text('按 NAME=value 设置，下次驱动启动前生效（写入 mhr.ini 的 env.NAME，runtime 加载驱动前读取）')
-                .fontSize(this.msp(11)).opacity(0.65).fontColor('#C49646').width('100%')
+              this.NoteRow('按 NAME=value 设置，下次驱动启动前生效。Mesa 读 TU_DEBUG / FD_DEV_FEATURES / PANVK_DEBUG。', '')
               Row({ space: 6 }) {
                 TextInput({ text: this.envName, placeholder: 'NAME' })
                   .fontSize(12).height(34).layoutWeight(1)
@@ -3121,77 +3606,115 @@ struct Index {
                   this.Chip('删', false, () => { this.removeEnvVar(idx); })
                 }.width('100%')
               }, (n: string, idx: number) => idx + ':' + n + '=' + this.envCurrent(n))
+
+              Divider().color('#55C49646')
+              this.SecTitle('性能日志 / HUD 位置（OHOS 扩展）')
+              Row() {
+                Text('性能日志（CSV）').fontSize(this.msp(16)).fontColor('#F0E4C8').layoutWeight(1)
+                Toggle({ type: ToggleType.Switch, isOn: this.perfCsvOn })
+                  .selectedColor('#C49646')
+                  .onChange((v: boolean) => {
+                    this.perfCsvOn = v;
+                    void this.padPref('perf_csv', v ? '1' : '0');
+                  })
+              }.width('100%').height(34)
+              this.StepperRow('位置 X', this.hudX, 0, 1000, 10, 'px', 'hudX')
+              this.StepperRow('位置 Y', this.hudY, 0, 500, 10, 'px', 'hudY')
+              this.StepperRow('字号', this.hudScale, 50, 200, 10, '%', 'hudScale')
+              Text('左上角性能监测 HUD 的偏移与缩放。写 mhr.ini 的 hud_x / hud_y / hud_scale（默认 0 / 0 / 100），重启游戏后生效。')
+                .fontSize(this.msp(11)).opacity(0.65).fontColor('#C49646').width('100%')
+              ForEach(this.flagItems, (f: FlagItem) => {
+                if (f.key === 'no_audio'
+                  || f.key === 'upload_v1' || f.key === 'return_by_value' || f.key === 'log_lines') { this.FlagRow(f) }
+              }, (f: FlagItem) => f.key + (f.on ? '1' : '0'))
             } else if (this.settingsSection === 5) {
-              Text('匹配密钥（空 = 公开大厅）').fontSize(12).fontColor('#E2B65C').width('100%')
-              TextInput({ text: this.hubKey })
-                .fontSize(12).height(34).width('100%')
-                .onChange((v: string) => { this.hubKey = v; })
-                .onSubmit(() => { this.saveHubKey(); })
+              this.SecTitle('匹配')
+              this.NoteRow('本机可在同一 Wi-Fi 下本地联机；使用集会区域服务器时也可经互联网匹配。匹配密钥用于将同一密钥的玩家聚在同一个集会，留空则使用公开大厅。', '')
               Row({ space: 6 }) {
+                Text('匹配密钥').fontSize(this.msp(16)).fontColor('#F0E4C8').width(this.mdp(84))
+                TextInput({ text: this.hubKey, placeholder: '公开匹配请留空' })
+                  .fontSize(12).height(34).layoutWeight(1)
+                  .onChange((v: string) => { this.hubKey = v; })
+                  .onSubmit(() => { this.saveHubKey(); })
                 this.Chip('保存密钥', false, () => { this.saveHubKey(); })
               }.width('100%')
-              Divider().color('#55C49646')
-              Text('集会区域服务器（# 开头 = 停用；即改即读，无需重启）').fontSize(12).fontColor('#E2B65C').width('100%')
+
+              this.SecTitle('集会区域服务器')
+              if (this.hubServers.length === 0) {
+                this.NoteRow('没有服务器，仅使用下方的直连主机。', '')
+              }
+              this.NoteRow('点按服务器可切换开/关（以 # 开头停用）；即改即读，无需重启。', '')
               ForEach(this.hubServers, (sv: string, idx: number) => {
                 Row({ space: 6 }) {
                   Text(sv).fontSize(11).fontColor(sv.indexOf('#') === 0 ? '#88F0E4C8' : '#F0E4C8')
                     .layoutWeight(1).maxLines(1)
                   this.Chip(sv.indexOf('#') === 0 ? '启用' : '停用', false, () => { this.toggleHubServer(idx); })
-                  this.Chip('删', false, () => { this.removeHubServer(idx); })
+                  this.Chip('移除', false, () => { this.removeHubServer(idx); })
                 }.width('100%')
               }, (sv: string, idx: number) => idx + ':' + sv)
               Row({ space: 6 }) {
-                TextInput({ text: this.newServer, placeholder: 'host:port (默认 39510)' })
+                TextInput({ text: this.newServer, placeholder: '主机或主机:端口' })
                   .fontSize(12).height(34).layoutWeight(1)
                   .onChange((v: string) => { this.newServer = v; })
-                this.Chip('添加', false, () => { this.addHubServer(); })
-                this.Chip('恢复默认', false, () => { this.resetHubServers(); })
+                this.Chip('添加集会区域服务器', false, () => { this.addHubServer(); })
               }.width('100%')
-              Divider().color('#55C49646')
-              Text('直接连接（点「删」移除搜索主机）').fontSize(12).fontColor('#E2B65C').width('100%')
+              Row({ space: 6 }) {
+                this.Chip('恢复默认服务器', false, () => { this.resetHubServers(); })
+                Text('恢复预置服务器列表。')
+                  .fontSize(10).opacity(0.6).fontColor('#F0E4C8').layoutWeight(1)
+              }.width('100%')
+
+              this.SecTitle('直接连接')
+              this.NoteRow('同一 Wi-Fi 或热点下的手机自动互相发现；也可用下方主机列表直连。', '')
               ForEach(this.hubHosts, (h: string, idx: number) => {
                 Row({ space: 6 }) {
                   Text(h).fontSize(11).fontColor('#F0E4C8').layoutWeight(1).maxLines(1)
-                  this.Chip('删', false, () => { this.removeHubHost(idx); })
+                  this.Chip('移除', false, () => { this.removeHubHost(idx); })
                 }.width('100%')
               }, (h: string, idx: number) => idx + ':' + h)
               Row({ space: 6 }) {
-                TextInput({ text: this.newHost, placeholder: 'IP 或 IP:port' })
+                TextInput({ text: this.newHost, placeholder: 'IP 或 IP:端口' })
                   .fontSize(12).height(34).layoutWeight(1)
                   .onChange((v: string) => { this.newHost = v; })
-                this.Chip('添加', false, () => { this.addHubHost(); })
+                this.Chip('添加搜索主机', false, () => { this.addHubHost(); })
               }.width('100%')
-              Text('端口').fontSize(12).fontColor('#E2B65C').width('100%')
               Row({ space: 6 }) {
-                TextInput({ text: this.hubPort, placeholder: '39510（0 = 关闭）' })
+                Text('端口').fontSize(this.msp(16)).fontColor('#F0E4C8').width(this.mdp(84))
+                TextInput({ text: this.hubPort, placeholder: '0 表示关闭' })
                   .fontSize(12).height(34).layoutWeight(1)
                   .onChange((v: string) => { this.hubPort = v; })
                 this.Chip('保存端口', false, () => { this.saveHubPort(); })
               }.width('100%')
+              this.NoteRow('直连时本机集会区域监听的 TCP 端口，0 表示关闭。使用集会区域服务器时无需设置。', '')
+
             } else if (this.settingsSection === 6) {
-              Row({ space: 8 }) {
-                this.Chip('MOD 界面', false, () => { this.openModUi('scripts'); })
-                Text('打开 Lua 脚本面板：已加载脚本、脚本错误、重新加载')
-                  .fontSize(10).opacity(0.6).fontColor('#F0E4C8').layoutWeight(1)
+              this.SecTitle('MOD')
+              this.ActionRow('MOD 界面', '打开', '打开 MOD 脚本的控制界面。', () => { this.openModUi('scripts'); })
+              this.StepperRow('MOD 界面不透明度', this.modUiOpacity, 30, 100, 5, '%', 'modUiOpacity')
+              Row({ space: 6 }) {
+                Text('MOD 界面手柄快捷键').fontSize(13).fontColor('#F0E4C8').layoutWeight(1)
+                TextInput({ text: this.modUiHotkey, placeholder: '空=L3+R3（键码用 + 连接）' })
+                  .fontSize(12).height(34).layoutWeight(1)
+                  .onChange((v: string) => { this.modUiHotkey = v; this.setIniValue('mod_ui_hotkey', v); })
               }.width('100%')
-              Text('MOD 目录：游戏目录/mods/<名称>/（Eden 布局 romfs/ cheats/ …）。\n添加：用下方「添加 MOD 压缩包」选择 .zip，或把 MOD 文件夹放进该目录。\n开关=目录名前加 #（与安卓同语义），资源类改动下次启动生效。')
-                .fontSize(11).opacity(0.8).fontColor('#C49646').width('100%')
-              Row({ space: 8 }) {
-                this.Chip('添加 MOD 压缩包', false, () => { void this.importModZip(); })
-                Text('解压到 游戏目录/mods/<zip 文件名>/，资源类 MOD 下次启动生效')
-                  .fontSize(10).opacity(0.6).fontColor('#F0E4C8').layoutWeight(1)
-              }.width('100%')
-              if (this.modMsg.length > 0) {
-                Text(this.modMsg).fontSize(11).fontColor('#E2B65C').width('100%')
+              if (this.gameDir.length === 0) {
+                this.NoteRow('请先选择游戏目录。', '')
               }
               Row({ space: 8 }) {
                 this.Chip(this.restoreArmed === 'restart' ? '再点一次确认重启' : '重启以应用更改', this.restoreArmed === 'restart',
                   () => { this.restartRuntime(); })
-                Text('停止运行时，1.5 秒后自动重新进入游戏（MOD/资源改动生效）')
+                Text('已添加、移除或启停含游戏资源的 MOD，这些资源在游戏启动时加载。')
                   .fontSize(10).opacity(0.6).fontColor('#F0E4C8').layoutWeight(1)
               }.width('100%')
+              this.NoteRow('每个 MOD 的目录位于 ' + this.modsDir(), '')
+              this.ActionRow('添加 MOD 压缩包', '选择',
+                '支持 ZIP、7z、RAR 和 TAR。可导入游戏资源、REFramework 脚本及数据。重启游戏生效。',
+                () => { void this.importModZip(); })
+              if (this.modMsg.length > 0) {
+                Text(this.modMsg).fontSize(11).fontColor('#E2B65C').width('100%')
+              }
               if (this.modNames.length === 0) {
-                Text('（还没有 MOD）').fontSize(12).opacity(0.6).fontColor('#F0E4C8').width('100%')
+                this.NoteRow('（还没有 MOD）', '')
               }
               ForEach(this.modNames, (m: string) => {
                 Row({ space: 6 }) {
@@ -3199,13 +3722,64 @@ struct Index {
                     .fontSize(12).fontColor(this.modEnabled(m) ? '#F0E4C8' : '#88F0E4C8')
                     .layoutWeight(1).maxLines(1)
                   this.Chip(this.modEnabled(m) ? '停用' : '启用', false, () => { this.toggleMod(m); })
-                  this.Chip(this.restoreArmed === 'mod:' + m ? '再点确认' : '删', false, () => { this.deleteMod(m); })
+                  this.Chip(this.restoreArmed === 'mod:' + m ? '再点确认' : '移除 MOD', false, () => { this.deleteMod(m); })
                 }.width('100%')
               }, (m: string) => m)
-              Divider().color('#55C49646')
-              Text('金手指（mods/<MOD>/cheats/*.txt；.off = 关闭）').fontSize(12).fontColor('#E2B65C').width('100%')
+
+              this.SecTitle('自定义任务')
+              ForEach(this.flagItems, (f: FlagItem) => {
+                if (f.key === 'no_quest_loader_ui') { this.FlagRow(f) }
+              }, (f: FlagItem) => f.key + (f.on ? '1' : '0'))
+              this.ActionRow('任务加载器', this.questsOpen ? '收起' : '打开',
+                '自定义任务位于 <数据目录>/quests/<任务包>/*.json，可在 MOD 界面中启用或查看。',
+                () => { this.questsOpen = !this.questsOpen; this.questPackName = ''; if (this.questsOpen) this.refreshQuests(); })
+              if (this.questsOpen) {
+                if (this.questPackName.length > 0) {
+                  this.ActionRow('‹ 全部任务包', '返回', '自定义任务。', () => { this.questPackName = ''; })
+                  this.NoteRow('任务包：' + this.questPackName + '（点按任务切换开/关）', '')
+                  ForEach(this.questPacks, (pk: QuestPackInfo) => {
+                    if (pk.name === this.questPackName) {
+                      ForEach(pk.quests, (q: QuestInfo) => {
+                        Row({ space: 6 }) {
+                          Text('[' + q.id + '] ' + q.name + (q.on ? '' : '（已停用）'))
+                            .fontSize(12).fontColor(q.on ? '#F0E4C8' : '#88F0E4C8').layoutWeight(1).maxLines(1)
+                          this.Chip(q.on ? '开' : '关', q.on, () => { this.questToggleQuest(pk.dir, q.file); })
+                        }.width('100%')
+                      }, (q: QuestInfo) => q.file)
+                    }
+                  }, (pk: QuestPackInfo) => pk.dir)
+                  this.ActionRow('移除此任务包', '移除', '删除该任务包及其中所有文件。', () => {
+                    this.questDeletePack(this.questPackName);
+                    this.questPackName = '';
+                  })
+                } else {
+                  this.NoteRow('自定义任务（共 ' + this.questPacks.length + ' 个任务包）', '')
+                  if (this.questPacks.length === 0) {
+                    this.NoteRow('尚无任务包。', '')
+                  }
+                  ForEach(this.questPacks, (pk: QuestPackInfo) => {
+                    Row({ space: 6 }) {
+                      Text(pk.name + '（' + pk.quests.length + ' 任务 / ' + pk.spawns + ' 刷怪点）')
+                        .fontSize(12).fontColor(pk.on ? '#F0E4C8' : '#88F0E4C8').layoutWeight(1).maxLines(1)
+                        .onClick(() => { this.questPackName = pk.name; })
+                      this.Chip(pk.on ? '开' : '关', pk.on, () => { this.questTogglePack(pk.dir); })
+                      this.Chip('查看', false, () => { this.questPackName = pk.name; })
+                    }.width('100%')
+                  }, (pk: QuestPackInfo) => pk.dir)
+                  this.ActionRow('添加任务', '选择', '导入任务包 ZIP（内含任务/刷怪点 JSON）。', () => { void this.importQuestZip(); })
+                }
+                if (this.questMsg.length > 0) {
+                  Text(this.questMsg).fontSize(11).fontColor('#E2B65C').width('100%')
+                }
+              }
+
+              this.SecTitle('金手指')
+              this.NoteRow('使用与 Eden 兼容的 Atmosphère 金手指。游戏的构建 ID 为 <buildId>，对应金手指文件为 cheats/<buildId>.txt。', '')
+              this.ActionRow('添加金手指文件（.txt）', '说明',
+                '把 Atmosphère 金手指 .txt 放到 mods/<MOD>/cheats/，文件名用游戏的构建 ID。',
+                () => { this.helpKey = this.helpKey === 'act:添加金手指文件（.txt）' ? '' : 'act:添加金手指文件（.txt）'; })
               if (this.cheatFiles.length === 0) {
-                Text('（未发现金手指文件）').fontSize(12).opacity(0.6).fontColor('#F0E4C8').width('100%')
+                this.NoteRow('尚无金手指。可添加金手指文件，或包含 cheats 目录的 MOD。', '')
               }
               ForEach(this.cheatFiles, (c: CheatFile) => {
                 Row({ space: 6 }) {
@@ -3214,41 +3788,65 @@ struct Index {
                 }.width('100%')
               }, (c: CheatFile) => c.dir + '/' + c.file)
             } else if (this.settingsSection === 7) {
-              Text('存档：Switch 原生格式（<配置目录>/save）。备份保存在 config/backups/。')
-                .fontSize(11).opacity(0.8).fontColor('#C49646').width('100%')
-              Row({ space: 6 }) {
-                this.Chip('立即备份', false, () => { this.backupNow(); })
-                this.Chip('导出存档（ZIP）', false, () => { void this.exportSaveZip(); })
-              }.width('100%')
-              Row({ space: 6 }) {
-                this.Chip('导入存档（ZIP）', false, () => { void this.importSaveZip(); })
-                Text('导入前会自动备份当前存档')
-                  .fontSize(10).opacity(0.6).fontColor('#F0E4C8').layoutWeight(1)
-              }.width('100%')
+              if (this.gameDir.length === 0) {
+                this.NoteRow('请先选择游戏目录。', '')
+              }
               if (this.saveMsg.length > 0) {
                 Text(this.saveMsg).fontSize(11).fontColor('#E2B65C').width('100%')
               }
-              Text('当前存档').fontSize(12).fontColor('#E2B65C').width('100%')
+              this.SecTitle('当前存档')
+              this.NoteRow('本移植版使用 Switch 存档格式，导出的存档可直接用于 Switch（JKSV 或 Checkpoint）、Eden 和 Yuzu。', '')
               ForEach(this.saveFiles, (f: string, idx: number) => {
                 Row({ space: 6 }) {
                   Text(f).fontSize(12).fontColor('#F0E4C8').layoutWeight(1).maxLines(1)
                   Text(this.saveSizes[idx]).fontSize(11).opacity(0.6).fontColor('#C49646')
                 }.width('100%')
               }, (f: string) => f)
-              Divider().color('#55C49646')
-              Text('备份（恢复前会先让你再点一次确认）').fontSize(12).fontColor('#E2B65C').width('100%')
+              this.ActionRow('导出（Switch、Eden）', '导出',
+                '将含有 data001Slot.bin、data00-1.bin 的存档目录打包为 ZIP。',
+                () => { void this.exportSaveZip(); })
+              this.ActionRow('导出至 Steam', '转换',
+                '转换为 PC 版格式，并按下方 Steam 账户加密。解压到 Steam 的 ...\\1446780\\remote\\win64_save（先关游戏，并关闭 Steam 云同步）。',
+                () => { void this.exportSteamSave(); })
+
+              this.SecTitle('Steam 账户')
+              this.NoteRow(this.steamIdText.length > 0
+                ? ('Steam 存档将为以下账户加密：' + this.steamIdText)
+                : '尚未识别账户，导出的 Steam 存档不会加密。请用该账户在 PC 版创建角色并保存，然后在此选择该存档以读取加密信息。', '')
+              this.ActionRow('从 Steam 存档识别账户', '选择',
+                '选择该账户的存档 ZIP（或包含 win64_save 的目录 ZIP）。仅识别账户密钥和存档结构，不导入存档。',
+                () => { void this.identifySteamAccount(); })
+
+              this.SecTitle('导入')
+              this.NoteRow('导入会替换当前存档，当前存档会先自动备份。', '')
+              this.ActionRow('导入存档', '选择',
+                '选择 Switch 存档 ZIP 替换当前存档；导入前自动备份当前存档。',
+                () => { void this.importSaveZip(); })
+              Row({ space: 6 }) {
+                this.Chip('立即备份', false, () => { this.backupNow(); })
+                Text('备份保存在 config/backups/')
+                  .fontSize(10).opacity(0.6).fontColor('#F0E4C8').layoutWeight(1)
+              }.width('100%')
               if (this.backups.length === 0) {
-                Text('（暂无备份）').fontSize(12).opacity(0.6).fontColor('#F0E4C8').width('100%')
+                this.NoteRow('（暂无备份）', '')
               }
               ForEach(this.backups, (b: string) => {
                 Row({ space: 6 }) {
                   Text(b).fontSize(12).fontColor('#F0E4C8').layoutWeight(1).maxLines(1)
-                  this.Chip(this.restoreArmed === 'bak:' + b ? '再点确认恢复' : '恢复', false, () => { this.restoreBackup(b); })
+                  this.Chip(this.restoreArmed === 'bak:' + b ? '再点确认恢复' : '恢复备份', false, () => { this.restoreBackup(b); })
                   this.Chip(this.restoreArmed === 'del:' + b ? '再点确认删' : '删', false, () => { this.deleteBackup(b); })
                 }.width('100%')
               }, (b: string) => b)
+              this.ActionRow('恢复备份', '说明', '恢复备份前会先确认；备份列表见上方。',
+                () => { this.helpKey = this.helpKey === 'act:恢复备份' ? '' : 'act:恢复备份'; })
+
+              this.SecTitle('转换')
+              this.NoteRow('选择 Steam 或 Switch 存档以转换到另一平台，然后选择 ZIP 的保存位置。', '')
+              this.ActionRow('转换存档', '选择',
+                '选择 Steam 或 Switch 存档 ZIP 转换到另一平台，然后选择 ZIP 的保存位置。',
+                () => { void this.convertSaveZip(); })
             } else if (this.settingsSection === 8) {
-              Text('虚拟手柄（立即生效并保存）').fontSize(12).fontColor('#E2B65C').width('100%')
+              this.SecTitle('触控')
               Row() {
                 Text('显示虚拟手柄').fontSize(13).fontColor('#F0E4C8').layoutWeight(1)
                 Toggle({ type: ToggleType.Switch, isOn: this.showPad })
@@ -3257,19 +3855,23 @@ struct Index {
               }.width('100%').height(34)
               this.StepperRow('不透明度', this.padOpacity, 20, 100, 5, '%', 'padOpacity')
               this.StepperRow('大小', this.padScale, 60, 160, 5, '%', 'padScale')
-              Row() {
-                Text('摇杆死区 ' + this.padDead + '%').fontSize(13).fontColor('#F0E4C8').layoutWeight(1)
-                Slider({ value: this.padDead, min: 0, max: 30, step: 1, style: SliderStyle.OutSet })
-                  .width('52%')
-                  .selectedColor('#C49646')
-                  .onChange((v: number) => {
-                    this.padDead = Math.round(v);
-                    this.padPref('zona_tactil', '' + this.padDead);
+              Row({ space: 6 }) {
+                Text('振动').fontSize(13).fontColor('#F0E4C8').layoutWeight(1)
+                ForEach(VIB_OPTS, (c: ChoiceVal) => {
+                  this.Chip(c.label, this.vibLevel.toString() === c.value, () => {
+                    this.vibLevel = Number(c.value);
+                    this.padPref('vibracion', c.value);
                   })
-              }.width('100%').height(36)
-              this.StepperRow('滑动速度', this.swipeSpeed, 25, 500, 25, '%', 'swipeSpeed')
+                }, (c: ChoiceVal) => c.value)
+              }.width('100%').height(34)
               Row() {
-                Text('按键滑动切换（滑到相邻键抬起即切）').fontSize(13).fontColor('#F0E4C8').layoutWeight(1)
+                Text('安卓返回键打开设置').fontSize(13).fontColor('#F0E4C8').layoutWeight(1)
+                Toggle({ type: ToggleType.Switch, isOn: this.androidBackSettings })
+                  .selectedColor('#C49646')
+                  .onChange((v: boolean) => { this.androidBackSettings = v; this.padPref('android_back_settings', v ? '1' : '0'); })
+              }.width('100%').height(34)
+              Row() {
+                Text('滑动切换按键').fontSize(13).fontColor('#F0E4C8').layoutWeight(1)
                 Toggle({ type: ToggleType.Switch, isOn: this.slideSwitchOn })
                   .selectedColor('#C49646')
                   .onChange((v: boolean) => { this.slideSwitchOn = v; this.padPref('slide', v ? '1' : '0'); })
@@ -3278,75 +3880,19 @@ struct Index {
                 Text('显示十字键').fontSize(13).fontColor('#F0E4C8').layoutWeight(1)
                 Toggle({ type: ToggleType.Switch, isOn: this.showDpad })
                   .selectedColor('#C49646')
-                  .onChange((v: boolean) => {
-                    if (!v) this.dpadApply(0);
-                    this.showDpad = v;
-                    this.padPref('show_dpad', v ? '1' : '0');
-                  })
-              }.width('100%').height(34)
-              Row({ space: 6 }) {
-                Text('震动反馈').fontSize(13).fontColor('#F0E4C8').layoutWeight(1)
-                ForEach(VIB_OPTS, (c: ChoiceVal) => {
-                  this.Chip(c.label, this.vibLevel.toString() === c.value, () => {
-                    this.vibLevel = Number(c.value);
-                    this.padPref('vibracion', c.value);
-                  })
-                }, (c: ChoiceVal) => c.value)
-              }.width('100%').height(34)
-              // 游戏震动（对齐安卓 RiseGameRumbleModule：游戏设的震动值驱动内置马达）
-              Row() {
-                Text('游戏震动（战斗/受击马达反馈）').fontSize(13).fontColor('#F0E4C8').layoutWeight(1)
-                Toggle({ type: ToggleType.Switch, isOn: this.gameRumbleOn })
-                  .selectedColor('#C49646')
-                  .onChange((v: boolean) => {
-                    this.gameRumbleOn = v;
-                    this.padPref('game_rumble', v ? '1' : '0');
-                    this.rumbleSync();
-                  })
-              }.width('100%').height(34)
-              this.StepperRow('游戏震动强度', this.gameRumbleStrength, 50, 200, 10, '%', 'gameRumbleStrength')
-              // 陀螺仪镜头（对齐安卓 RiseGyroMotionModule：样本喂 motionSample）
-              Row() {
-                Text('陀螺仪镜头（体感转镜头）').fontSize(13).fontColor('#F0E4C8').layoutWeight(1)
-                Toggle({ type: ToggleType.Switch, isOn: this.gyroOn })
-                  .selectedColor('#C49646')
-                  .onChange((v: boolean) => {
-                    this.gyroOn = v;
-                    this.padPref('gyro', v ? '1' : '0');
-                    this.gyroNote = '';
-                    void this.gyroSync();
-                  })
-              }.width('100%').height(34)
-              if (this.gyroNote.length > 0) {
-                Text(this.gyroNote).fontSize(12).fontColor('#E2B65C').width('100%')
-                  .padding({ left: this.mdp(14), bottom: this.mdp(4) })
-              }
-              this.StepperRow('陀螺仪灵敏度', this.gyroSensitivity, 100, 1000, 25, '%', 'gyroSensitivity')
-              this.StepperRow('陀螺仪死区', this.gyroDeadzone, 0, 100, 5, '%', 'gyroDeadzone')
-              this.StepperRow('陀螺仪平滑', this.gyroSmoothing, 0, 100, 5, '%', 'gyroSmoothing')
-              Row() {
-                Text('安卓返回键打开设置').fontSize(13).fontColor('#F0E4C8').layoutWeight(1)
-                Toggle({ type: ToggleType.Switch, isOn: this.androidBackSettings })
-                  .selectedColor('#C49646')
-                  .onChange((v: boolean) => { this.androidBackSettings = v; this.padPref('android_back_settings', v ? '1' : '0'); })
-              }.width('100%').height(34)
-              this.NoteRow('安卓返回键打开设置（v1）', '仅保存偏好；真实返回键/左边缘手势行为后续版本实现。')
-              Row() {
-                Text('轻点摇杆触发 L3 / R3').fontSize(13).fontColor('#F0E4C8').layoutWeight(1)
-                Toggle({ type: ToggleType.Switch, isOn: this.stickTapOn })
-                  .selectedColor('#C49646')
-                  .onChange((v: boolean) => { this.stickTapOn = v; this.padPref('toque_stick', v ? '1' : '0'); })
+                  .onChange((v: boolean) => { this.showDpad = v; this.padPref('show_dpad', v ? '1' : '0'); })
               }.width('100%').height(34)
               Row() {
                 Text('浮动左摇杆').fontSize(13).fontColor('#F0E4C8').layoutWeight(1)
                 Toggle({ type: ToggleType.Switch, isOn: this.floatingStickOn })
                   .selectedColor('#C49646')
-                  .onChange((v: boolean) => {
-                    this.floatingStickOn = v;
-                    this.floatStickVisible = false;
-                    if (!v) this.releaseStick();
-                    this.padPref('floating_left_stick', v ? '1' : '0');
-                  })
+                  .onChange((v: boolean) => { this.floatingStickOn = v; this.padPref('floating_left_stick', v ? '1' : '0'); })
+              }.width('100%').height(34)
+              Row() {
+                Text('滑动转动视角').fontSize(13).fontColor('#F0E4C8').layoutWeight(1)
+                Toggle({ type: ToggleType.Switch, isOn: this.cameraSwipeOn })
+                  .selectedColor('#C49646')
+                  .onChange((v: boolean) => { this.cameraSwipeOn = v; this.padPref('camera_swipe', v ? '1' : '0'); })
               }.width('100%').height(34)
               Row() {
                 Text('自动 ZR').fontSize(13).fontColor('#F0E4C8').layoutWeight(1)
@@ -3354,19 +3900,69 @@ struct Index {
                   .selectedColor('#C49646')
                   .onChange((v: boolean) => { this.autoZr = v; this.padPref('auto_zr', v ? '1' : '0'); })
               }.width('100%').height(34)
-              Divider().color('#55C49646')
-              this.SecTitle('手势（对齐安卓触屏版）')
+              Row() {
+                Text('自动奔跑').fontSize(13).fontColor('#F0E4C8').layoutWeight(1)
+                Toggle({ type: ToggleType.Switch, isOn: this.autoRunOn })
+                  .selectedColor('#C49646')
+                  .onChange((v: boolean) => { this.autoRunOn = v; this.padPref('auto_run_enabled', v ? '1' : '0'); })
+              }.width('100%').height(34)
+              Row() {
+                Text('加载时隐藏常规虚拟键').fontSize(13).fontColor('#F0E4C8').layoutWeight(1)
+                Toggle({ type: ToggleType.Switch, isOn: this.loadingControlsOn })
+                  .selectedColor('#C49646')
+                  .onChange((v: boolean) => { this.loadingControlsOn = v; this.padPref('module_loading_controls', v ? '1' : '0'); })
+              }.width('100%').height(34)
+              Row() {
+                Text('任务中空白区域触发 A').fontSize(13).fontColor('#F0E4C8').layoutWeight(1)
+                Toggle({ type: ToggleType.Switch, isOn: this.questTouchAOn })
+                  .selectedColor('#C49646')
+                  .onChange((v: boolean) => { this.questTouchAOn = v; this.padPref('module_quest_touch_a', v ? '1' : '0'); })
+              }.width('100%').height(34)
+              Row() {
+                Text('道具栏滑动方式').fontSize(13).fontColor('#F0E4C8').layoutWeight(1)
+                ForEach(ITEM_BAR_MODE_VALUES, (c: ChoiceVal) => {
+                  this.Chip(c.label, this.itemBarSwipeMode === c.value, () => {
+                    this.itemBarSwipeMode = c.value;
+                    this.padPref('item_bar_touch_mode', c.value);
+                  })
+                }, (c: ChoiceVal) => c.value)
+              }.width('100%').height(34)
+              Row() {
+                Text('点按道具栏使用当前道具').fontSize(13).fontColor('#F0E4C8').layoutWeight(1)
+                Toggle({ type: ToggleType.Switch, isOn: this.itemBarTapUse })
+                  .selectedColor('#C49646')
+                  .onChange((v: boolean) => { this.itemBarTapUse = v; this.padPref('item_bar_touch_tap_use', v ? '1' : '0'); })
+              }.width('100%').height(34)
+              Row() {
+                Text('村庄 / 任务自动切换布局').fontSize(13).fontColor('#F0E4C8').layoutWeight(1)
+                Toggle({ type: ToggleType.Switch, isOn: this.sceneLayoutOn })
+                  .selectedColor('#C49646')
+                  .onChange((v: boolean) => { this.sceneLayoutOn = v; this.padPref('module_scene_layout', v ? '1' : '0'); })
+              }.width('100%').height(34)
+              this.StepperRow('滑动速度', this.swipeSpeed, 25, 500, 25, '%', 'swipeSpeed')
+              this.StepperRow('翔虫组合键 ZL 提前量', this.wireLead, 0, 180, 10, 'ms', 'wireLead')
+              this.StepperRow('奔跑触发距离', this.sprintDistance, 110, 240, 5, '%', 'sprintDistance')
+              Row() {
+                Text('锁定奔跑').fontSize(13).fontColor('#F0E4C8').layoutWeight(1)
+                Toggle({ type: ToggleType.Switch, isOn: this.runLockOn })
+                  .selectedColor('#C49646')
+                  .onChange((v: boolean) => { this.runLockOn = v; this.padPref('touch_runlock', v ? '1' : '0'); })
+              }.width('100%').height(34)
+              this.StepperRow('道具轮盘取消半径', this.cancelRadius, 15, 40, 1, '%', 'cancelRadius')
+              this.StepperRow('摇杆死区', this.padDead, 0, 30, 1, '%', 'padDead')
+              Row() {
+                Text('轻点摇杆触发 L3 / R3').fontSize(13).fontColor('#F0E4C8').layoutWeight(1)
+                Toggle({ type: ToggleType.Switch, isOn: this.stickTapOn })
+                  .selectedColor('#C49646')
+                  .onChange((v: boolean) => { this.stickTapOn = v; this.padPref('toque_stick', v ? '1' : '0'); })
+              }.width('100%').height(34)
+
+              // 以下为扩展手势（安卓无对应行）
               Row() {
                 Text('单指冲刺（前推摇杆自动按住 R）').fontSize(13).fontColor('#F0E4C8').layoutWeight(1)
                 Toggle({ type: ToggleType.Switch, isOn: this.sprintOn })
                   .selectedColor('#C49646')
                   .onChange((v: boolean) => { this.sprintOn = v; this.padPref('touch_sprint', v ? '1' : '0'); })
-              }.width('100%').height(34)
-              Row() {
-                Text('跑动锁定（抬手继续跑）').fontSize(13).fontColor('#F0E4C8').layoutWeight(1)
-                Toggle({ type: ToggleType.Switch, isOn: this.runLockOn })
-                  .selectedColor('#C49646')
-                  .onChange((v: boolean) => { this.runLockOn = v; this.padPref('touch_runlock', v ? '1' : '0'); })
               }.width('100%').height(34)
               Row() {
                 Text('滑动道具轮盘（按住 L 滑动）').fontSize(13).fontColor('#F0E4C8').layoutWeight(1)
@@ -3380,56 +3976,77 @@ struct Index {
                   .selectedColor('#C49646')
                   .onChange((v: boolean) => { this.wireOn = v; this.padPref('touch_wire', v ? '1' : '0'); })
               }.width('100%').height(34)
-              Row() {
-                Text('滑动镜头（右半屏空白处拖动）').fontSize(13).fontColor('#F0E4C8').layoutWeight(1)
-                Toggle({ type: ToggleType.Switch, isOn: this.cameraSwipeOn })
-                  .selectedColor('#C49646')
-                  .onChange((v: boolean) => { this.cameraSwipeOn = v; this.padPref('camera_swipe', v ? '1' : '0'); })
-              }.width('100%').height(34)
-              this.StepperRow('翔虫组合键 ZL 提前量', this.wireLead, 0, 180, 10, 'ms', 'wireLead')
-              this.StepperRow('奔跑触发距离', this.sprintDistance, 110, 240, 10, '%', 'sprintDistance')
-              this.StepperRow('道具轮盘取消半径', this.cancelRadius, 15, 40, 1, '%', 'cancelRadius')
-              Divider().color('#55C49646')
-              this.NoteRow('调整 HUD', 'v1 暂不提供 HUD 位置调整，后续版本实现。')
-              Divider().color('#55C49646')
-              this.SecTitle('布局编辑')
-              Row({ space: 6 }) {
-                this.Chip(this.editLayout ? '拖动按键中…' : '编辑布局', this.editLayout, () => {
-                  if (this.editLayout) { this.saveLayout(); }
-                  this.editLayout = !this.editLayout;
-                })
-                this.Chip('保存', false, () => { this.saveLayout(); })
-                this.Chip(this.restoreArmed === 'layout' ? '再点确认重置' : '重置布局', false, () => {
-                  if (this.restoreArmed !== 'layout') { this.restoreArmed = 'layout'; return; }
-                  this.resetLayout();
-                })
-              }.width('100%')
-              Text(this.editLayout ? '编辑中：直接拖动按键到想要的位置，点「编辑布局」保存并退出。' : '编辑时按键高亮，拖动调整位置；布局保存在本机。')
-                .fontSize(11).opacity(0.7).fontColor('#C49646').width('100%')
-              this.SecTitle('布局预设')
-              Row() {
-                Text('布局预设（20 槽）').fontSize(13).fontColor('#F0E4C8').layoutWeight(1)
-                this.Chip(this.presetOpen ? '收起' : '展开', this.presetOpen, () => { this.presetOpen = !this.presetOpen; })
-              }.width('100%').height(34)
-              if (this.presetOpen) {
-                ForEach(PRESET_SLOTS, (i: number) => {
+
+              this.SecTitle('动作轮盘')
+              this.NoteRow('点一下主键展开轮盘，再直接点按分支使用组合键。最后一次松手 4 秒后自动收起。', '')
+              ForEach([0,1,2], (w: number) => {
+                Row({ space: 6 }) {
+                  Text(['A 轮盘','X 轮盘','ZR 轮盘'][w]).fontSize(13).fontColor('#F0E4C8').layoutWeight(1)
+                  Toggle({ type: ToggleType.Switch, isOn: this.wheelEnabled[w] })
+                    .selectedColor('#C49646')
+                    .onChange((v: boolean) => {
+                      const arr: boolean[] = this.wheelEnabled.slice(); arr[w] = v; this.wheelEnabled = arr;
+                      this.padPref('wheel_enabled', arr.map((b: boolean) => b ? '1' : '0').join(','));
+                    })
+                }.width('100%').height(34)
+                Row({ space: 4 }) {
+                  ForEach([0,1,2,3], (d: number) => {
+                    this.Chip(['上','右','下','左'][d] + ':' + this.wheelComboLabel(w, d), false, () => {
+                      const arr: number[][] = this.wheelCombo.map((r: number[]) => r.slice());
+                      arr[w][d] = (arr[w][d] + 1) % 9;
+                      this.wheelCombo = arr;
+                      this.padPref('wheel_combo', JSON.stringify(arr));
+                    })
+                  }, (d: number) => '' + d)
+                }.width('100%')
+              }, (w: number) => '' + w)
+              this.ActionRow('编辑布局', '保存', '移动和设置触屏按键外观；HUD 移动框在单独页面。',
+                () => { this.editLayout = !this.editLayout; if (!this.editLayout) { this.saveLayout(); } })
+              this.ActionRow('调整 HUD', this.hudAdjustOpen ? '完成' : '打开',
+                '独立移动小地图、道具袋、翔虫、武器卷轴、轮盘、快捷栏 HUD 框。',
+                () => { this.hudAdjustOpen = !this.hudAdjustOpen; if (this.hudAdjustOpen) this.loadHudAdjust(); else this.saveHudAdjust(); })
+              if (this.hudAdjustOpen) {
+                this.NoteRow('点按方向键移动对应 HUD；「归位」恢复该项默认位置。', '')
+                ForEach(HUD_PARTS, (hp: HudPartDef) => {
                   Row({ space: 4 }) {
-                    Text('预设 ' + (i + 1) + (this.presetSaved[i] === true ? '（已保存）' : '（空）'))
-                      .fontSize(12).fontColor(this.presetSaved[i] === true ? '#F0E4C8' : '#88F0E4C8').layoutWeight(1)
-                    this.Chip('保存', false, () => { void this.saveLayoutPreset(i); })
-                    this.Chip('应用', false, () => { void this.applyLayoutPreset(i); })
-                    this.Chip('删除', false, () => { void this.deleteLayoutPreset(i); })
+                    Text(hp.label).fontSize(12).fontColor('#F0E4C8').layoutWeight(1).maxLines(1)
+                    this.Chip('←', false, () => { this.moveHudPart(hp, -1, 0); })
+                    this.Chip('→', false, () => { this.moveHudPart(hp, 1, 0); })
+                    this.Chip('↑', false, () => { this.moveHudPart(hp, 0, -1); })
+                    this.Chip('↓', false, () => { this.moveHudPart(hp, 0, 1); })
+                    this.Chip('归位', false, () => { this.resetHudPart(hp); })
                   }.width('100%')
-                }, (i: number) => '' + i)
+                }, (hp: HudPartDef) => '' + hp.idx)
               }
-              Row({ space: 6 }) {
-                this.Chip('导出布局', false, () => { this.exportLayout(); })
-                this.Chip('导入布局', false, () => { this.importLayout(); })
-              }.width('100%')
+              this.ActionRow('布局预设（20 套）', '打开', '保存并切换 20 套独立触控布局。',
+                () => { this.presetOpen = !this.presetOpen; })
+              if (this.presetOpen) {
+                Column({ space: 4 }) {
+                  Row({ space: 6 }) {
+                    this.Chip('保存', false, () => { void this.saveLayoutPreset(0); })
+                    this.Chip('导出布局', false, () => { this.exportLayout(); })
+                    this.Chip('导入布局', false, () => { this.importLayout(); })
+                  }.width('100%')
+                  ForEach(PRESET_SLOTS, (i: number) => {
+                    Row({ space: 6 }) {
+                      Text('预设 ' + (i + 1)).fontSize(12).fontColor('#F0E4C8').layoutWeight(1)
+                      this.Chip('保存', false, () => { void this.saveLayoutPreset(i); })
+                      this.Chip('应用', false, () => { void this.applyLayoutPreset(i); })
+                      this.Chip('删除', false, () => { void this.deleteLayoutPreset(i); })
+                    }.width('100%')
+                  }, (i: number) => '' + i)
+                }.width('100%')
+              }
+              this.ActionRow('导入布局', '执行', '用导出文件替换当前布局。', () => { this.importLayout(); })
+              this.ActionRow('重置布局', '执行', '所有控件恢复到默认位置与大小。', () => { this.resetLayout(); })
+              this.ActionRow('导出触控偏好 XML（诊断）', '导出',
+                '仅导出触控偏好；完整图片请使用布局 ZIP。',
+                () => { this.exportControlsXml(); })
               if (this.layoutMsg.length > 0) {
                 Text(this.layoutMsg).fontSize(10).opacity(0.7).fontColor('#C49646').width('100%')
               }
             } else if (this.settingsSection === 9) {
+              this.SecTitle('实体手柄')
               this.StepperRow('死区', this.padDeadzone, 0, 40, 1, '%', 'padDeadzone')
               this.StepperRow('模拟扳机', this.trigger, 10, 90, 5, '%', 'trigger')
               Column() {
@@ -3465,9 +4082,11 @@ struct Index {
                   .selectedColor('#C49646')
                   .onChange((v: boolean) => { this.hideOnPad = v; this.padPref('hide_on_pad', v ? '1' : '0'); })
               }.width('100%').height(34)
-              Divider().color('#55C49646')
-              Text('实体手柄映射：点目标键循环切换（默认 → A → B → … → 关闭）。写入 mhr.ini，下次游戏启动时生效。')
-                .fontSize(11).opacity(0.8).fontColor('#C49646').width('100%')
+              Text('当前已连接：' + this.padStatusText())
+                .fontSize(11).opacity(0.7).fontColor('#C49646').width('100%')
+
+              this.SecTitle('按键映射')
+              this.NoteRow('点按一个 Switch 按键，再按要绑定的实体手柄按键。要交换两个键，需分别映射。', '')
               ForEach(MAP_PHYS, (p: MapTarget, idx: number) => {
                 Row({ space: 6 }) {
                   Text(p.label).fontSize(12).fontColor('#F0E4C8').layoutWeight(1).maxLines(1)
@@ -3475,24 +4094,69 @@ struct Index {
                     (this.mapValues[idx] === undefined ? '' : this.mapValues[idx]) !== '', () => { this.cycleMap(idx); })
                 }.width('100%')
               }, (p: MapTarget) => p.v)
-              Row({ space: 6 }) {
-                this.Chip('全部恢复默认', false, () => {
-                  for (let i = 0; i < MAP_PHYS.length; i++) {
-                    try { mhrise.setIni('map_' + MAP_PHYS[i].v, ''); } catch (e0) { /* ignore */ }
-                  }
-                  this.loadMapping();
-                })
-              }.width('100%')
+              this.ActionRow('重置映射', '执行', '恢复所有实体手柄按键的默认映射。', () => {
+                for (let i = 0; i < MAP_PHYS.length; i++) {
+                  try { mhrise.setIni('map_' + MAP_PHYS[i].v, ''); } catch (e0) { /* ignore */ }
+                }
+                this.loadMapping();
+              })
+
+              this.SecTitle('自定义按键和组合键')
+              this.NoteRow('可以用手柄或键盘的任意键触发已添加的按键或组合键。点选一项后按下要绑定的键。', '')
+              this.NoteRow('尚无自定义按键。可在「组合键」或「编辑布局」中添加。', '')
+
+              this.SecTitle('独立实体手柄绑定（16 条）')
+              this.NoteRow('与 8 个触屏组合键槽独立保存。每条可设输出按键；点选目标键循环切换。', '')
+              ForEach([0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15], (slot: number) => {
+                Row({ space: 4 }) {
+                  Text('绑定 ' + (slot + 1)).fontSize(12).fontColor('#F0E4C8').width(this.mdp(56))
+                  this.Chip(this.bindingOutLabel(slot), false, () => { this.cycleBindingOutput(slot); })
+                  this.Chip('清空', false, () => { this.clearBinding(slot); })
+                }.width('100%')
+              }, (slot: number) => '' + slot)
+              Row() {
+                Text('游戏震动（战斗/受击马达反馈）').fontSize(13).fontColor('#F0E4C8').layoutWeight(1)
+                Toggle({ type: ToggleType.Switch, isOn: this.gameRumbleOn })
+                  .selectedColor('#C49646')
+                  .onChange((v: boolean) => { this.gameRumbleOn = v; this.padPref('game_rumble', v ? '1' : '0'); })
+              }.width('100%').height(34)
+              this.StepperRow('游戏震动强度', this.gameRumbleStrength, 50, 200, 10, '%', 'gameRumbleStrength')
+              Row() {
+                Text('陀螺仪镜头（体感转镜头）').fontSize(13).fontColor('#F0E4C8').layoutWeight(1)
+                Toggle({ type: ToggleType.Switch, isOn: this.gyroOn })
+                  .selectedColor('#C49646')
+                  .onChange((v: boolean) => { this.gyroOn = v; this.padPref('gyro', v ? '1' : '0'); })
+              }.width('100%').height(34)
+              this.StepperRow('陀螺仪灵敏度', this.gyroSensitivity, 100, 1000, 25, '%', 'gyroSensitivity')
+              this.StepperRow('陀螺仪死区', this.gyroDeadzone, 0, 100, 5, '%', 'gyroDeadzone')
+              this.StepperRow('陀螺仪平滑', this.gyroSmoothing, 0, 100, 5, '%', 'gyroSmoothing')
             } else if (this.settingsSection === 10) {
               this.SecTitle('自定义栏')
               Text('每套触控布局内有 1 个基础栏和 20 个自定义栏；每栏分别保存按键位置和组合键。')
                 .fontSize(11).opacity(0.7).fontColor('#C49646').width('100%')
-              this.ChoiceRow('当前栏', 'combo_lane', COMBO_LANE_VALUES)
+              Row({ space: 6 }) {
+                Text('当前栏').fontSize(13).fontColor('#F0E4C8').layoutWeight(1)
+                this.Chip(this.actionBarLabel(this.activeActionBar) + ' ▾', false, () => {
+                  void this.switchActionBar((this.activeActionBar + 1) % ACTION_BAR_SLOTS);
+                })
+              }.width('100%').height(34)
+              Row({ space: 6 }) {
+                TextInput({ text: this.actionBarNames[this.activeActionBar] || '', placeholder: '重命名当前栏（留空=默认）' })
+                  .fontSize(12).height(34).layoutWeight(1)
+                  .onChange((v: string) => { this.setActionBarName(this.activeActionBar, v); })
+              }.width('100%')
+              Flex({ wrap: FlexWrap.Wrap }) {
+                ForEach(ACTION_BAR_IDX, (i: number) => {
+                  this.Chip(this.actionBarLabel(i), this.activeActionBar === i, () => { void this.switchActionBar(i); })
+                }, (i: number) => '' + i)
+              }.width('100%')
               this.ActionRow('重命名当前栏', '说明',
                 'v1 仅提供基础栏；自定义栏 1-20 与重命名后续版本实现。',
                 () => { this.helpKey = this.helpKey === 'act:重命名当前栏' ? '' : 'act:重命名当前栏'; })
               Divider().color('#55C49646')
-              this.SecTitle('组合键（触发键按下时叠加按下输出位）')
+              this.SecTitle('组合键')
+              Text('选好按键并保存，组合键就会自动显示。可在「编辑布局」中移动或隐藏，也可绑定实体手柄。')
+                .fontSize(11).opacity(0.7).fontColor('#C49646').width('100%')
               Text('组合优先于 ZL 引线：A/X/B 绑定组合时该键引线不触发；建议把触发键自身也选入输出位（原键位总会照常发送）。')
                 .fontSize(10).opacity(0.6).fontColor('#F0E4C8').width('100%')
               ForEach(COMBO_IDX, (i: number) => {
@@ -3666,6 +4330,50 @@ struct Index {
   }
 
   // ---- 游戏震动桥（对齐安卓 RiseGameRumbleModule：开启且前台游戏时 16ms 轮询）----
+  private stateTimer: number = -1;
+
+  private stateTick(): void {
+    try { this.gameStateNow = mhrise.gameTouchState(); } catch (e) { /* ignore */ }
+    if (this.radialTouch !== null) this.radialPush();
+    if (this.sceneLayoutOn) this.sceneTick();
+  }
+
+  // scene_layout：按 state 判定场景（村庄 32 → 0；HUNT_HUD|CAN_RUN → 1；LOADING 保持）
+  private sceneOf(state: number, prev: number): number {
+    if ((state & 64) !== 0) return prev;
+    if ((state & 32) !== 0) return 0;
+    return (state & 6) !== 0 ? 1 : prev;
+  }
+
+  private sceneSnapJson(): string {
+    const combos: string[] = [];
+    for (let i = 0; i < 8; i++) combos.push(this.combos[i].bits.join(',') + '|' + this.combos[i].trigger);
+    return this.layoutJson() + '\n' + combos.join(';');
+  }
+
+  private applySceneSnap(raw: string): void {
+    if (raw.length === 0) return;
+    const nl: number = raw.indexOf('\n');
+    if (nl < 0) return;
+    this.layoutPos = this.parseLayout(raw.substring(0, nl));
+    const cs: string[] = raw.substring(nl + 1).split(';');
+    for (let i = 0; i < 8 && i < cs.length; i++) {
+      const parts: string[] = cs[i].split('|');
+      this.combos[i] = { bits: this.parseBits(parts[0] || ''), trigger: parts[1] || '' };
+    }
+  }
+
+  private sceneTick(): void {
+    const next: number = this.sceneOf(this.gameStateNow, this.sceneActive);
+    if (next < 0 || next === this.sceneActive) return;
+    if (this.sceneActive >= 0 && this.sceneActive <= 1) {
+      this.sceneSnap[this.sceneActive] = this.sceneSnapJson();
+      this.padPref(this.sceneActive === 0 ? 'scene_layout_village' : 'scene_layout_quest', this.sceneSnap[this.sceneActive]);
+    }
+    this.sceneActive = next;
+    this.applySceneSnap(this.sceneSnap[next]);
+  }
+
   private rumbleTick(): void {
     let s = '';
     try { s = mhrise.rumbleRead(); } catch (e) { s = ''; }
@@ -3750,6 +4458,7 @@ struct Index {
       const ts = await store.get('toque_stick', '1') as string;
       const fl = await store.get('floating_left_stick', '0') as string;
       const az = await store.get('auto_zr', '0') as string;
+      const ar = await store.get('auto_run_enabled', '0') as string;
       const wl = await store.get('wireLead', '70') as string;
       const sd = await store.get('sprintDistance', '170') as string;
       const cr = await store.get('cancelRadius', '24') as string;
@@ -3770,6 +4479,44 @@ struct Index {
       this.stickTapOn = ts !== '0';
       this.floatingStickOn = fl === '1';
       this.autoZr = az === '1';
+      this.autoRunOn = ar === '1';
+      const lc = await store.get('module_loading_controls', '1') as string;
+      const qt = await store.get('module_quest_touch_a', '1') as string;
+      const ibm = await store.get('item_bar_touch_mode', '0') as string;
+      const ibt = await store.get('item_bar_touch_tap_use', '1') as string;
+      const scl = await store.get('module_scene_layout', '0') as string;
+      this.loadingControlsOn = lc !== '0';
+      this.questTouchAOn = qt !== '0';
+      this.itemBarSwipeMode = ibm === '1' ? '1' : '0';
+      this.itemBarTapUse = ibt !== '0';
+      this.sceneLayoutOn = scl === '1';
+      try {
+        const s0 = await store.get('scene_layout_village', '') as string;
+        const s1 = await store.get('scene_layout_quest', '') as string;
+        this.sceneSnap = [s0, s1];
+      } catch (eSL) { this.sceneSnap = ['', '']; }
+      try {
+        const we = await store.get('wheel_enabled', '0,0,0') as string;
+        const wp = we.split(',');
+        this.wheelEnabled = [wp[0] === '1', wp[1] === '1', wp[2] === '1'];
+        const wcRaw = await store.get('wheel_combo', '') as string;
+        if (wcRaw.length > 0) {
+          const arr = JSON.parse(wcRaw) as number[][];
+          if (Array.isArray(arr) && arr.length === 3) this.wheelCombo = arr;
+        }
+      } catch (eW) { /* keep defaults */ }
+      try {
+        const ab = Number(await store.get('action_bar_active', '0') as string);
+        this.activeActionBar = Number.isNaN(ab) ? 0 : Math.max(0, Math.min(20, Math.round(ab)));
+        const namesRaw = await store.get('action_bar_names', '[]') as string;
+        const arr = JSON.parse(namesRaw) as string[];
+        this.actionBarNames = Array.isArray(arr) ? arr : [];
+      } catch (eAB) { this.actionBarNames = []; }
+      try {
+        const cbRaw = await store.get('module_controller_bindings', '[]') as string;
+        const cb = JSON.parse(cbRaw) as CtlBinding[];
+        this.ctlBindings = Array.isArray(cb) ? cb : [];
+      } catch (eCB) { this.ctlBindings = []; }
       const wln = Number(wl);
       if (!Number.isNaN(wln) && wln >= 0 && wln <= 180) this.wireLead = Math.round(wln);
       const sdn = Number(sd);
@@ -3808,14 +4555,33 @@ struct Index {
       if (!Number.isNaN(gsmNum) && gsmNum >= 0 && gsmNum <= 100) this.gyroSmoothing = Math.round(gsmNum);
       // 组合键：comboN=逗号分隔位号，combo_trigN=触发键标签（空=未挂）
       for (let i = 0; i < 8; i++) {
-        const bs = await store.get('combo' + i, '') as string;
-        const tg = await store.get('combo_trig' + i, '') as string;
+        const curBar: number = this.activeActionBar;
+        const bs = await store.get( curBar === 0 ? ('combo' + i) : ('combo_bar_' + curBar + '_' + i), '') as string;
+        const tg = await store.get( curBar === 0 ? ('combo_trig' + i) : ('combo_trig_bar_' + curBar + '_' + i), '') as string;
         this.combos[i] = { bits: this.parseBits(bs), trigger: tg };
       }
     } catch (e) { /* ignore */ }
   }
 
   // ---- 调试：驱动环境变量（mhr.ini 的 env.NAME=value，runtime 加载驱动前读取）----
+  // 清除 ASTC 缓存（对齐安卓「清除 ASTC 缓存」：删除应用内已编码纹理，下次加载重新编码）。
+  private clearAstcCache(): void {
+    try {
+      const dirs: string[] = [this.cfgDir + '/astc_cache', this.ctx === null ? '' : this.ctx.filesDir + '/astc_cache'];
+      let removed: number = 0;
+      for (const d of dirs) {
+        if (d.length === 0) continue;
+        try {
+          if (fs.accessSync(d)) {
+            const names: string[] = fs.listFileSync(d);
+            for (const n of names) { fs.unlinkSync(d + '/' + n); removed++; }
+          }
+        } catch (e1) { /* ignore */ }
+      }
+      this.status = 'ASTC 缓存已清除 ' + removed + ' 个文件';
+    } catch (e) { /* ignore */ }
+  }
+
   private async loadDebugPrefs(): Promise<void> {
     if (this.ctx === null) return;
     try {
@@ -3834,6 +4600,8 @@ struct Index {
     try {
       const x = Number(mhrise.getIni('hud_x'));
       const y = Number(mhrise.getIni('hud_y'));
+      const o = Number(mhrise.getIni('hud_opacity'));
+      this.hudOpacity = Number.isNaN(o) ? 100 : Math.max(0, Math.min(100, Math.round(o)));
       const s = Number(mhrise.getIni('hud_scale'));
       this.hudX = Number.isNaN(x) ? 0 : Math.round(x);
       this.hudY = Number.isNaN(y) ? 0 : Math.round(y);
@@ -3980,17 +4748,283 @@ struct Index {
     try { mhrise.setTouchEx(id, x, y, st); } catch (e) { /* native not loaded */ }
   }
 
+  // 加载中隐藏常规虚拟键（module_loading_controls）：gameTouchState 的 LOADING 位（64）。
+  @State private gameStateNow: number = 0;
+  private blankTouches: Map<number, BlankTouch> = new Map<number, BlankTouch>();
+  private radialTouch: RadialTouch | null = null;
+  private radialTimer: number = -1;
+  private itemBarTouch: ItemBarTouchState | null = null;
+  private itemBarPending: number[] = [];
+  private itemBarMask: number = 0;
+  private itemBarSending: boolean = false;
+  private itemBarTimer: number = -1;
+  private itemBarBoundsCache: number[] = [];
+  private itemBarBoundsAt: number = 0;
+  private sceneActive: number = -1;   // scene_layout：0 村庄 1 任务 -1 未知
+  private sceneSnap: string[] = ['', ''];  // 两场景的布局+组合键快照（JSON）
+  private blankATimer: number = -1;
+  private blankAHelding: boolean = false;
+  get padVisibleNow(): boolean {
+    if (!this.loadingControlsOn) return true;
+    return (this.gameStateNow & 64) === 0;
+  }
+
+  // ---- 道具栏触摸（item_bar_touch）：Lua 探针写 <cfgDir>/item_touch_bounds.txt，ArkTS 读边界并发送手势 ----
+  private installItemBarProbe(): void {
+    const ctx = this.ctx;
+    if (ctx === null || this.cfgDir.length === 0) return;
+    try {
+      const dst: string = this.cfgDir + '/reframework/autorun/dsh_item_bar_bounds.lua';
+      try { fs.accessSync(dst); return; } catch (e0) { /* not yet */ }
+      try { fs.mkdirSync(this.cfgDir + '/reframework/autorun', true); } catch (e1) { /* exists */ }
+      const bytes: Uint8Array = ctx.resourceManager.getRawFileContentSync('dsh_item_bar_bounds.lua');
+      const ab: ArrayBuffer = new ArrayBuffer(bytes.length);
+      new Uint8Array(ab).set(bytes);
+      const f: fs.File = fs.openSync(dst, fs.OpenMode.CREATE | fs.OpenMode.READ_WRITE | fs.OpenMode.TRUNC);
+      try { fs.writeSync(f.fd, ab); } finally { fs.closeSync(f.fd); }
+    } catch (e) { /* ignore */ }
+  }
+
+  private itemBarBounds(): number[] {
+    const now: number = Date.now();
+    if (this.itemBarBoundsCache.length === 7 && now - this.itemBarBoundsAt < 1500) return this.itemBarBoundsCache;
+    this.itemBarBoundsAt = now;
+    try {
+      const p: string = this.cfgDir + '/item_touch_bounds.txt';
+      const st = fs.statSync(p);
+      if (now - st.mtime * 1000 > 1800 || st.size > 1024) { this.itemBarBoundsCache = []; return []; }
+      const vals: string[] = fs.readTextSync(p).trim().split(/\s+/);
+      if (vals.length !== 7 || vals[0] !== 'v1') { this.itemBarBoundsCache = []; return []; }
+      const out: number[] = [];
+      for (let i = 1; i < 7; i++) {
+        const v: number = Number(vals[i]);
+        if (Number.isNaN(v)) { this.itemBarBoundsCache = []; return []; }
+        out.push(v);
+      }
+      this.itemBarBoundsCache = out;
+      return out;
+    } catch (e) { this.itemBarBoundsCache = []; return []; }
+  }
+
+  private itemBarHits(x: number, y: number): boolean {
+    if (this.surfW <= 0 || this.surfH <= 0) return false;
+    const b: number[] = this.itemBarBounds();
+    if (b.length !== 6 || b[2] <= b[0] || b[3] <= b[1] || b[4] <= 0 || b[5] <= 0) return false;
+    let aspect: number = 16 / 9;
+    if (this.currentValue('aspect_4_3') === '1') aspect = 4 / 3;
+    else if (this.currentValue('aspect_16_10') === '1') aspect = 16 / 10;
+    else if (this.currentValue('aspect_21_9') === '1') aspect = 21 / 9;
+    else if (this.currentValue('aspect_stretch') === '1') aspect = this.surfW / this.surfH;
+    const pictureW: number = Math.min(this.surfW, this.surfH * aspect);
+    const pictureH: number = pictureW / aspect;
+    const left: number = (this.surfW - pictureW) * 0.5;
+    const top: number = (this.surfH - pictureH) * 0.5;
+    const pad: number = 8;
+    if (x < left || x > left + pictureW || y < top || y > top + pictureH) return false;
+    return x >= left + b[0] / b[4] * pictureW - pad && x <= left + b[2] / b[4] * pictureW + pad
+      && y >= top + b[1] / b[5] * pictureH - pad && y <= top + b[3] / b[5] * pictureH + pad;
+  }
+
+  private itemBarDown(id: number, x: number, y: number): boolean {
+    if (this.itemBarTouch !== null) return false;
+    const stepDist: number = Math.max(this.surfH * 0.07, 22);
+    this.itemBarTouch = { id: id, stepX: x, startY: y, stepDist: stepDist, horizontal: false, vertical: false };
+    return true;
+  }
+
+  private itemBarMove(id: number, x: number, y: number): void {
+    const g: ItemBarTouchState | null = this.itemBarTouch;
+    if (g === null || g.id !== id || g.vertical) return;
+    const dx: number = x - g.stepX;
+    if (!g.horizontal) {
+      const dy: number = Math.abs(y - g.startY);
+      if (dy >= g.stepDist && dy > Math.abs(dx)) g.vertical = true;
+      if (g.vertical || Math.abs(dx) < g.stepDist || Math.abs(dx) < dy * 1.35) return;
+      g.horizontal = true;
+    }
+    const steps: number = Math.trunc(Math.abs(dx) / g.stepDist);
+    if (steps === 0) return;
+    g.stepX += (dx < 0 ? -1 : 1) * steps * g.stepDist;
+    const dpad: boolean = this.itemBarSwipeMode === '1';
+    const button: number = dpad ? (dx < 0 ? NPAD_DLEFT : NPAD_DRIGHT)
+      : (dx < 0 ? NPAD_Y : NPAD_A);
+    const dir: number = dx < 0 ? -1 : 1;
+    if (this.itemBarPending.length > 0 && this.itemBarPending[this.itemBarPending.length - 1] !== button) {
+      this.itemBarPending = [];
+    }
+    const maxPending: number = 3;
+    const accepted: number = Math.min(Math.abs(steps), maxPending - this.itemBarPending.length);
+    for (let i = 0; i < accepted; i++) this.itemBarPending.push(dir < 0 ? -1 : 1);
+    this.itemBarSchedule();
+  }
+
+  private itemBarSchedule(): void {
+    if (this.itemBarPending.length === 0 || this.itemBarSending) return;
+    const dpad: boolean = this.itemBarSwipeMode === '1';
+    const dir: number = this.itemBarPending.shift() as number;
+    const button: number = dpad ? (dir < 0 ? NPAD_DLEFT : NPAD_DRIGHT) : (dir < 0 ? NPAD_Y : NPAD_A);
+    this.itemBarSending = true;
+    const bits: number[] = dpad ? [button] : [NPAD_L, button];
+    for (const b of bits) this.pressQuiet(b);
+    if (this.itemBarTimer >= 0) clearTimeout(this.itemBarTimer);
+    this.itemBarTimer = setTimeout(() => {
+      this.itemBarTimer = -1;
+      if (dpad) { this.release(NPAD_DLEFT); this.release(NPAD_DRIGHT); }
+      else { this.release(NPAD_Y); this.release(NPAD_A); }
+      if (!dpad && this.itemBarTouch !== null) this.pressQuiet(NPAD_L);
+      this.itemBarSending = false;
+      if (this.itemBarPending.length > 0) {
+        if (this.itemBarTimer >= 0) clearTimeout(this.itemBarTimer);
+        this.itemBarTimer = setTimeout(() => { this.itemBarTimer = -1; this.itemBarSchedule(); }, 45);
+      } else if (!dpad) {
+        this.release(NPAD_L);
+      }
+    }, 75);
+  }
+
+  private itemBarUp(id: number, x: number, y: number): void {
+    const g: ItemBarTouchState | null = this.itemBarTouch;
+    if (g === null || g.id !== id) return;
+    this.itemBarMove(id, x, y);
+    const tap: boolean = !g.horizontal && !g.vertical;
+    this.itemBarTouch = null;
+    if (!this.itemBarSending) {
+      while (this.itemBarPending.length > 1) this.itemBarPending.pop();
+      if (this.itemBarPending.length === 0) {
+        if (this.itemBarMask !== 0) { this.itemBarMask = 0; this.release(NPAD_L); }
+      }
+    }
+    if (tap && this.itemBarTapUse) {
+      this.pressQuiet(NPAD_Y);
+      if (this.itemBarTimer >= 0) clearTimeout(this.itemBarTimer);
+      this.itemBarTimer = setTimeout(() => { this.release(NPAD_Y); this.itemBarTimer = -1; }, 90);
+    }
+  }
+
+  // ---- 快捷轮盘触摸（radial_item_touch / RiseRadialTouch）----
+  private radialDown(id: number, x: number, y: number): boolean {
+    if (this.radialTouch !== null) return true;
+    let g: number[] = [];
+    try { g = mhrise.radialGeometry(); } catch (e) { return false; }
+    if (g.length < 6) return false;
+    const cx: number = g[0], cy: number = g[1], rx: number = g[2], ry: number = g[3];
+    if (rx <= 0 || ry <= 0) return false;
+    const dx: number = (x - cx) / rx, dy: number = (y - cy) / ry;
+    if (dx * dx + dy * dy > 1) return false;
+    this.radialTouch = {
+      id: id, phase: 1, started: Date.now(), cx: cx, cy: cy, rx: rx, ry: ry,
+      click: Math.round(g[4]) === 1, x: 0, y: 0, selected: false, released: false
+    };
+    return true;
+  }
+
+  private radialMove(id: number, x: number, y: number): void {
+    const r: RadialTouch | null = this.radialTouch;
+    if (r === null || r.id !== id) return;
+    const dx: number = (x - r.cx) / r.rx, dy: number = (y - r.cy) / r.ry;
+    const dist: number = dx * dx + dy * dy;
+    if (!r.click && r.selected && dist < 0.35 * 0.35) return;
+    r.selected = dist >= 0.35 * 0.35;
+    if (!r.selected) { r.x = 0; r.y = 0; return; }
+    const step: number = Math.PI / 4;
+    const ang: number = Math.round(Math.atan2(dy, dx) / step) * step;
+    r.x = Math.cos(ang); r.y = Math.sin(ang);
+  }
+
+  private radialUp(id: number, x: number, y: number): void {
+    const r: RadialTouch | null = this.radialTouch;
+    if (r === null || r.id !== id) return;
+    this.radialMove(id, x, y);
+    if (!r.selected) { this.radialCancel(); return; }
+    r.released = true;
+    r.started = Date.now();
+  }
+
+  private radialPush(): void {
+    const r: RadialTouch | null = this.radialTouch;
+    if (r === null || r.phase === 0) return;
+    const now: number = Date.now();
+    if (r.phase === 1 && r.released && now - r.started >= 100) {
+      r.phase = r.click ? 2 : 3;
+      r.started = now;
+    } else if (r.phase === 2 && now - r.started >= 80) {
+      r.phase = 3;
+      r.started = now;
+    } else if (r.phase === 3 && now - r.started >= 100) {
+      this.radialCancel();
+      return;
+    }
+    // 输出：L 常按；click 型第二相位加 R3；方向走左摇杆（游戏 Y 向上，取反）
+    if (r.phase !== 0) {
+      this.pressQuiet(NPAD_L);
+      if (r.phase === 2) this.pressQuiet(NPAD_RSTICK); else this.release(NPAD_RSTICK);
+      const sx: number = r.phase === 3 ? 0 : r.x;
+      const sy: number = r.phase === 3 ? 0 : r.y;
+      try { mhrise.setStick(0, sx, -sy); } catch (e) { /* ignore */ }
+    }
+  }
+
+  private radialCancel(): void {
+    const r: RadialTouch | null = this.radialTouch;
+    if (r !== null) {
+      this.release(NPAD_L);
+      this.release(NPAD_RSTICK);
+      try { mhrise.setStick(0, this.leftStickDown ? this.stickX : 0, this.leftStickDown ? -this.stickY : 0); } catch (e) { /* ignore */ }
+    }
+    this.radialTouch = null;
+  }
+
+  // 任务中空白区域触发 A（module_quest_touch_a / RiseDshGesture）：轻点或长按空白处发 A。
+  private blankAEnabled(): boolean {
+    if (!this.questTouchAOn) return false;
+    const st: number = this.gameStateNow;
+    const quest: boolean = (st & 6) === 6;   // HUNT_HUD(2) | CAN_RUN(4)
+    const other: boolean = (st & (1 | 16 | 64)) !== 0;  // MENU | ITEM_POUCH | LOADING
+    return !quest || other;
+  }
+
   private onTouchPoint(t: TouchObject, now: number, kind: number): void {
     // kind: 0 down, 1 move, 2 up, 3 cancel
     if (kind === 0) {
+      // 快捷轮盘优先：命中显示中的轮盘图标即接管
+      if (this.radialDown(t.id, t.x, t.y)) return;
+      // 道具栏优先：命中可见道具栏则消费该触点（不送触控通道）
+      if (this.itemBarHits(t.x, t.y) && this.itemBarDown(t.id, t.x, t.y)) return;
       if (!this.camFingerDown(t.id, t.x, t.y, now)) this.sendTouchEx(t.id, t.x, t.y, 1);
+      if (this.blankAEnabled()) this.blankTouches.set(t.id, { x: t.x, y: t.y, t: now, moved: false });
     } else if (kind === 1) {
+      if (this.radialTouch !== null && this.radialTouch.id === t.id) { this.radialMove(t.id, t.x, t.y); this.radialPush(); return; }
+      if (this.itemBarTouch !== null && this.itemBarTouch.id === t.id) { this.itemBarMove(t.id, t.x, t.y); return; }
       const f: CameraFinger | undefined = this.camFingers.get(t.id);
       if (f !== undefined) this.camSwipeMove(f, t.x, t.y, now);
       else this.sendTouchEx(t.id, t.x, t.y, 3);
+      const bt: BlankTouch | undefined = this.blankTouches.get(t.id);
+      if (bt !== undefined) {
+        if (Math.hypot(t.x - bt.x, t.y - bt.y) > 14) bt.moved = true;
+      }
     } else {
+      if (this.radialTouch !== null && this.radialTouch.id === t.id) {
+        if (kind === 3) this.radialCancel();
+        else { this.radialUp(t.id, t.x, t.y); this.radialPush(); }
+        return;
+      }
+      if (this.itemBarTouch !== null && this.itemBarTouch.id === t.id) {
+        if (kind === 3) { this.itemBarTouch = null; this.release(NPAD_L); this.release(NPAD_A); this.release(NPAD_Y); }
+        else this.itemBarUp(t.id, t.x, t.y);
+        return;
+      }
       if (this.camFingers.delete(t.id)) this.camFingerUp();
       else this.sendTouchEx(t.id, t.x, t.y, kind === 3 ? 2 : 0);
+      const bt: BlankTouch | undefined = this.blankTouches.get(t.id);
+      if (bt !== undefined) {
+        this.blankTouches.delete(t.id);
+        if (kind === 2 && !bt.moved && this.blankAEnabled() && now - bt.t < 1000) {
+          // 轻点：短促按 A（90ms 脉冲）
+          this.pressQuiet(NPAD_A);
+          if (this.blankATimer >= 0) clearTimeout(this.blankATimer);
+          this.blankATimer = setTimeout(() => { this.release(NPAD_A); this.blankATimer = -1; }, 90);
+        }
+      }
     }
   }
 
@@ -4000,6 +5034,12 @@ struct Index {
       if (t.v === v) return t.label;
     }
     return v.length > 0 ? v : '默认';
+  }
+
+  private padStatusText(): string {
+    try {
+      return mhrise.gamepadStatus() === 1 ? '外部手柄监听已就绪（已连接时自动隐藏触控按键）' : '当前未连接手柄。';
+    } catch (e) { return '当前未连接手柄。'; }
   }
 
   loadMapping(): void {
@@ -4092,7 +5132,7 @@ struct Index {
     if (this.ctx === null) return;
     try {
       const store = await preferences.getPreferences(this.ctx, 'controles');
-      const raw = await store.get('layout', '') as string;
+      const raw = await store.get(this.activeActionBar === 0 ? 'layout' : ('layout_bar_' + this.activeActionBar), '') as string;
       this.layoutPos = this.parseLayout(raw);
     } catch (e) { /* ignore */ }
   }
@@ -4284,6 +5324,12 @@ struct Index {
     names.sort();
     this.modNames = names;
     this.scanCheats();
+    try {
+      const mv = Number(mhrise.getIni('mod_ui_opacity'));
+      this.modUiOpacity = Number.isNaN(mv) || mv <= 0 ? 94 : Math.max(30, Math.min(100, Math.round(mv)));
+      mhrise.setModUiOpacity(this.modUiOpacity);
+      try { this.modUiHotkey = mhrise.getIni('mod_ui_hotkey'); } catch (eH) { this.modUiHotkey = ''; }
+    } catch (e0) { /* ignore */ }
   }
 
   modEnabled(name: string): boolean {
@@ -4382,6 +5428,7 @@ struct Index {
     } catch (e) { /* no save dir yet */ }
     this.saveFiles = names;
     this.saveSizes = sizes;
+    try { this.steamIdText = mhrise.getIni('steam_id'); } catch (eS) { this.steamIdText = ''; }
     const bs: string[] = [];
     try {
       for (const n of fs.listFileSync(this.backupRoot())) bs.push(n);
@@ -4691,6 +5738,806 @@ struct Index {
     }
   }
 
+  // ---- 存档转换 SaveConvert 接线（对齐 Android SaveFiles.java；算法见 utils/SaveConvert.ets）----
+  private saveConvertReady(): void {
+    try {
+      if (this.ctx === null) return;
+      const bytes: Uint8Array = this.ctx.resourceManager.getRawFileContentSync('citrus_curves.bin');
+      SaveConvert.initCitrus(bytes);
+      let curve: number = -1;
+      try { curve = Number(mhrise.getIni('steam_curve')); } catch (eC) { curve = -1; }
+      SaveConvert.setSteamCurve(Number.isNaN(curve) ? -1 : Math.round(curve));
+    } catch (e) { /* citrus 缺失时 Steam 导出为明文 */ }
+  }
+
+  private saveDirMap(): Map<string, Uint8Array> {
+    const out: Map<string, Uint8Array> = new Map<string, Uint8Array>();
+    try {
+      for (const n of fs.listFileSync(this.saveDir())) {
+        const p: string = this.saveDir() + '/' + n;
+        try {
+          if (!fs.statSync(p).isDirectory()) out.set(n, zipReadFile(p));
+        } catch (e0) { /* skip */ }
+      }
+    } catch (e) { /* no dir */ }
+    return out;
+  }
+
+  private listTree(dir: string, rel: string, out: string[]): void {
+    let names: string[] = [];
+    try { names = fs.listFileSync(dir); } catch (e) { return; }
+    for (const n of names) {
+      const p: string = dir + '/' + n;
+      const r: string = rel.length === 0 ? n : rel + '/' + n;
+      try {
+        if (fs.statSync(p).isDirectory()) this.listTree(p, r, out);
+        else out.push(r);
+      } catch (e0) { /* skip */ }
+    }
+  }
+
+  private dirMap(dir: string): Map<string, Uint8Array> {
+    const out: Map<string, Uint8Array> = new Map<string, Uint8Array>();
+    const files: string[] = [];
+    this.listTree(dir, '', files);
+    for (const r of files) {
+      try { out.set(r, zipReadFile(dir + '/' + r)); } catch (e) { /* skip */ }
+    }
+    return out;
+  }
+
+  private async pickZipMap(): Promise<Map<string, Uint8Array> | null> {
+    const ctx = this.ctx;
+    if (ctx === null) return null;
+    const opt = new picker.DocumentSelectOptions();
+    opt.maxSelectNumber = 1;
+    opt.selectMode = picker.DocumentSelectMode.FILE;
+    opt.fileSuffixFilters = ['存档 ZIP|.zip'];
+    const uris: string[] = await new picker.DocumentViewPicker(ctx).select(opt);
+    if (uris.length === 0) return null;
+    const tmp: string = this.workDir('saveconv');
+    const zip: string = tmp + '/in.zip';
+    const dest: string = tmp + '/x';
+    this.copyUriToFile(uris[0], zip);
+    this.clearDir(dest);
+    try { fs.mkdirSync(dest, true); } catch (e0) { /* exists */ }
+    try {
+      await zlib.decompressFile(zip, dest);
+    } catch (e1) {
+      this.clearDir(dest);
+      try { fs.mkdirSync(dest, true); } catch (e2) { /* exists */ }
+      zipExtractStore(zip, dest, false);
+    }
+    return this.dirMap(dest);
+  }
+
+  // 支持前缀（win64_save/）的 store ZIP 写出（zlib 失败的兜底）。
+  private zipWriteStoreTree(srcDir: string, outPath: string, prefix: string): number {
+    const files: string[] = [];
+    this.listTree(srcDir, '', files);
+    if (files.length === 0) throw new Error('源目录没有可打包文件: ' + srcDir);
+    files.sort();
+    const fd: fs.File = fs.openSync(outPath, fs.OpenMode.CREATE | fs.OpenMode.READ_WRITE | fs.OpenMode.TRUNC);
+    try {
+      const central: number[] = [];
+      let offset: number = 0;
+      let count: number = 0;
+      for (const rel of files) {
+        const p: string = srcDir + '/' + rel;
+        const size: number = fs.statSync(p).size;
+        const crc: number = zipFileCrc(p);
+        const nameBytes: Uint8Array = zipUtf8(prefix + rel);
+        const head: number[] = [];
+        zipPush(head, zipU32(0x04034B50));
+        zipPush(head, zipU16(20)); zipPush(head, zipU16(0x0800)); zipPush(head, zipU16(0)); zipPush(head, zipU16(0));
+        zipPush(head, zipU16(0)); zipPush(head, zipU32(crc)); zipPush(head, zipU32(size)); zipPush(head, zipU32(size));
+        zipPush(head, zipU16(nameBytes.length)); zipPush(head, zipU16(0));
+        for (let i = 0; i < nameBytes.length; i++) head.push(nameBytes[i]);
+        zipWriteBytes(fd.fd, head);
+        zipWriteFileData(fd.fd, p);
+        const rec: number[] = [];
+        zipPush(rec, zipU32(0x02014B50)); zipPush(rec, zipU16(20)); zipPush(rec, zipU16(20)); zipPush(rec, zipU16(0x0800));
+        zipPush(rec, zipU16(0)); zipPush(rec, zipU16(0)); zipPush(rec, zipU16(0)); zipPush(rec, zipU32(crc));
+        zipPush(rec, zipU32(size)); zipPush(rec, zipU32(size)); zipPush(rec, zipU16(nameBytes.length));
+        zipPush(rec, zipU16(0)); zipPush(rec, zipU16(0)); zipPush(rec, zipU16(0)); zipPush(rec, zipU16(0));
+        zipPush(rec, zipU32(0)); zipPush(rec, zipU32(offset));
+        for (let i = 0; i < nameBytes.length; i++) rec.push(nameBytes[i]);
+        zipPush(central, rec);
+        offset += 30 + nameBytes.length + size;
+        count++;
+      }
+      const cdOffset: number = offset;
+      zipWriteBytes(fd.fd, central);
+      const end: number[] = [];
+      zipPush(end, zipU32(0x06054B50)); zipPush(end, zipU16(0)); zipPush(end, zipU16(0));
+      zipPush(end, zipU16(count)); zipPush(end, zipU16(count)); zipPush(end, zipU32(central.length));
+      zipPush(end, zipU32(cdOffset)); zipPush(end, zipU16(0));
+      zipWriteBytes(fd.fd, end);
+      return count;
+    } finally {
+      fs.closeSync(fd.fd);
+    }
+  }
+
+  private async writeMapZip(prefix: string, baseName: string, files: Map<string, Uint8Array>): Promise<string> {
+    const ctx = this.ctx;
+    if (ctx === null) return '';
+    const tmp: string = this.workDir('saveconv');
+    const stage: string = tmp + '/out';
+    this.clearDir(stage);
+    try { fs.mkdirSync(stage, true); } catch (e) { /* exists */ }
+    let n: number = 0;
+    const names: string[] = Array.from(files.keys());
+    for (const k of names) {
+      const v: Uint8Array | undefined = files.get(k);
+      if (v === undefined) continue;
+      const name: string = k.substring(k.lastIndexOf('/') + 1);
+      const dst: string = stage + '/' + name;
+      const ab: ArrayBuffer = new ArrayBuffer(v.length);
+      new Uint8Array(ab).set(v);
+      const f: fs.File = fs.openSync(dst, fs.OpenMode.CREATE | fs.OpenMode.READ_WRITE | fs.OpenMode.TRUNC);
+      try { fs.writeSync(f.fd, ab); } finally { fs.closeSync(f.fd); }
+      n++;
+    }
+    if (n === 0) throw new Error('转换结果为空');
+    const zipPath: string = tmp + '/' + baseName;
+    let via: string = 'zlib';
+    try {
+      await zlib.compressFile(stage, zipPath, { level: zlib.CompressLevel.COMPRESS_LEVEL_DEFAULT_COMPRESSION });
+    } catch (e2) {
+      via = 'store';
+      try { fs.unlinkSync(zipPath); } catch (e3) { /* none */ }
+      this.zipWriteStoreTree(stage, zipPath, prefix);
+    }
+    // zlib 打包时目录内容以 stage 为根，这里再按 prefix 包一层：重新写 stage2 更适合。
+    try {
+      const opt = new picker.DocumentSaveOptions();
+      opt.newFileNames = [baseName];
+      opt.fileSuffixChoices = ['存档压缩包|.zip'];
+      const uris: string[] = await new picker.DocumentViewPicker(ctx).save(opt);
+      if (uris.length > 0) {
+        this.copyFileToUri(zipPath, uris[0]);
+        try { fs.unlinkSync(zipPath); } catch (e4) { /* keep */ }
+        return uris[0];
+      }
+    } catch (e5) { /* 保留沙箱文件 */ }
+    return zipPath;
+  }
+
+  async identifySteamAccount(): Promise<void> {
+    if (this.busy) return;
+    this.busy = true;
+    this.saveMsg = '正在读取 Steam 存档...';
+    try {
+      this.saveConvertReady();
+      const files = await this.pickZipMap();
+      if (files === null) { this.saveMsg = '已取消'; return; }
+      const id: string = SaveConvert.steamIdFromSave(files);
+      if (id.length === 0) { this.saveMsg = '未能从该存档识别 Steam 账户'; return; }
+      mhrise.setIni('steam_id', id);
+      this.steamIdText = id;
+      this.saveMsg = '已识别 Steam 账户: ' + id;
+    } catch (e) {
+      this.saveMsg = '识别失败: ' + this.err(e as Error);
+    } finally {
+      this.busy = false;
+    }
+  }
+
+  async exportSteamSave(): Promise<void> {
+    if (this.busy) return;
+    if (this.cfgDir.length === 0) { this.saveMsg = '请先选择数据文件夹'; return; }
+    this.busy = true;
+    this.saveMsg = '正在转换为 Steam 存档...';
+    try {
+      this.saveConvertReady();
+      const files = this.saveDirMap();
+      if (files.size === 0) throw new Error('存档目录没有文件');
+      let sid: string = '';
+      try { sid = mhrise.getIni('steam_id'); } catch (e0) { sid = ''; }
+      const out: Map<string, Uint8Array> = SaveConvert.switchToSteam(files, sid);
+      // zlib 打包不支持 prefix：用自带的 store 写出（win64_save/ 前缀）
+      const tmp: string = this.workDir('saveconv');
+      const stage: string = tmp + '/out';
+      this.clearDir(stage);
+      try { fs.mkdirSync(stage, true); } catch (e1) { /* exists */ }
+      const keys: string[] = Array.from(out.keys());
+      for (const k of keys) {
+        const v: Uint8Array | undefined = out.get(k);
+        if (v === undefined) continue;
+        const ab: ArrayBuffer = new ArrayBuffer(v.length);
+        new Uint8Array(ab).set(v);
+        const f: fs.File = fs.openSync(stage + '/' + k, fs.OpenMode.CREATE | fs.OpenMode.READ_WRITE | fs.OpenMode.TRUNC);
+        try { fs.writeSync(f.fd, ab); } finally { fs.closeSync(f.fd); }
+      }
+      const zipName: string = 'MHRise-Steam-' + this.stampNow() + '.zip';
+      const zipPath: string = tmp + '/' + zipName;
+      this.zipWriteStoreTree(stage, zipPath, 'win64_save/');
+      let where: string = zipPath;
+      try {
+        const opt = new picker.DocumentSaveOptions();
+        opt.newFileNames = [zipName];
+        opt.fileSuffixChoices = ['存档压缩包|.zip'];
+        const ctxP = this.ctx;
+        if (ctxP !== null) {
+          const uris: string[] = await new picker.DocumentViewPicker(ctxP).save(opt);
+          if (uris.length > 0) {
+            this.copyFileToUri(zipPath, uris[0]);
+            where = uris[0];
+          }
+        }
+      } catch (e2) { /* 保留沙箱文件 */ }
+      this.saveMsg = '已导出 Steam 存档' + (sid.length === 0 ? '（未识别账户，明文）' : '') + ': ' + where;
+    } catch (e) {
+      this.saveMsg = '导出失败: ' + this.err(e as Error);
+    } finally {
+      this.busy = false;
+    }
+  }
+
+  async convertSaveZip(): Promise<void> {
+    if (this.busy) return;
+    this.busy = true;
+    this.saveMsg = '正在转换存档...';
+    try {
+      this.saveConvertReady();
+      const files = await this.pickZipMap();
+      if (files === null) { this.saveMsg = '已取消'; return; }
+      const sid: string = SaveConvert.steamIdFromSave(files);
+      let out: Map<string, Uint8Array>;
+      let msg: string;
+      if (sid.length > 0) {
+        out = SaveConvert.steamToSwitch(files);
+        msg = '已转换为 Switch 存档';
+      } else {
+        let sidCur: string = '';
+        try { sidCur = mhrise.getIni('steam_id'); } catch (e0) { sidCur = ''; }
+        out = SaveConvert.switchToSteam(files, sidCur);
+        msg = '已转换为 Steam 存档' + (sidCur.length === 0 ? '（未识别账户，明文）' : '');
+      }
+      const tmp: string = this.workDir('saveconv');
+      const stage: string = tmp + '/out';
+      this.clearDir(stage);
+      try { fs.mkdirSync(stage, true); } catch (e1) { /* exists */ }
+      const keys: string[] = Array.from(out.keys());
+      for (const k of keys) {
+        const v: Uint8Array | undefined = out.get(k);
+        if (v === undefined) continue;
+        const ab: ArrayBuffer = new ArrayBuffer(v.length);
+        new Uint8Array(ab).set(v);
+        const f: fs.File = fs.openSync(stage + '/' + k, fs.OpenMode.CREATE | fs.OpenMode.READ_WRITE | fs.OpenMode.TRUNC);
+        try { fs.writeSync(f.fd, ab); } finally { fs.closeSync(f.fd); }
+      }
+      const zipName: string = 'MHRise-converted-' + this.stampNow() + '.zip';
+      const zipPath: string = tmp + '/' + zipName;
+      this.zipWriteStoreTree(stage, zipPath, sid.length > 0 ? '' : 'win64_save/');
+      let where: string = zipPath;
+      try {
+        const opt = new picker.DocumentSaveOptions();
+        opt.newFileNames = [zipName];
+        opt.fileSuffixChoices = ['存档压缩包|.zip'];
+        const ctxP = this.ctx;
+        if (ctxP !== null) {
+          const uris: string[] = await new picker.DocumentViewPicker(ctxP).save(opt);
+          if (uris.length > 0) {
+            this.copyFileToUri(zipPath, uris[0]);
+            where = uris[0];
+          }
+        }
+      } catch (e2) { /* 保留沙箱文件 */ }
+      this.saveMsg = msg + ': ' + where;
+    } catch (e) {
+      this.saveMsg = '转换失败: ' + this.err(e as Error);
+    } finally {
+      this.busy = false;
+    }
+  }
+
+  // ---- 着色器包（对齐 Android SettingsMenu.shaderPack：runtime 程序读 <data>/rise_shaders.pack）----
+  private shaderPackPath(): string {
+    return this.cfgDir + '/rise_shaders.pack';
+  }
+
+  refreshShaderPack(): void {
+    try {
+      const p: string = this.shaderPackPath();
+      let ok: boolean = false;
+      try { ok = fs.statSync(p).isFile(); } catch (e0) { ok = false; }
+      if (!ok) { this.shaderPackMsg = '尚无着色器包。可扫描当前游戏与 DLC 生成，或在下方导入。'; return; }
+      const sz: number = fs.statSync(p).size;
+      this.shaderPackMsg = '着色器包：' + (sz / 1048576).toFixed(1) + ' MB';
+    } catch (e) { this.shaderPackMsg = '尚无着色器包。'; }
+  }
+
+  private isRspkFile(path: string): boolean {
+    try {
+      const head: Uint8Array = zipReadFile(path);
+      if (head.length < 4) return false;
+      return head[0] === 0x52 && head[1] === 0x53 && head[2] === 0x50 && head[3] === 0x4B;   // "RSPK"
+    } catch (e) { return false; }
+  }
+
+  async importShaderPack(): Promise<void> {
+    const ctx = this.ctx;
+    if (ctx === null || this.busy) return;
+    if (this.cfgDir.length === 0) { this.shaderPackMsg = '请先选择游戏数据目录'; return; }
+    this.busy = true;
+    this.shaderPackMsg = '正在导入着色器包...';
+    try {
+      const opt = new picker.DocumentSelectOptions();
+      opt.maxSelectNumber = 1;
+      opt.selectMode = picker.DocumentSelectMode.FILE;
+      opt.fileSuffixFilters = ['着色器包|.pack,.zip'];
+      const uris: string[] = await new picker.DocumentViewPicker(ctx).select(opt);
+      if (uris.length === 0) { this.shaderPackMsg = '已取消'; return; }
+      const tmp: string = this.workDir('shaderpack');
+      const picked: string = tmp + '/picked';
+      this.copyUriToFile(uris[0], picked);
+      let src: string = '';
+      if (this.isRspkFile(picked)) {
+        src = picked;
+      } else {
+        // .zip：解压后找 rise_shaders.pack / *.pack
+        const dest: string = tmp + '/x';
+        this.clearDir(dest);
+        try { fs.mkdirSync(dest, true); } catch (e0) { /* exists */ }
+        try { await zlib.decompressFile(picked, dest); }
+        catch (e1) { this.clearDir(dest); try { fs.mkdirSync(dest, true); } catch (e2) { /* exists */ } zipExtractStore(picked, dest, false); }
+        const names: string[] = [];
+        this.listTree(dest, '', names);
+        for (const n of names) {
+          const base: string = n.substring(n.lastIndexOf('/') + 1);
+          if (base === 'rise_shaders.pack' || base.toLowerCase().endsWith('.pack')) {
+            const cand: string = dest + '/' + n;
+            if (this.isRspkFile(cand)) { src = cand; break; }
+          }
+        }
+      }
+      if (src.length === 0) throw new Error('ZIP 里没有有效的 rise_shaders.pack');
+      fs.copyFileSync(src, this.shaderPackPath());
+      this.shaderPackMsg = '已导入着色器包，重启游戏后生效。';
+    } catch (e) {
+      this.shaderPackMsg = '导入失败: ' + this.err(e as Error);
+    } finally {
+      this.busy = false;
+    }
+  }
+
+  async exportShaderPack(): Promise<void> {
+    const ctx = this.ctx;
+    if (ctx === null || this.busy) return;
+    if (this.cfgDir.length === 0) { this.shaderPackMsg = '请先选择游戏数据目录'; return; }
+    this.busy = true;
+    try {
+      if (!fs.statSync(this.shaderPackPath()).isFile()) { this.shaderPackMsg = '没有可导出的着色器包'; return; }
+      const tmp: string = this.workDir('shaderpack');
+      const stage: string = tmp + '/out';
+      this.clearDir(stage);
+      try { fs.mkdirSync(stage, true); } catch (e0) { /* exists */ }
+      fs.copyFileSync(this.shaderPackPath(), stage + '/rise_shaders.pack');
+      const zipName: string = 'MHRise-shaders-' + this.stampNow() + '.zip';
+      const zipPath: string = tmp + '/' + zipName;
+      let via: string = 'zlib';
+      try { await zlib.compressFile(stage, zipPath, { level: zlib.CompressLevel.COMPRESS_LEVEL_DEFAULT_COMPRESSION }); }
+      catch (e1) { via = 'store'; try { fs.unlinkSync(zipPath); } catch (e2) { /* none */ } zipWriteStore(stage, zipPath); }
+      let where: string = zipPath;
+      try {
+        const opt = new picker.DocumentSaveOptions();
+        opt.newFileNames = [zipName];
+        opt.fileSuffixChoices = ['着色器包|.zip'];
+        const uris: string[] = await new picker.DocumentViewPicker(ctx).save(opt);
+        if (uris.length > 0) { this.copyFileToUri(zipPath, uris[0]); where = uris[0]; }
+      } catch (e3) { /* 保留沙箱文件 */ }
+      this.shaderPackMsg = '已导出着色器包（' + via + '）: ' + where;
+    } catch (e) {
+      this.shaderPackMsg = '导出失败: ' + this.err(e as Error);
+    } finally {
+      this.busy = false;
+    }
+  }
+
+  clearShaderCache(): void {
+    let removed: number = 0;
+    const dirs: string[] = [this.cfgDir + '/shader_cache', this.cfgDir];
+    const names: string[] = ['spirv.bin', 'pipelines_estado.bin', 'pipelines_recent.bin'];
+    for (const d of dirs) {
+      for (const n of names) {
+        const p: string = d + '/' + n;
+        try { if (fs.statSync(p).isFile()) { fs.unlinkSync(p); removed++; } } catch (e) { /* none */ }
+      }
+    }
+    this.shaderPackMsg = removed > 0 ? ('已清除 SPIR-V 缓存 ' + removed + ' 个文件，重启后生效。') : '没有可清除的缓存。';
+  }
+
+  removeShaderPack(): void {
+    let removed: number = 0;
+    const targets: string[] = [this.shaderPackPath(), this.cfgDir + '/spirv_warm.done'];
+    for (const t of targets) {
+      try { if (fs.statSync(t).isFile()) { fs.unlinkSync(t); removed++; } } catch (e) { /* none */ }
+    }
+    this.shaderPackMsg = removed > 0 ? '已移除着色器包与预热标记。' : '没有可移除的着色器包。';
+  }
+
+  // ---- 自定义任务 QuestPacks（对齐 Android QuestPacks.java：<data>/quests/<包>/...）----
+  private questsDir(): string {
+    return this.cfgDir + '/quests';
+  }
+
+  private qCleanName(raw: string): string {
+    let out: string = '';
+    let inTag: boolean = false;
+    for (let i = 0; i < raw.length; i++) {
+      const ch: string = raw.charAt(i);
+      if (ch === '<') { inTag = true; continue; }
+      if (ch === '>') { inTag = false; continue; }
+      if (!inTag) out += ch;
+    }
+    return out.trim();
+  }
+
+  private qJsonKind(j: Record<string, Object>): number {
+    const hasId: boolean = j['QuestID'] !== undefined;
+    const hasBody: boolean = j['QuestData'] !== undefined || j['QuestText'] !== undefined;
+    if (hasId && hasBody) return 1;
+    const st = j['Setters'];
+    if (j['Map'] !== undefined && st !== undefined && Array.isArray(st)) return 2;
+    return 0;
+  }
+
+  private qQuestName(j: Record<string, Object>, id: number): string {
+    try {
+      const text = j['QuestText'];
+      if (text !== undefined && text !== null) {
+        const t = text as Record<string, Object>;
+        const info = t['QuestInfo'];
+        if (info !== undefined && info !== null && Array.isArray(info)) {
+          const arr = info as Object[];
+          let any: string = '';
+          for (let i = 0; i < arr.length; i++) {
+            const o = arr[i] as Record<string, Object>;
+            const nm = o['Name'];
+            const lang = o['Language'];
+            if (nm === undefined || nm === null) continue;
+            const n: string = this.qCleanName(String(nm));
+            if (n.length === 0) continue;
+            if (lang !== undefined && String(lang).toLowerCase() === 'eng') return n;
+            if (any.length === 0) any = n;
+          }
+          if (any.length > 0) return any;
+        }
+      }
+    } catch (e) { /* ignore */ }
+    return 'Quest ' + id;
+  }
+
+  refreshQuests(): void {
+    try {
+      const list: QuestPackInfo[] = [];
+      const root: string = this.questsDir();
+      let dirs: string[] = [];
+      try { dirs = fs.listFileSync(root); } catch (e) { dirs = []; }
+      for (const d of dirs) {
+        const p: string = root + '/' + d;
+        let isDir: boolean = false;
+        try { isDir = fs.statSync(p).isDirectory(); } catch (e0) { isDir = false; }
+        if (!isDir || d.startsWith('.')) continue;
+        const on: boolean = !d.startsWith('#');
+        const name: string = on ? d : d.substring(1);
+        const quests: QuestInfo[] = [];
+        let spawns: number = 0;
+        try {
+          const sp: string = p + '/spawn/stage';
+          for (const sf of fs.listFileSync(sp)) {
+            if (sf.toLowerCase().endsWith('.json')) spawns++;
+          }
+        } catch (e1) { /* none */ }
+        let files: string[] = [];
+        try { files = fs.listFileSync(p); } catch (e2) { files = []; }
+        for (const f of files) {
+          const fp: string = p + '/' + f;
+          let isFile: boolean = false;
+          try { isFile = fs.statSync(fp).isFile(); } catch (e3) { isFile = false; }
+          if (!isFile) continue;
+          const low: string = f.toLowerCase();
+          let qon: boolean = false;
+          if (low.endsWith('.json')) qon = true;
+          else if (low.endsWith('.json.off')) qon = false;
+          else continue;
+          try {
+            const j = JSON.parse(fs.readTextSync(fp)) as Record<string, Object>;
+            if (this.qJsonKind(j) !== 1) continue;
+            const idv = j['QuestID'];
+            const id: number = idv === undefined || idv === null ? 0 : Number(idv);
+            quests.push({ file: f, id: id, name: this.qQuestName(j, id), on: qon });
+          } catch (e4) { /* skip bad json */ }
+        }
+        quests.sort((a: QuestInfo, b: QuestInfo) => a.id - b.id);
+        list.push({ dir: d, name: name, on: on, quests: quests, spawns: spawns });
+      }
+      list.sort((a: QuestPackInfo, b: QuestPackInfo) => a.name.toLowerCase() < b.name.toLowerCase() ? -1 : 1);
+      this.questPacks = list;
+    } catch (e) { this.questPacks = []; }
+  }
+
+  questTogglePack(dirName: string): void {
+    const root: string = this.questsDir();
+    const onNow: boolean = !dirName.startsWith('#');
+    const base: string = onNow ? dirName : dirName.substring(1);
+    const dstName: string = onNow ? ('#' + base) : base;
+    try {
+      fs.renameSync(root + '/' + dirName, root + '/' + dstName);
+    } catch (e) { this.questMsg = '无法重命名 ' + base; }
+    this.refreshQuests();
+  }
+
+  questToggleQuest(packDir: string, file: string): void {
+    const root: string = this.questsDir() + '/' + packDir;
+    const isOff: boolean = file.toLowerCase().endsWith('.off');
+    const dstName: string = isOff ? file.substring(0, file.length - 4) : (file + '.off');
+    try {
+      fs.renameSync(root + '/' + file, root + '/' + dstName);
+    } catch (e) { this.questMsg = '无法重命名 ' + file; }
+    this.refreshQuests();
+  }
+
+  private removeTree(path: string): void {
+    let isDir: boolean = false;
+    try { isDir = fs.statSync(path).isDirectory(); } catch (e) { return; }
+    if (isDir) {
+      let kids: string[] = [];
+      try { kids = fs.listFileSync(path); } catch (e0) { kids = []; }
+      for (const k of kids) this.removeTree(path + '/' + k);
+      try { fs.rmdirSync(path); } catch (e1) { /* ignore */ }
+    } else {
+      try { fs.unlinkSync(path); } catch (e2) { /* ignore */ }
+    }
+  }
+
+  questDeletePack(name: string): void {
+    try {
+      const root: string = this.questsDir();
+      for (const d of fs.listFileSync(root)) {
+        const base: string = d.startsWith('#') ? d.substring(1) : d;
+        if (base === name) this.removeTree(root + '/' + d);
+      }
+      this.questMsg = '已移除任务包 ' + name;
+    } catch (e) { this.questMsg = '移除失败'; }
+    this.refreshQuests();
+  }
+
+  async importQuestZip(): Promise<void> {
+    const ctx = this.ctx;
+    if (ctx === null || this.busy) return;
+    if (this.cfgDir.length === 0) { this.questMsg = '请先选择游戏数据目录'; return; }
+    this.busy = true;
+    this.questMsg = '正在导入任务包...';
+    try {
+      const opt = new picker.DocumentSelectOptions();
+      opt.maxSelectNumber = 1;
+      opt.selectMode = picker.DocumentSelectMode.FILE;
+      opt.fileSuffixFilters = ['任务包 ZIP|.zip'];
+      const uris: string[] = await new picker.DocumentViewPicker(ctx).select(opt);
+      if (uris.length === 0) { this.questMsg = '已取消'; return; }
+      const tmp: string = this.workDir('quests');
+      const zip: string = tmp + '/in.zip';
+      const dest: string = tmp + '/x';
+      this.copyUriToFile(uris[0], zip);
+      this.clearDir(dest);
+      try { fs.mkdirSync(dest, true); } catch (e0) { /* exists */ }
+      try { await zlib.decompressFile(zip, dest); }
+      catch (e1) { this.clearDir(dest); try { fs.mkdirSync(dest, true); } catch (e2) { /* exists */ } zipExtractStore(zip, dest, false); }
+      let pack: string = 'quests-' + this.stampNow();
+      try {
+        const p: string = new fileUri.FileUri(uris[0]).path;
+        let b: string = p.split('\\').join('/');
+        b = b.substring(b.lastIndexOf('/') + 1);
+        if (b.toLowerCase().endsWith('.zip')) b = b.substring(0, b.length - 4);
+        if (b.length > 0) pack = b;
+      } catch (e3) { /* keep default */ }
+      const target: string = this.questsDir() + '/' + pack;
+      let created: number = 0;
+      const files: string[] = [];
+      this.listTree(dest, '', files);
+      for (const rel of files) {
+        const low: string = rel.toLowerCase();
+        if (!low.endsWith('.json')) continue;
+        try {
+          const fp: string = dest + '/' + rel;
+          const j = JSON.parse(fs.readTextSync(fp)) as Record<string, Object>;
+          const kind: number = this.qJsonKind(j);
+          const baseName: string = rel.substring(rel.lastIndexOf('/') + 1);
+          let outPath: string = '';
+          if (kind === 1) outPath = target + '/' + baseName;
+          else if (kind === 2) outPath = target + '/spawn/stage/' + baseName;
+          else if (baseName === 'quest_icon_mappings.json') outPath = target + '/data/' + baseName;
+          else continue;
+          const nd: string = outPath.substring(0, outPath.lastIndexOf('/'));
+          try { fs.mkdirSync(nd, true); } catch (e4) { /* exists */ }
+          fs.copyFileSync(fp, outPath);
+          created++;
+        } catch (e5) { /* skip bad */ }
+      }
+      if (created === 0) throw new Error('ZIP 中没有可识别的任务 JSON');
+      this.questMsg = '已导入任务包 ' + pack + '（' + created + ' 个文件）';
+      this.refreshQuests();
+    } catch (e) {
+      this.questMsg = '导入失败: ' + this.err(e as Error);
+    } finally {
+      this.busy = false;
+    }
+  }
+
+  private flagOn(key: string): boolean {
+    for (const f of this.flagItems) {
+      if (f.key === key) return f.on;
+    }
+    return false;
+  }
+
+  // 问题报告（对齐 Android BugReport.save：把数据目录的 log/ini/抓帧 打包成 zip）。
+  async saveBugReport(): Promise<void> {
+    const ctx = this.ctx;
+    if (ctx === null || this.busy) return;
+    this.busy = true;
+    this.debugMsg = '正在打包报告...';
+    try {
+      const tmp: string = this.workDir('bugreport');
+      const stage: string = tmp + '/r';
+      this.clearDir(stage);
+      try { fs.mkdirSync(stage, true); } catch (e0) { /* exists */ }
+      let n: number = 0;
+      const names: string[] = ['log.txt', 'mhr.ini', 'game_settings.txt', 'rutas.txt', 'integer_textures.txt', 'log_prev.txt'];
+      for (const nm of names) {
+        const src: string = this.cfgDir + '/' + nm;
+        try {
+          if (fs.statSync(src).isFile()) { fs.copyFileSync(src, stage + '/' + nm); n++; }
+        } catch (e1) { /* none */ }
+      }
+      // 捕获帧：常见位置（数据目录 / 抓帧目录）若有则一并带上
+      const dumpDirs: string[] = [this.cfgDir + '/volcados', this.cfgDir];
+      for (const dd of dumpDirs) {
+        try {
+          for (const f of fs.listFileSync(dd)) {
+            if (f.indexOf('volcado') >= 0 || f.indexOf('frame') >= 0) {
+              const fp: string = dd + '/' + f;
+              try { if (fs.statSync(fp).isFile()) { fs.copyFileSync(fp, stage + '/' + f); n++; } } catch (e2) { /* skip */ }
+            }
+          }
+        } catch (e3) { /* none */ }
+      }
+      if (n === 0) throw new Error('没有可打包的日志或设置');
+      const zipName: string = 'mhrise-report-' + this.stampNow() + '.zip';
+      const zipPath: string = tmp + '/' + zipName;
+      let via: string = 'zlib';
+      try { await zlib.compressFile(stage, zipPath, { level: zlib.CompressLevel.COMPRESS_LEVEL_DEFAULT_COMPRESSION }); }
+      catch (e4) { via = 'store'; try { fs.unlinkSync(zipPath); } catch (e5) { /* none */ } zipWriteStore(stage, zipPath); }
+      let where: string = zipPath;
+      try {
+        const opt = new picker.DocumentSaveOptions();
+        opt.newFileNames = ['mhrise-report.zip'];
+        opt.fileSuffixChoices = ['报告压缩包|.zip'];
+        const uris: string[] = await new picker.DocumentViewPicker(ctx).save(opt);
+        if (uris.length > 0) { this.copyFileToUri(zipPath, uris[0]); where = uris[0]; }
+      } catch (e6) { /* keep */ }
+      this.debugMsg = '报告已保存（' + via + '）: ' + where;
+    } catch (e) {
+      this.debugMsg = '保存报告失败: ' + this.err(e as Error);
+    } finally {
+      this.busy = false;
+    }
+  }
+
+  // ---- HUD 调整（hud_adjustment / RiseHudEditor）：hudPosition NAPI 只推 dx/dy 相对默认 ------------
+  private loadHudAdjust(): void {
+    const arr: number[] = new Array<number>(14).fill(0);
+    try {
+      const raw: string = mhrise.getIni('hud_adjust');
+      if (raw.length > 0) {
+        const parts: string[] = raw.split(',');
+        for (let i = 0; i < 14 && i < parts.length; i++) {
+          const n: number = Number(parts[i]);
+          arr[i] = Number.isNaN(n) ? 0 : n;
+        }
+      }
+    } catch (e) { /* ignore */ }
+    this.hudPartPos = arr;
+    this.publishHudAdjust();
+  }
+
+  private publishHudAdjust(): void {
+    for (let i = 0; i < HUD_PARTS.length; i++) {
+      const dx: number = this.hudPartPos[i * 2] || 0;
+      const dy: number = this.hudPartPos[i * 2 + 1] || 0;
+      try { mhrise.hudPosition(i, dx, dy); } catch (e) { /* ignore */ }
+    }
+  }
+
+  private saveHudAdjust(): void {
+    try { this.setIniValue('hud_adjust', this.hudPartPos.join(',')); } catch (e) { /* ignore */ }
+    this.publishHudAdjust();
+  }
+
+  private moveHudPart(hp: HudPartDef, sx: number, sy: number): void {
+    const step: number = 0.01;
+    const i: number = hp.idx * 2;
+    this.hudPartPos[i] = Math.max(-1, Math.min(1, (this.hudPartPos[i] || 0) + sx * step));
+    this.hudPartPos[i + 1] = Math.max(-1, Math.min(1, (this.hudPartPos[i + 1] || 0) + sy * step));
+    this.hudPartPos = this.hudPartPos.slice();
+    this.publishHudAdjust();
+    this.saveHudAdjust();
+  }
+
+  private resetHudPart(hp: HudPartDef): void {
+    const i: number = hp.idx * 2;
+    this.hudPartPos[i] = 0; this.hudPartPos[i + 1] = 0;
+    this.hudPartPos = this.hudPartPos.slice();
+    this.publishHudAdjust();
+    this.saveHudAdjust();
+  }
+
+  // 复制 port 文件（对齐 Android SetupActivity.copyPortFiles）：把旧数据目录的存档/配置搬到新数据目录。
+  private async askPortSource(): Promise<void> {
+    const ctx = this.ctx;
+    if (ctx === null || this.busy) return;
+    this.busy = true;
+    this.portMsg = '正在选择旧数据目录...';
+    try {
+      const opt = new picker.DocumentSelectOptions();
+      opt.maxSelectNumber = 1;
+      opt.selectMode = picker.DocumentSelectMode.FOLDER;
+      const uris: string[] = await new picker.DocumentViewPicker(ctx).select(opt);
+      if (uris.length === 0) { this.portMsg = '已取消'; return; }
+      let src: string = '';
+      try { src = new fileUri.FileUri(uris[0]).path; } catch (e0) { src = ''; }
+      if (src.length === 0) { this.portMsg = '无法解析选中目录'; return; }
+      const n: number = this.copyPortFiles(src, this.cfgDir);
+      if (n === -1) this.portMsg = '复制失败：无法读取源目录';
+      else if (n === -2) this.portMsg = '已使用这里的现有存档：' + this.cfgDir;
+      else if (n === 0) this.portMsg = '源目录没有可复制的文件';
+      else this.portMsg = '存档和设置已复制（' + n + ' 项）。原文件仍位于 ' + src;
+      this.loadSaves();
+    } catch (e) {
+      this.portMsg = '复制失败: ' + this.err(e as Error);
+    } finally {
+      this.busy = false;
+    }
+  }
+
+  private copyPortFiles(from: string, to: string): number {
+    if (from.length === 0 || to.length === 0 || from === to) return -1;
+    try { if (fs.statSync(to + '/save').isDirectory()) return -2; } catch (e0) { /* no save yet */ }
+    let copied: number = 0;
+    const skip: string[] = ['rutas.txt', 'rutas.txt.tmp', 'elegir_carpeta'];
+    let names: string[] = [];
+    try { names = fs.listFileSync(from); } catch (e) { return -1; }
+    for (const n of names) {
+      if (skip.indexOf(n) >= 0) continue;
+      const src: string = from + '/' + n;
+      // 跳过游戏目录本身（避免把 romfs 之类搬进来）
+      if (src === this.gameDir || this.gameDir.startsWith(src + '/')) continue;
+      try {
+        this.copyTreeInto(src, to + '/' + n);
+        copied++;
+      } catch (e1) { /* skip */ }
+    }
+    return copied;
+  }
+
+  private copyTreeInto(src: string, dst: string): void {
+    let isDir: boolean = false;
+    try { isDir = fs.statSync(src).isDirectory(); } catch (e) { return; }
+    if (isDir) {
+      try { fs.mkdirSync(dst, true); } catch (e0) { /* exists */ }
+      let kids: string[] = [];
+      try { kids = fs.listFileSync(src); } catch (e1) { kids = []; }
+      for (const k of kids) this.copyTreeInto(src + '/' + k, dst + '/' + k);
+    } else {
+      const parent: string = dst.substring(0, dst.lastIndexOf('/'));
+      if (parent.length > 0) { try { fs.mkdirSync(parent, true); } catch (e2) { /* exists */ } }
+      fs.copyFileSync(src, dst);
+    }
+  }
+
   restoreBackup(name: string): void {
     if (this.restoreArmed !== 'bak:' + name) { this.restoreArmed = 'bak:' + name; return; }
     this.restoreArmed = '';
@@ -4849,6 +6696,15 @@ struct Index {
           .backgroundColor('#FF1A0C09').borderWidth(1).borderColor('#C49646').borderRadius(2)
           .margin({ left: 5, right: 5, top: 5 })
           .onClick(() => { this.pick(false); })
+        if (this.cfgDir.length > 0) {
+          Button('从旧数据目录复制存档与设置').fontSize(13).height(38).fontColor('#F0E4C8')
+            .width('100%').height(38).backgroundColor('#FF2C1614')
+            .borderRadius(2).borderWidth(1).borderColor('#C49646').margin({ top: 6 })
+            .onClick(() => { this.askPortSource(); })
+          if (this.portMsg.length > 0) {
+            Text(this.portMsg).fontSize(11).fontColor('#E2B65C').width('100%')
+          }
+        }
         Button('准备游戏着色器').fontSize(15).height(46).fontColor('#F0E4C8')
           .backgroundColor('#FF1A0C09').borderWidth(1).borderColor('#C49646').borderRadius(2)
           .margin({ left: 5, right: 5, top: 5 })

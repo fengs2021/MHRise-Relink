@@ -235,13 +235,22 @@ if(MHRISE_LUA_DEBUG)
                        "optional_gameplay/${module}")
     endif()
   endforeach()
-  # Action Sound FX's native backend relies on C++20 std::ranges algorithms the
-  # OHOS libc++ shim cannot express (member-function projections). Android keeps
-  # it; OHOS builds the Lua stack without it until the shim grows projections.
-  if(sound_sources AND NOT OHOS_SDK_NATIVE)
+  # Action Sound FX: the native backend used member-function projections in
+  # ranges::any_of, which the OHOS libc++ shim now expresses through std::invoke
+  # (ohos/compat-stubs/ranges-compat.h), so both platforms build it.
+  if(sound_sources)
     target_compile_definitions(loader_core PUBLIC RISE_ACTION_SOUND_FX)
-    target_sources(loader_core PRIVATE ${sound_sources})
-    target_link_libraries(loader_core PUBLIC aaudio mediandk z)
+    if(OHOS_SDK_NATIVE)
+      # OHOS: android_audio.cpp is AAudio-only, so it is replaced by ohos/audio/ohos_sound_fx.cpp
+      # (OHAudio renderer + OH_AVCodec media NDK), and media NDK / zlib are linked.
+      list(REMOVE_ITEM sound_sources "${CMAKE_CURRENT_LIST_DIR}/../modules/action_sound_fx/native/android_audio.cpp")
+      target_sources(loader_core PRIVATE ${sound_sources}
+        "${CMAKE_CURRENT_LIST_DIR}/../ohos/audio/ohos_sound_fx.cpp")
+      target_link_libraries(loader_core PUBLIC ohaudio native_media_acodec native_media_avdemuxer native_media_avsource native_media_core native_media_codecbase z)
+    else()
+      target_sources(loader_core PRIVATE ${sound_sources})
+      target_link_libraries(loader_core PUBLIC aaudio mediandk z)
+    endif()
   endif()
   if(OHOS_SDK_NATIVE)
     # OHOS has no jnigraphics: mod_ui's AImageDecoder references are satisfied by
