@@ -20,6 +20,7 @@ import { RisePak, PakEntry, pakHash } from './RisePak';
 import { ModPakSlots } from './ModPakSlots';
 import { RiseMotionFsm } from './RiseMotionFsm';
 import { RiseSoundBank } from './RiseSoundBank';
+import { PcPrefabs, PrefabReport } from './PcPrefabs';
 
 function readWholeFile(path: string): Uint8Array {
   const file: fs.File = fs.openSync(path, fs.OpenMode.READ_ONLY);
@@ -66,6 +67,8 @@ export class PcConvertReport {
   banks: number = 0;          // sound banks rebuilt from the Switch samples
   graphs: number = 0;         // motion graphs whose player flags were migrated
   codecRefused: number = 0;   // WEM tracks needing a codec the Switch bank doesn't use
+  prefabsDropped: number = 0; // PC prefabs left out (the Switch build rebuilds them)
+  pathsMoved: number = 0;     // files redirected to the standard weapon model path
   pakPath: string = '';
   note: string = '';
 }
@@ -198,6 +201,35 @@ export class PcModConvert {
       } catch (e0) { /* no game index */ }
     }
 
+    let prefabsApplied: Map<string, Uint8Array> | null = null;
+    // Prefabs first: they decide where the model files belong, so the whole set has to be
+    // in memory before anything is packed. Materials also get their texture paths fixed
+    // here, while the bytes are still mutable.
+    {
+      const inMemory: Map<string, Uint8Array> = new Map<string, Uint8Array>();
+      for (const f of convertible) {
+        try { inMemory.set(f.rel, readWholeFile(f.abs)); } catch (e) { /* reported below */ }
+      }
+      const rep: PrefabReport = new PrefabReport();
+      let adjusted: Map<string, Uint8Array>;
+      try {
+        adjusted = PcPrefabs.apply(inMemory, rep);
+      } catch (ePF) {
+        report.note = (ePF as Error).message;
+        return report;
+      }
+      report.prefabsDropped = rep.dropped;
+      report.pathsMoved = rep.moved;
+      // Material path fixes, then re-derive the file list from what survived.
+      const fixedRels: string[] = Array.from(adjusted.keys());
+      for (const rel of fixedRels) {
+        if (!PcPrefabs.isMaterial(rel)) continue;
+        const bytes: Uint8Array | undefined = adjusted.get(rel);
+        if (bytes !== undefined) adjusted.set(rel, PcPrefabs.fixMaterial(bytes));
+      }
+      prefabsApplied = adjusted;
+    }
+
     // Rewrite the mod's own RSZ containers, then write them into a PAK.
     const stage: string = workDir + '/pcstage';
     try { fs.mkdirSync(stage, true); } catch (e5) { /* exists */ }
@@ -205,7 +237,10 @@ export class PcModConvert {
     const resources: Map<string, string> = new Map<string, string>();   // pak path -> staged file
     for (const f of convertible) {
       let data: Uint8Array;
-      try { data = readWholeFile(f.abs); } catch (e6) { failed++; continue; }
+      const staged: Uint8Array | undefined =
+        prefabsApplied === null ? undefined : (prefabsApplied as Map<string, Uint8Array>).get(f.rel);
+      if (staged !== undefined) data = staged;
+      else { try { data = readWholeFile(f.abs); } catch (e6) { failed++; continue; } }
       if (RSZ_RE.test(f.rel) && crcs.size > 0) {
         try {
           const changed: number = RiseRsz.update(data, crcs);
@@ -270,6 +305,8 @@ export class PcModConvert {
     const bits: string[] = [];
     if (report.converted > 0) bits.push(report.converted + ' 个资源已转换');
     if (report.classChanged > 0) bits.push(report.classChanged + ' 个类型 CRC 已对齐 Switch');
+    if (report.prefabsDropped > 0) bits.push(report.prefabsDropped + ' 个 PC prefab 已剔除');
+    if (report.pathsMoved > 0) bits.push(report.pathsMoved + ' 个模型路径已重定向');
     if (report.graphs > 0) bits.push(report.graphs + ' 个动作图已迁移');
     if (report.banks > 0) bits.push(report.banks + ' 个音库已重建');
     if (report.codecRefused > 0) bits.push(report.codecRefused + ' 个音库需 Wwise 重编码，已跳过');
