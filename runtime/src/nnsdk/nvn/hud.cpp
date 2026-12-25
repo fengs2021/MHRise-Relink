@@ -784,7 +784,9 @@ private:
 #if __has_include("power_hud/power_hud.h")
         if (metrics.power) {
             const int milliwatts = power_hud::milliwatts();
+            // -2: charging (OHOS's battery-info API), the marker the no-module branch already used.
             if (milliwatts == power_hud::kUnavailable) snprintf(lines[n].text, sizeof lines[n].text, "PWR N/A");
+            else if (milliwatts == -2) snprintf(lines[n].text, sizeof lines[n].text, "PWR PLUG");
             else snprintf(lines[n].text, sizeof lines[n].text, "PWR %.1f W", milliwatts / 1000.0f);
             lines[n++].color = milliwatts == power_hud::kUnavailable ? kDim : kText;
         }

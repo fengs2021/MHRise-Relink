@@ -12,9 +12,18 @@
 #include <cstdlib>
 #include <cstring>
 
+#include "nnsdk/diag.h"
+#include "nnsdk/gperf.h"
 #include "nnsdk/nvn/flags.h"
 
 namespace nvn::thermal_hud {
+// The shell's poll (batteryInfo.batteryTemperature in tenths of °C, thermal.getLevel() 0..6) pushed over NAPI —
+// XTH's design: the only permission-free temperature source on OHOS. Seconds-stamped; file-scope so the
+// extern "C" setter at the bottom can reach them.
+std::atomic<int> g_shell_temp{INT_MIN};
+std::atomic<int> g_shell_level{-1};
+std::atomic<long> g_shell_at{0};
+
 namespace {
 constexpr int kMaxThermalZones = 200;
 constexpr int kMaxCpuGpuZones = 64;
@@ -29,6 +38,7 @@ using ReleaseThermalManager = void (*)(AThermalManager*);
 
 std::atomic<int> g_cpu_gpu_celsius{INT_MIN};
 std::atomic<int> g_battery_celsius{INT_MIN};
+std::atomic<int> g_zones_found{0};
 std::atomic<float> g_headroom{-1.0f};
 std::atomic<uint64_t> g_last_request_seconds{0};
 std::atomic<bool> g_sampler_running{false};
@@ -119,6 +129,7 @@ void sample() {
         if (zone_celsius(temp_path) == INT_MIN) continue;
         std::snprintf(zones[zone_count++], sizeof zones[0], "%s", temp_path);
     }
+    g_zones_found.store(zone_count, std::memory_order_relaxed);
 
     void* android = dlopen("libandroid.so", RTLD_NOW | RTLD_LOCAL);
     const auto acquire = android ? reinterpret_cast<AcquireThermalManager>(dlsym(android, "AThermal_acquireManager")) : nullptr;
@@ -177,6 +188,67 @@ bool enabled() {
 
 Reading current() {
     g_last_request_seconds.store(monotonic_seconds(), std::memory_order_relaxed);
+#if defined(MHRISE_OHOS)
+    // 1) the shell's poll: battery temperature (exact) and the system's thermal level
+    const long now_s2 = monotonic_seconds();
+    const long at2 = g_shell_at.load(std::memory_order_relaxed);
+    if (at2 && now_s2 - at2 < 15) {
+        const int t = g_shell_temp.load(std::memory_order_relaxed);
+        const int lv = g_shell_level.load(std::memory_order_relaxed);
+        if (t != INT_MIN) {
+            Reading r{};
+            std::snprintf(r.text, sizeof r.text, "TEMP %.1f^C", t / 10.0);
+            r.tone = t >= 460 ? Tone::critical : t >= 420 ? Tone::warning : Tone::text;
+            return r;
+        }
+        if (lv >= 0) {
+            Reading r{};
+            std::snprintf(r.text, sizeof r.text, "HEAT L%d", lv);
+            r.tone = lv >= 5 ? Tone::critical : lv >= 3 ? Tone::warning : Tone::text;
+            return r;
+        }
+    }
+    // 2) HMS GamePerformance's thermal read (when the vendor library provides it)
+    // OHOS: sysfs thermal_zone* is SELinux-blocked for apps and libandroid.so does not exist, so the sampler
+    // below finds nothing here. HMS GamePerformance (libgame_performance, already live on devices that have it —
+    // the scene heartbeat proves it) carries the vendor's thermal read. Queried at most every 2 s; the level /
+    // headroom semantics are HMS's, the percent thresholds are ours.
+    static std::atomic<int> g_kind{0};      // 0 unknown, 1 headroom percent, 2 thermal level
+    static std::atomic<int> g_value{-1};
+    static std::atomic<long> g_queried_at{0};
+    const long now_s = monotonic_seconds();
+    const long at_s = g_queried_at.load(std::memory_order_relaxed);
+    if (!at_s || now_s - at_s >= 2) {
+        g_queried_at.store(now_s, std::memory_order_relaxed);
+        int level = -1, headroom = -1, trend = -1;
+        if (nnsdk::gperf::query_thermal(&level, &headroom, &trend)) {
+            if (headroom >= 0) { g_kind.store(1); g_value.store(headroom > 100 ? 100 : headroom); }
+            else if (level >= 0) { g_kind.store(2); g_value.store(level); }
+            else g_kind.store(0);
+        }
+    }
+    const int kind = g_kind.load(std::memory_order_relaxed);
+    const int value = g_value.load(std::memory_order_relaxed);
+    {
+        static int probes = 0;
+        if (++probes == 3) {
+            nnsdk::diag::heat("ohos", nnsdk::gperf::available() ? 1 : 0, kind, value,
+                              g_zones_found.load(std::memory_order_relaxed),
+                              g_cpu_gpu_celsius.load(std::memory_order_relaxed));
+        }
+    }
+    Reading gperf_reading{};
+    if (kind == 1) {
+        std::snprintf(gperf_reading.text, sizeof gperf_reading.text, "HEAT %d%%", value);
+        gperf_reading.tone = value >= 90 ? Tone::critical : value >= 70 ? Tone::warning : Tone::text;
+        return gperf_reading;
+    }
+    if (kind == 2) {
+        std::snprintf(gperf_reading.text, sizeof gperf_reading.text, "HEAT L%d", value);
+        gperf_reading.tone = value >= 5 ? Tone::critical : value >= 3 ? Tone::warning : Tone::text;
+        return gperf_reading;
+    }
+#endif
     start_sampler();
     const int chip = g_cpu_gpu_celsius.load(std::memory_order_relaxed);
     if (chip != INT_MIN) return format_temperature(chip, TemperatureSource::cpu_gpu);
@@ -186,3 +258,11 @@ Reading current() {
 }
 
 }  // namespace nvn::thermal_hud
+
+extern "C" void nnsdk_thermal_set(int temp_tenths, int thermal_level) {
+    timespec ts{};
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    nvn::thermal_hud::g_shell_temp.store(temp_tenths, std::memory_order_relaxed);
+    nvn::thermal_hud::g_shell_level.store(thermal_level, std::memory_order_relaxed);
+    nvn::thermal_hud::g_shell_at.store(static_cast<long>(ts.tv_sec), std::memory_order_relaxed);
+}
