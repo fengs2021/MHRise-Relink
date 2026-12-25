@@ -2,9 +2,10 @@ import { hilog } from '@kit.PerformanceAnalysisKit';
 import { common } from '@kit.AbilityKit';
 import { picker, fileIo as fs, fileUri, fileShare } from '@kit.CoreFileKit';
 import { window, display } from '@kit.ArkUI';
+import displaySync from '@ohos.graphics.displaySync';
 import { preferences } from '@kit.ArkData';
 import { vibrator, sensor } from '@kit.SensorServiceKit';
-import { zlib } from '@kit.BasicServicesKit';
+import { zlib, batteryInfo, thermal } from '@kit.BasicServicesKit';
 import { util } from '@kit.ArkTS';
 import { i18n } from '@kit.LocalizationKit';
 import mhrise from 'libmhrise.so';
@@ -13,6 +14,10 @@ import { RisePak, PakEntry, pakHash } from '../utils/RisePak';
 import { RiseRsz } from '../utils/RiseRsz';
 import { ModPakSlots } from '../utils/ModPakSlots';
 import { PcModConvert, PcConvertReport } from '../utils/PcModConvert';
+// 逐行移植安卓 Glyphs.java / TouchPad.java 的触屏按键绘制与几何
+import { PadGlyphs, Small, WINE, DEEP, BRONZE, GOLD, CREAM, COLOR_FILLS } from '../utils/PadGlyphs';
+import { Ctl, HOME, radiusOf, unitOf, centerOf, dpadHalf, hitTest, hitTestAt, isWirebug, isCombo, comboIndex,
+  DRAW_ORDER, Place, Point } from '../utils/PadGeometry';
 
 const PREF_STORE: string = 'mhrise_prefs';
 const K_GAME_DIR: string = 'game_dir';
@@ -113,6 +118,7 @@ const ALL_FLAGS: FlagDef[] = [
   { key: 'cutout', help: '允许游戏延伸到摄像头挖孔旁的区域，配合宽屏比例或铺满屏幕可显示到边缘。下次启动生效。', label: '使用摄像头挖孔区域', section: 0, group: '', inverted: false },
   { key: 'system_bars', help: '显示状态栏和导航栏。关闭后仍可从边缘滑动临时显示。下次返回游戏时生效。', label: '显示 Android 系统栏', section: 0, group: '', inverted: false },
   { key: 'no_present_grid', help: '向系统请求匹配的刷新率。设备支持时，根据实际呈现时间调整帧间隔。', label: '均匀帧间隔', section: 0, group: '', inverted: true },
+  { key: 'no_idle_fps', help: '没有输入 8 秒后把帧率降到 30（菜单里 2 秒），一有输入立刻恢复。这是本机最有效的省电开关：实测 60fps 约 7.3W、30fps 约 3.8W。', label: '空闲降帧省电', section: 0, group: '', inverted: true },
 { key: 'dock_mode', help: '使用主机的电视模式（1080p 输出，像素约为掌机的两倍），控制器作为玩家一的 Pro 手柄。GPU 负载较高，下次启动生效。', label: '底座模式', section: 0, group: '', inverted: false },
   { key: 'resolution_240', help: '', label: '240p', section: 0, group: 'res', inverted: false },
   { key: 'resolution_360', help: '', label: '360p', section: 0, group: 'res', inverted: false },
@@ -305,6 +311,15 @@ interface LayoutPos {
   label: string;
   x: number;
   y: number;
+  w?: number;
+  h?: number;
+  s?: number;
+  shown?: boolean;
+  shape?: number;   // 0=默认 1=圆 2=圆角方 3=方
+  icon?: number;    // 0=无 1..10
+  color?: number;   // 底色索引（Controls.COLORS）
+  outline?: number; // 描边倍率百分比 0..300，默认 100
+  hold?: boolean;   // 点按切换（hold）
 }
 interface PadGeom {
   label: string;
@@ -803,6 +818,10 @@ struct Index {
   @State private restoreArmed: string = '';
   @State private restoreAllArmed: boolean = false;  // 恢复默认设置的两段确认
   @State private helpKey: string = '';              // 当前展开帮助文本的开关 key
+  // 设置面板里正在展开选项的那一行（'' = 都收起）。整行点击是展开/收起，不再循环切换。
+  @State private openRow: string = '';
+  // 高级选项默认收起：191 项一屏铺满根本找不到东西。常用项常驻，其余收在开关后面。
+  @State private advOpen: boolean = false;
   // ---- 调试：驱动环境变量 / 性能日志（'controles' store）----
   @State private envKeys: string[] = [];            // 'controles'/env_keys：已添加的 env 变量名（换行分隔）
   @State private envName: string = '';
@@ -817,6 +836,9 @@ struct Index {
   @State private padScale: number = 100;
   @State private padDead: number = 8;
   @State private showPad: boolean = true;          // 'controles'/tactil（安卓 touchOn），默认开
+  // 触控层：'runtime' = libnnsdk 的 ImGui overlay（移植自 MHGU-XX 的 touch.cpp，默认）；
+  // 'arkui' = 原来的 Canvas 层（回退，运行时没有 overlay 时自动用它）。
+  @State private padLayer: string = 'runtime';
   @State private androidBackSettings: boolean = false;  // 'controles'/android_back_settings
   @State private stickTapOn: boolean = true;       // 'controles'/toque_stick，轻点摇杆触发 L3/R3
   @State private floatingStickOn: boolean = false; // 'controles'/floating_left_stick，左下空白按下处浮动左摇杆
@@ -857,6 +879,13 @@ struct Index {
   @State private rightAxes: string = '';     // stick_derecho：''=按手柄识别，1=Z/RZ，2=RX/RY
   @State private hideOnPad: boolean = true;  // hide_on_pad，默认开
   @State private editLayout: boolean = false;
+  @State private padGridOn: boolean = false;      // 编辑态网格
+  @State private padSel: number = -1;             // 编辑态选中的 Ctl 枚举值（-1 = 无）
+  @State private editHint: string = '';           // 编辑工具栏下方提示（安卓 hint）
+  @State private editStyleOpen: boolean = false;
+  private editDx: number = 0;                     // 拖动：触点 → 控件中心的偏移
+  private editDy: number = 0;
+  private editActive: boolean = false;            // 当前触点是否在拖控件
   @State private layoutPos: LayoutPos[] = [];
   @State private presetOpen: boolean = false;
   @State private presetSaved: boolean[] = [false, false, false, false, false, false, false, false, false, false,
@@ -919,6 +948,83 @@ struct Index {
   private surfH: number = 0;
   private winW: number = 0;                      // 屏幕逻辑宽（vp，横屏口径）——手柄坐标基准
   private winH: number = 0;                      // 屏幕逻辑高（vp）
+  // Canvas 版虚拟按键（逐行移植 Glyphs.java）：一支画笔 + 现成的 context
+  private padCtx: CanvasRenderingContext2D = new CanvasRenderingContext2D(new RenderingContextSettings(true));
+  private padGlyphs: PadGlyphs = new PadGlyphs();
+  // true: 用 Canvas 版绘制（与安卓 Glyphs.java 逐行对齐）；false: 旧的 arkui Path 版。
+  // 两者并存便于真机对比，确认后把旧版删掉。
+  @State private padUseCanvas: boolean = true;
+  // 运行时 overlay（libnnsdk 的 ImGui 层）是否接管绘制与命中：探一次，没有就退回 ArkUI 层。
+  private padRuntimeProbed: boolean = false;
+  // @State: build() runs before the first frame, so a plain field would keep it false forever and the ArkUI layer
+  // would stay mounted under the runtime one (both were on screen).
+  @State private padRuntimeOn: boolean = false;
+  // The runtime overlay only answers once libnnsdk.so is dlopen'd (inside MHRiseRunOnce), which is after
+  // aboutToAppear. Poll a handful of times after launch instead of once at startup.
+  private touchLayerTimer: number = -1;
+  private devStatsTick: number = 0;  // pad-loop frames since the last battery/thermal poll (120 = ~2 s)
+  private touchLayerTries: number = 0;
+  private watchTouchLayer(): void {
+    if (this.touchLayerTimer >= 0) clearInterval(this.touchLayerTimer);
+    this.touchLayerTries = 0;
+    this.touchLayerTimer = setInterval(() => {
+      this.touchLayerTries++;
+      this.padRuntime();  // flips padRuntimeOn (@State) -> build() drops the ArkUI layer
+      if (this.padRuntimeOn || this.touchLayerTries >= 40) {  // ~20 s: plenty for the loader
+        clearInterval(this.touchLayerTimer);
+        this.touchLayerTimer = -1;
+      }
+    }, 500);
+  }
+
+  private padRuntime(): boolean {
+    // libnnsdk.so is only dlopen'd once the game starts, so the very first probe (aboutToAppear) always fails and
+    // the answer only becomes true later. Keep asking until it answers yes: a one-shot flag pinned "arkui" forever
+    // and both layers stayed on screen.
+    if (!this.padRuntimeOn && this.padLayer === 'runtime') {
+      const support: boolean = this.padRuntimeSupport();
+      if (support) {
+        this.padRuntimeOn = true;  // @State: the rebuild unmounts the ArkUI layer
+        try { mhrise.touchOverlay('visible', this.showPad ? 1 : 0); } catch (e2) { /* older runtime */ }
+        hilog.info(0x4D485249, 'MHRisePad', 'touch layer: runtime');
+      } else if (!this.padRuntimeProbed) {
+        this.padRuntimeProbed = true;  // logged once, so the log is not flooded while the game loads
+        hilog.info(0x4D485249, 'MHRisePad', 'touch layer: probing (runtime not loaded yet)');
+      }
+    } else if (this.padLayer !== 'runtime' && !this.padRuntimeProbed) {
+      this.padRuntimeProbed = true;
+      hilog.info(0x4D485249, 'MHRisePad', 'touch layer: arkui (padLayer=%{public}s)', this.padLayer);
+    }
+    return this.padRuntimeOn;
+  }
+  // 这个 runtime 是否带 ImGui overlay：nnsdk_touch_finger 解析到才有，NAPI 侧用 touchOverlay('support') 报告。
+  private padRuntimeSupport(): boolean {
+    try { return mhrise.touchOverlay('support') === 1; } catch (e) { return false; }
+  }
+  private padDiagDone: boolean = false;
+  // ---- Canvas 版触屏命中（对应安卓 TouchPad 的 finders/ownerIds）----
+  // 触点 id → 已认领的 Ctl（抬手按它释放）。val 是 Ctl 的枚举值。
+  private padTouchCtl: Map<number, number> = new Map<number, number>();
+  // 左摇杆触摸：圆心跟 Android 一样固定在控件中心，位移 = 触点 - 中心
+  private stickTouchCx: number = 0;
+  private stickTouchCy: number = 0;
+  // 按住 L/R 滑动出的道具轮盘（安卓 slide_switch）
+  private padWheelOpen: boolean = false;
+  private padWheelLeft: boolean = true;
+  private padWheelX0: number = 0;
+  private padWheelY0: number = 0;
+  // 翔虫组合键（Controls.wirebug）：安卓由可选模块开关，这里给个默认开的配置
+  @State private wirebugControlsOn: boolean = true;
+  // 自动 ZR（连发）：安卓 AUTO_ZR 常亮状态，这里保留字段供 padActive/绘制使用
+  @State private autoZrOn: boolean = false;
+  // Canvas 组件自己的尺寸（vp）：在 onAreaChange 里量，绘制与命中判定共用这两个值
+  private padCvW: number = 0;
+  private padCvH: number = 0;
+  private padSizeW: number = 0;
+  private padSizeH: number = 0;
+  // 逐帧重画（安卓 onDraw + invalidate 的等价物）
+  private padSync: displaySync.DisplaySync | undefined = undefined;
+  private padLoop: number = -1;
   private camFingers: Map<number, CameraFinger> = new Map<number, CameraFinger>();
   private camRx: number = 0;                     // 平滑右摇杆（屏幕系，y 向下为正；setStick 前取反）
   private camRy: number = 0;
@@ -943,6 +1049,8 @@ struct Index {
       hilog.info(0x4D485249, 'MHRiseShell', 'DISPLAY px=%{public}d x %{public}d density=%{public}f vp=%{public}f x %{public}f',
         d.width, d.height, d.densityPixels, this.winW, this.winH);
     } catch (e) { /* display unavailable */ }
+    // Which touch layer this runtime has: the NAPI module knows, and @State settles it before the game starts.
+    this.padRuntime();
     // 安卓对齐：HUD 面板语言跟随系统语言（安卓读 persist.sys.locale），runtime 的 spanish()
     // 在 OHOS 读 NIER_LANG；mods 目录也按安卓语义设成 <数据目录>/mods（lua_data/fs.cpp 读 NIER_MODS）。
     try {
@@ -1325,6 +1433,8 @@ struct Index {
     this.startedSid = '';
     this.status = 'loading...';
     this.playing = true;   // -> Stack swaps Launcher for fullscreen XComponent -> onSurface()
+    this.startPadLoop();   // 触屏按键逐帧重画（对应安卓 onDraw + invalidate）
+    this.watchTouchLayer();  // 运行时 overlay 只有在 libnnsdk 加载后才探得到，见 padRuntime()
     // PC 资源 MOD 的 patch 槽按导入顺序重排（ModPakSlots.prepareForLaunch）。
     try {
       const romfs: string = this.gameDir + '/romfs';
@@ -2844,6 +2954,44 @@ struct Index {
     this.dpadDirs = dirs;
   }
 
+  // 一个触屏控件按下时对应的 NpadButton 位集合（Controls.java:747 buttons()）：
+  // 翔虫键是组合键，ZL|A / ZL|X / ZL|B / ZL|X|A，必须同时按、同时松。
+  private ctlBits(c: Ctl): number[] {
+    switch (c) {
+      case Ctl.A: return [NPAD_A];
+      case Ctl.B: return [NPAD_B];
+      case Ctl.X: return [NPAD_X];
+      case Ctl.Y: return [NPAD_Y];
+      case Ctl.L: return [NPAD_L];
+      case Ctl.R: return [NPAD_R];
+      case Ctl.ZL: return [NPAD_ZL];
+      case Ctl.ZR: return [NPAD_ZR];
+      case Ctl.MINUS: return [NPAD_MINUS];
+      case Ctl.PLUS: return [NPAD_PLUS];
+      case Ctl.L3: return [NPAD_LSTICK];
+      case Ctl.R3: return [NPAD_RSTICK];
+      case Ctl.WIREBUG_A: return [NPAD_ZL, NPAD_A];
+      case Ctl.WIREBUG_X: return [NPAD_ZL, NPAD_X];
+      case Ctl.WIREBUG_B: return [NPAD_ZL, NPAD_B];
+      case Ctl.WIREBUG_XA: return [NPAD_ZL, NPAD_X, NPAD_A];
+      case Ctl.AUTO_RUN_R: return [NPAD_R];
+      case Ctl.PALAMUTE: return [NPAD_A];
+      default:
+        if (isCombo(c)) {
+          const ci: number = comboIndex(c);
+          if (ci >= 0 && ci < this.combos.length) return this.combos[ci].bits;
+        }
+        return [];
+    }
+  }
+
+  // 按下/释放一组位（翔虫键是两个甚至三个键一起按，安卓同样是整组下、整组上）
+  private holdBits(bits: number[], down: boolean): void {
+    for (const b of bits) {
+      if (down) this.press(b); else this.release(b);
+    }
+  }
+
   private padBit(label: string): number {
     if (label === 'A') return NPAD_A;
     if (label === 'B') return NPAD_B;
@@ -2918,6 +3066,959 @@ struct Index {
     }
     this.release(this.padBit(label));
     this.setPadPressed(label, false);
+  }
+
+  // 按安卓 TouchPad.draw()（TouchPad.java:1667）的顺序逐控件绘制。
+  // 参数与安卓一一对应：x/y 是中心、r 是半径、alpha 是整体透明度（这里固定 255）。
+  // cw/ch：Canvas 组件的实际尺寸（vp）。不能拿 winW/winH 顶替——那两者是屏幕逻辑尺寸，
+  // 一旦 Canvas 的父容器不是整屏，画出来的坐标和触点坐标就对不上，命中判定必然落空。
+  private drawPadCanvas(cw: number, ch: number): void {
+    const w: number = cw;
+    const h: number = ch;
+    if (w <= 0 || h <= 0) return;
+    const ctx: CanvasRenderingContext2D = this.padCtx;
+    ctx.clearRect(0, 0, w, h);
+    // unit() = 屏高 * size/100；size = Controls.size（'controles'/size，默认 100）
+    const u: number = unitOf(h, this.padScale);
+    // 安卓 TouchPad:1552  int alpha = round(255 * cfg.opacity / 100f)
+    // 这是绘制参数，不是组件不透明度：alpha 会传进每个 Glyphs 调用，同时决定底色浓淡和描边强度。
+    const a0: number = Math.round((255 * this.padOpacity) / 100);
+    const g: PadGlyphs = this.padGlyphs;
+    // 一次性诊断：确认 Canvas 坐标系与 winW/winH 同量纲（vp），以及 A 键的实际半径
+    if (!this.padDiagDone) {
+      this.padDiagDone = true;
+      hilog.info(0x4D485249, 'MHRisePad', 'canvas w=%{public}f h=%{public}f unit=%{public}f rA=%{public}f rDPAD=%{public}f screen=%{public}f x %{public}f',
+        w, h, u, radiusOf(Ctl.A, u, 1), radiusOf(Ctl.DPAD, u, 1), this.winW, this.winH);
+    }
+
+    // 左摇杆：安卓在触点不在控件原位时是把整个摇杆"搬"到手指下（TouchPad:1576 translate）。
+    // 这里同构：触点认领了 LSTICK，就以触点落点为圆心重画，并补上 R / LOCK 两个提示。
+    const stickOwner: number = this.padStickTouch();
+    // 编辑态画网格（安卓 TouchPad:1552 gridStep = 高/40），置于所有控件之下
+    if (this.editLayout && this.padGridOn) {
+      ctx.strokeStyle = 'rgba(196,150,70,0.18)';
+      ctx.lineWidth = 1;
+      const gs: number = h / 40;
+      for (let gx = gs; gx < w; gx += gs) {
+        ctx.beginPath(); ctx.moveTo(gx, 0); ctx.lineTo(gx, h); ctx.stroke();
+      }
+      for (let gy = gs; gy < h; gy += gs) {
+        ctx.beginPath(); ctx.moveTo(0, gy); ctx.lineTo(w, gy); ctx.stroke();
+      }
+    }
+    for (const c of DRAW_ORDER) {
+      const p: Place = HOME[c as number];
+      let x: number = this.padCx(c, w, h);
+      let y: number = this.padCy(c, w, h);
+      const sc: number = this.padScaleOf(c);
+      const r: number = radiusOf(c, u, sc);
+      const editHidden: boolean = this.editLayout && !this.padUserShown(c);
+      // 安卓：editing 时未显示的 alpha/3、选中的强制 255（TouchPad:1572-1575）
+      const A: number = this.editLayout && this.padSel === (c as number) ? 255
+        : editHidden ? Math.round(a0 / 3) : a0;
+      if (c === Ctl.LSTICK && stickOwner >= 0) {
+        x = this.stickTouchCx;
+        y = this.stickTouchCy;
+        const kx: number = this.stickX;
+        const ky: number = this.stickY;
+        g.stick(ctx, x, y, r, kx, ky, this.leftStickDown, this.padPressed('L3'), A, 0, 0, 1.0);
+        const dist: number = (r * this.sprintDistance) / 100;
+        this.padMarker(x, y - dist, r, 'R', this.sprint);
+        if (this.runLockOn) this.padMarker(x, y - dist - 0.5 * r, r, 'LOCK', this.sprintArmed);
+        continue;
+      }
+      // 编辑态：隐藏的控件仍画出来（安卓 alpha/3），否则选不中、也拖不动
+      if (!this.padShownAt(c) && !this.editLayout) continue;
+      const down: boolean = c === Ctl.AUTO_ZR ? this.autoZrOn
+        : c === Ctl.DPAD_TOGGLE ? this.showDpad
+        : this.padPressed(this.ctlLabel(c));
+      // outline 默认 100(%)，即 1.0（Controls.outline）
+      const outline: number = this.padOutlineOf(c) / 100;
+
+      // 单键外观（安卓 draw(): Controls.isButton(ctl) && cfg.styled(ctl) → drawButton → custom）
+      // 摇杆、十字键、菜单齿轮的默认外观保持原样；其余按钮有自定义样式就走 custom。
+      const isStylable: boolean = c !== Ctl.LSTICK && c !== Ctl.RSTICK && c !== Ctl.DPAD && c !== Ctl.MENU;
+      if (isStylable && this.padStyled(c)) {
+        const txt: string = this.ctlLabel(c);
+        g.custom(ctx, x, y, r, this.padShapeOf(c) === 0 ? 1 : this.padShapeOf(c), this.padIconOf(c),
+          txt, this.padHoldOf(c), down, A, COLOR_FILLS[this.padColorOf(c)], outline);
+        continue;
+      }
+
+      if (c === Ctl.LSTICK) {
+        // 已在上面的专属分支画过（跟随触点）；这里只在没被认领时画原位那只。
+        const kx: number = this.stickX;
+        const ky: number = this.stickY;
+        g.stick(ctx, x, y, r, kx, ky, this.leftStickDown, down, A, 0, 0, outline);
+      } else if (c === Ctl.RSTICK) {
+        g.stick(ctx, x, y, r, this.camRx, this.camRy, this.camRx !== 0 || this.camRy !== 0, down, A, 0, 0, outline);
+      } else if (c === Ctl.DPAD) {
+        const dirs: number = this.padDpadDirs();
+        g.dpad(ctx, x, y, dpadHalf(w, h, u, p.s), dirs, A, 0, outline);
+      } else if (c === Ctl.A || c === Ctl.B || c === Ctl.X || c === Ctl.Y) {
+        g.face(ctx, x, y, r, this.ctlLabel(c), down, A);
+      } else if (c === Ctl.L || c === Ctl.R) {
+        // shoulder(非扳机)：w = r*2, h = r*0.9
+        g.shoulder(ctx, x, y, r * 2, r * 0.9, this.ctlLabel(c), false, c === Ctl.L, down, A);
+      } else if (c === Ctl.ZL || c === Ctl.ZR) {
+        // shoulder(扳机)：w = r*2, h = r*1.3
+        g.shoulder(ctx, x, y, r * 2, r * 1.3, this.ctlLabel(c), true, c === Ctl.ZL, down, A);
+      } else if (c === Ctl.MINUS) {
+        g.small(ctx, x, y, r, Small.MINUS, down, A);
+      } else if (c === Ctl.PLUS) {
+        g.small(ctx, x, y, r, Small.PLUS, down, A);
+      } else if (c === Ctl.MENU) {
+        g.small(ctx, x, y, r, Small.MENU, down, A);
+      } else if (c === Ctl.L3) {
+        g.small(ctx, x, y, r, Small.L3, down, A);
+      } else if (c === Ctl.R3) {
+        g.small(ctx, x, y, r, Small.R3, down, A);
+      } else if (c === Ctl.MOD) {
+        // 安卓：MOD 走 custom(shape 1, icon, 文字 "MOD")
+        g.custom(ctx, x, y, r, 1, 0, 'MOD', false, down, A, 0, outline);
+      } else if (isWirebug(c)) {
+        // 翔虫组合键（TouchPad:1676）：custom + 下方 keyLabel 标出实际按的键（ZL+A 等）
+        const txt: string = this.ctlLabel(c);
+        g.custom(ctx, x, y, r, 1, 0, txt, false, down, A, 0, outline);
+        g.keyLabel(ctx, txt, x, y + r * 0.55, r, A);
+      } else if (isCombo(c)) {
+        // 组合键（TouchPad:1739）：两个交错的环 + 键名
+        g.combo(ctx, x, y, r, this.ctlComboText(c), down, A);
+      } else if (c === Ctl.AUTO_ZR || c === Ctl.AUTO_RUN_R || c === Ctl.PALAMUTE) {
+        // 安卓 TouchPad:1685 这一组统一走 custom(shape 1, icon 0, 文字)；AUTO_* 是按"开关态"亮，
+        // 不是按下态 —— 安卓用 cfg.autoZr / autoRunState 直接喂 down，语义等价于这里的 autoZrOn。
+        g.custom(ctx, x, y, r, 1, 0, this.ctlLabel(c), false, down, A, 0, outline);
+        // 骑乘键安卓默认给一张 controlIcon（没有图时退回字母），文字再标在下方
+        if (c === Ctl.PALAMUTE) g.keyLabel(ctx, '骑', x, y + r * 0.55, r, A);
+      }
+    }
+    // 编辑态：选中控件金色虚线圈（TouchPad.java:1574-1594 半径 ×1.25）
+    if (this.editLayout && this.padSel >= 0) {
+      const sc: Ctl = this.padSel as Ctl;
+      const sx: number = this.padCx(sc, w, h);
+      const sy: number = this.padCy(sc, w, h);
+      const sr: number = radiusOf(sc, u, this.padScaleOf(sc)) * 1.25;
+      ctx.save();
+      ctx.setLineDash([sr * 0.22, sr * 0.16]);
+      ctx.strokeStyle = 'rgba(226,182,92,0.95)';
+      ctx.lineWidth = Math.max(1.5, sr * 0.035);
+      ctx.beginPath();
+      ctx.arc(sx, sy, sr, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
+    // 安卓 onDraw 末尾：if (!editing && wheel != null) drawWheel(c)
+    if (this.wheelOpen) this.padDrawWheel();
+  }
+
+  // active（TouchPad.java:373）精简版：决定这个控件画不画、能不能按。
+  // ---- 编辑布局（Canvas 版也能拖动）----
+  // layoutPos 沿用旧版 760×352 设计坐标（左上角），Canvas 用实时 vp 与中心点：
+  // 统一在这里换算，drawPadCanvas 与 hitTestAt 共用同一份。
+  private ctlOf(c: Ctl): string {
+    return this.ctlLabel(c);
+  }
+
+  // label 在 layoutPos 里的记录（找不到返回 null）
+  private layoutFor(label: string): LayoutPos | null {
+    for (const p of this.layoutPos) {
+      if (p.label === label) return p;
+    }
+    return null;
+  }
+
+  // 控件在 canvas 上的中心（vp）：有布局用布局（760×352 左上角 → vp 中心），否则 HOME 比例。
+  private padCx(c: Ctl, w: number, h: number): number {
+    const lp: LayoutPos | null = this.layoutFor(this.ctlLabel(c));
+    if (lp !== null) return (lp.x + (lp.w !== undefined ? lp.w : this.padGeomByLabel(lp.label).w) / 2) * (w / 760);
+    return HOME[c as number].x * w;
+  }
+  private padCy(c: Ctl, w: number, h: number): number {
+    const lp: LayoutPos | null = this.layoutFor(this.ctlLabel(c));
+    if (lp !== null) return (lp.y + (lp.h !== undefined ? lp.h : this.padGeomByLabel(lp.label).h) / 2) * (h / 352);
+    return HOME[c as number].y * h;
+  }
+  // 控件在 canvas 上的缩放（布局里存了就覆盖 HOME.s）
+  private padScaleOf(c: Ctl): number {
+    const lp: LayoutPos | null = this.layoutFor(this.ctlLabel(c));
+    if (lp !== null && lp.s !== undefined && lp.s > 0) return lp.s;
+    return HOME[c as number].s;
+  }
+  // 控件在 canvas 上是否显示。
+  // 安卓 active(): 功能条件两种模式都生效；cfg.shown 仅非编辑态生效（editing 时 || editing 全画）。
+  private padShownAt(c: Ctl): boolean {
+    if (!this.padActive(c)) return false;
+    if (this.editLayout) return true;
+    return this.padUserShown(c);
+  }
+  // 用户设定（layout 的 shown 标记；无记录 = 显示）
+  private padUserShown(c: Ctl): boolean {
+    const lp: LayoutPos | null = this.layoutFor(this.ctlLabel(c));
+    if (lp !== null && lp.shown === false) return false;
+    return true;
+  }
+  // 单键外观（Controls.shape/icon/color/outline/hold/alpha，默认 0/0/0/100/false/100）
+  private padShapeOf(c: Ctl): number {
+    const lp: LayoutPos | null = this.layoutFor(this.ctlLabel(c));
+    return lp !== null && lp.shape !== undefined ? lp.shape : 0;
+  }
+  private padIconOf(c: Ctl): number {
+    const lp: LayoutPos | null = this.layoutFor(this.ctlLabel(c));
+    return lp !== null && lp.icon !== undefined ? lp.icon : 0;
+  }
+  private padColorOf(c: Ctl): number {
+    const lp: LayoutPos | null = this.layoutFor(this.ctlLabel(c));
+    return lp !== null && lp.color !== undefined ? lp.color : 0;
+  }
+  private padOutlineOf(c: Ctl): number {
+    const lp: LayoutPos | null = this.layoutFor(this.ctlLabel(c));
+    return lp !== null && lp.outline !== undefined ? lp.outline : 100;
+  }
+  private padHoldOf(c: Ctl): boolean {
+    const lp: LayoutPos | null = this.layoutFor(this.ctlLabel(c));
+    return lp !== null && lp.hold === true;
+  }
+  private padStyled(c: Ctl): boolean {
+    return this.padShapeOf(c) !== 0 || this.padIconOf(c) !== 0 || this.padColorOf(c) !== 0
+      || this.padOutlineOf(c) !== 100 || this.padHoldOf(c);
+  }
+
+  // 拖动时把 vp 中心写回 layoutPos（存 760×352 左上角口径，w/h 取 PAD_GEOM 缺省）
+  private movePadToVp(c: Ctl, cxVp: number, cyVp: number, w: number, h: number): void {
+    const label: string = this.ctlLabel(c);
+    const g: PadGeom = this.padGeomByLabel(label);
+    const gw: number = g.w > 0 ? g.w : 0;
+    const gh: number = g.h > 0 ? g.h : 0;
+    // 安卓 TouchPad:709 把中心比例 clamp 到 0.02..0.98，再换回左上角设计面坐标
+    const cxr: number = Math.max(0.02, Math.min(0.98, cxVp / w));
+    const cyr: number = Math.max(0.03, Math.min(0.97, cyVp / h));
+    const lx: number = cxr * 760 - gw / 2;
+    const ly: number = cyr * 352 - gh / 2;
+    const cur: LayoutPos | null = this.layoutFor(label);
+    const nx: number = Math.max(0, Math.min(760 - gw, lx));
+    const ny: number = Math.max(0, Math.min(352 - gh, ly));
+    const ns: number = cur !== null && cur.s !== undefined ? cur.s : 1;
+    const nshown: boolean = cur !== null && cur.shown !== undefined ? cur.shown : true;
+    this.movePadFull(label, nx, ny, gw, gh, ns, nshown);
+  }
+
+  private padGeomByLabel(label: string): PadGeom {
+    for (const g of PAD_GEOM) {
+      if (g.label === label) return g;
+    }
+    // 不在 PAD_GEOM 里的控件（AUTO_ZR/COMBO/DPAD_TOGGLE/AUTO_RUN_R…）：
+    // 按 HOME 比例反推设计面中心与尺寸（半径公式 unit=352 口径 → 2r）
+    for (let i = 0; i < DRAW_ORDER.length; i++) {
+      if (this.ctlLabel(DRAW_ORDER[i]) === label) {
+        const p: Place = HOME[DRAW_ORDER[i] as number];
+        const rr: number = radiusOf(DRAW_ORDER[i], 352, p.s);
+        return { label: label, x: p.x * 760 - rr, y: p.y * 352 - rr, w: rr * 2, h: rr * 2 };
+      }
+    }
+    return { label: label, x: 0, y: 0, w: 0, h: 0 };
+  }
+
+  // 控件当前的设计面矩形（760×352 左上角）：有布局用布局，否则几何表/HOME 推导。
+  private padBoxOf(c: Ctl): PadGeom {
+    const label: string = this.ctlLabel(c);
+    const lp: LayoutPos | null = this.layoutFor(label);
+    if (lp !== null) {
+      const g: PadGeom = this.padGeomByLabel(label);
+      return {
+        label: label, x: lp.x, y: lp.y,
+        w: lp.w !== undefined ? lp.w : g.w,
+        h: lp.h !== undefined ? lp.h : g.h,
+      };
+    }
+    return this.padGeomByLabel(label);
+  }
+
+  // 选中控件（编辑态）— 用来做金色虚线圈和预期拖动目标
+  private padHitEdit(t: TouchObject, w: number, h: number): Ctl | null {
+    const u: number = unitOf(h, this.padScale);
+    for (let i = DRAW_ORDER.length - 1; i >= 0; i--) {
+      const c: Ctl = DRAW_ORDER[i];
+      const ctr: Point = { x: this.padCx(c, w, h), y: this.padCy(c, w, h) };
+      if (hitTestAt(c, t.x, t.y, ctr, u, this.padScaleOf(c))) return c;
+    }
+    return null;
+  }
+
+  private padActive(c: Ctl): boolean {
+    if (isWirebug(c) && !this.wirebugControlsOn) return false;
+    if (isCombo(c) && this.ctlComboText(c).length === 0) return false;
+    if (c === Ctl.DPAD_TOGGLE) return false;      // 由 VirtualPad 的 D-pad ± 按钮代替
+    if (c === Ctl.PALAMUTE) return false;          // 骑乘按钮当前不开放
+    if (c === Ctl.AUTO_RUN_R) return this.runLockOn;
+    return true;
+  }
+
+  // 组合键的按钮名（Controls.names），空串 = 这个槽没配组合
+  private ctlComboText(c: Ctl): string {
+    const i: number = comboIndex(c);
+    if (i < 0 || i >= this.combos.length) return '';
+    const bits: number[] = this.combos[i].bits;
+    if (bits.length === 0) return '';
+    const names: string[] = [];
+    for (const t of COMBO_TARGETS) {
+      if (bits.indexOf(t.bit) >= 0) names.push(t.label);
+    }
+    return names.join('+');
+  }
+
+  // drawWheel（TouchPad.java:1619）：按住 L 拖出的道具轮盘。8 个扇区圆点，
+  // 当前扇区高亮（绿 0xff67ffb2，半径 0.157r、描边 0.022r），其余 0.139r / 0.009r（0xbffad084）；
+  // 取消时整环变红并打一个大 X。
+  private padDrawWheel(): void {
+    const w: number = this.padW();
+    const h: number = this.padH();
+    if (w <= 0 || h <= 0) return;
+    const u: number = unitOf(h, this.padScale);
+    const r: number = 0.15 * u;
+    const x: number = this.wheelLX;
+    const y: number = this.wheelLY;
+    const ctx: CanvasRenderingContext2D = this.padCtx;
+    ctx.beginPath();
+    ctx.arc(x, y, r, 0, Math.PI * 2);
+    ctx.lineWidth = h * 0.004;
+    ctx.strokeStyle = this.wheelCancelled ? 'rgba(250,97,93,1)' : 'rgba(250,208,132,0.749)';
+    ctx.stroke();
+    if (this.wheelCancelled) {
+      const d: number = r * 0.25;
+      ctx.beginPath();
+      ctx.moveTo(x - d, y - d);
+      ctx.lineTo(x + d, y + d);
+      ctx.moveTo(x + d, y - d);
+      ctx.lineTo(x - d, y + d);
+      ctx.lineWidth = h * 0.004;
+      ctx.stroke();
+      return;
+    }
+    for (let i = 0; i < 8; i++) {
+      const a: number = (i * Math.PI) / 4;
+      const on: boolean = i === this.wheelSector;
+      ctx.beginPath();
+      ctx.arc(x + r * 0.84 * Math.cos(a), y + r * 0.84 * Math.sin(a),
+        r * (on ? 0.157 : 0.139), 0, Math.PI * 2);
+      ctx.lineWidth = r * (on ? 0.022 : 0.009);
+      ctx.strokeStyle = on ? 'rgba(103,255,178,1)' : 'rgba(250,208,132,0.749)';
+      ctx.stroke();
+    }
+  }
+
+  // MENU 的点击热区直径：与 Canvas 里 small(MENU) 的 r 同源，放大 1.6 倍方便手指
+  private padMenuHit(): number {
+    const h: number = this.padH();
+    return radiusOf(Ctl.MENU, unitOf(h > 0 ? h : 352, this.padScale), this.padScaleOf(Ctl.MENU)) * 1.6;
+  }
+
+  // marker（TouchPad.java:1607）：摇杆上方的 R（冲刺已触发）/ LOCK（冲刺已锁）小药丸。
+  private padMarker(cx: number, cy: number, r: number, label: string, on: boolean): void {
+    const ctx: CanvasRenderingContext2D = this.padCtx;
+    const w: number = label.length > 1 ? 0.38 * r : 0.215 * r;
+    ctx.fillStyle = on ? 'rgba(62,170,114,0.878)' : 'rgba(90,56,30,0.690)';
+    const x: number = cx - w, y: number = cy - 0.21 * r;
+    const rw: number = w * 2, rh: number = 0.42 * r, rad: number = 0.20 * r;
+    ctx.beginPath();
+    ctx.moveTo(x + rad, y);
+    ctx.lineTo(x + rw - rad, y);
+    ctx.quadraticCurveTo(x + rw, y, x + rw, y + rad);
+    ctx.lineTo(x + rw, y + rh - rad);
+    ctx.quadraticCurveTo(x + rw, y + rh, x + rw - rad, y + rh);
+    ctx.lineTo(x + rad, y + rh);
+    ctx.quadraticCurveTo(x, y + rh, x, y + rh - rad);
+    ctx.lineTo(x, y + rad);
+    ctx.quadraticCurveTo(x, y, x + rad, y);
+    ctx.closePath();
+    ctx.fill();
+    ctx.font = `${(label.length > 1 ? 0.20 : 0.25) * r}px HarmonyOS Sans SC, sans-serif`;
+    ctx.fillStyle = 'rgba(255,234,192,1)';
+    ctx.textAlign = 'center';
+    const m: TextMetrics = ctx.measureText(label);
+    const asc: number = m.fontBoundingBoxAscent !== undefined ? m.fontBoundingBoxAscent : 0;
+    const dsc: number = m.fontBoundingBoxDescent !== undefined ? m.fontBoundingBoxDescent : 0;
+    ctx.fillText(label, cx, cy + (asc - dsc) / 2);
+  }
+
+  // Ctl → Index.ets 里沿用的中文/符号标签
+  private ctlLabel(c: Ctl): string {
+    switch (c) {
+      case Ctl.LSTICK: return 'L3';
+      case Ctl.RSTICK: return 'R3';
+      case Ctl.DPAD: return 'DPAD';
+      case Ctl.A: return 'A';
+      case Ctl.B: return 'B';
+      case Ctl.X: return 'X';
+      case Ctl.Y: return 'Y';
+      case Ctl.L: return 'L';
+      case Ctl.R: return 'R';
+      case Ctl.ZL: return 'ZL';
+      case Ctl.ZR: return 'ZR';
+      case Ctl.MINUS: return '−';
+      case Ctl.PLUS: return '+';
+      case Ctl.L3: return 'L3';
+      case Ctl.R3: return 'R3';
+      case Ctl.MENU: return 'MENU';
+      case Ctl.MOD: return 'MOD';
+      case Ctl.AUTO_ZR: return '自动ZR';
+      case Ctl.DPAD_TOGGLE: return 'D-pad';
+      case Ctl.WIREBUG_A: return 'ZL+A';
+      case Ctl.WIREBUG_X: return 'ZL+X';
+      case Ctl.WIREBUG_B: return 'ZL+B';
+      case Ctl.WIREBUG_XA: return 'ZL+XA';
+      case Ctl.PALAMUTE: return '骑';
+      case Ctl.AUTO_RUN_R: return '跑';
+      default:
+        if (isCombo(c)) return '组合' + (comboIndex(c) + 1);
+        return '';
+    }
+  }
+
+  // 十字键被按下的臂（bit0 上、1 下、2 左、3 右），对齐 Controls 的方向位
+  private padDpadDirs(): number {
+    let d: number = 0;
+    if (this.padPressed('十字↑')) d |= 1;
+    if (this.padPressed('十字↓')) d |= 2;
+    if (this.padPressed('十字←')) d |= 4;
+    if (this.padPressed('十字→')) d |= 8;
+    return d;
+  }
+
+  // ---- 编辑态工具栏（对齐安卓 TouchPad.drawBar / barItem）----
+  // 9 项：− + Edit Add Delete Hide Grid Reset Done；h = H*0.085, w = H*0.17, gap = h*0.3, y = H*0.18
+  private editBarH(): number { return this.padH() * 0.085; }
+  private editBarW(): number { return this.padH() * 0.17; }
+  private editBarX(idx: number, total: number): number {
+    const h: number = this.editBarH();
+    const w: number = this.editBarW();
+    const gap: number = h * 0.3;
+    const all: number = total * w + (total - 1) * gap;
+    const x0: number = (this.padW() - all) / 2;
+    return x0 + idx * (w + gap);
+  }
+  private editBarY(): number { return this.padH() * 0.18; }
+
+  // 工具栏动作（对齐 TouchPad.toolbar）
+  private editBarAct(i: number): void {
+    const sel: number = this.padSel;
+    const c: number = i;
+    void c;
+    // 0=− 1=+ 2=Edit 3=Add 4=Delete 5=Hide 6=Grid 7=Reset 8=Done
+    if (i === 0 || i === 1) {
+      if (sel >= 0) {
+        const ct: Ctl = sel as Ctl;
+        const bx: PadGeom = this.padBoxOf(ct);
+        const nowS: number = this.padScaleOf(ct);
+        const ns: number = Math.max(0.5, Math.min(2.5, nowS + (i === 1 ? 0.1 : -0.1)));
+        this.movePadFull(this.ctlLabel(ct), bx.x, bx.y, bx.w, bx.h, ns, this.padUserShown(ct));
+      }
+    } else if (i === 2) {
+      // Edit = 单键外观编辑（安卓 SettingsMenu.editControl）：打开外观面板
+      if (sel >= 0) this.editStyleOpen = !this.editStyleOpen;
+    } else if (i === 3) {
+      // Add = 找第一个空闲组合槽（安卓 Controls.freeCombo）：显示它并居中选中
+      let free: number = -1;
+      for (let k = 0; k < this.combos.length; k++) {
+        if (this.combos[k].bits.length === 0) { free = k; break; }
+      }
+      if (free < 0) {
+        this.editHint = '没有空闲组合槽（见设置 → 组合键）';
+      } else {
+        const cc: Ctl = ((Ctl.COMBO1 as number) + free) as Ctl;
+        const label: string = this.ctlLabel(cc);
+        const g: PadGeom = this.padGeomByLabel(label);
+        this.movePadFull(label, (760 - g.w) / 2, (352 - g.h) / 2, g.w, g.h, 1, true);
+        this.padSel = cc as number;
+        this.editHint = '已选空闲槽 ' + label + '，请在设置 → 组合键绑定输出';
+      }
+    } else if (i === 4) {
+      if (sel >= 0) {
+        const ct: Ctl = sel as Ctl;
+        if (isCombo(ct)) {
+          // 删除已添加组合：清位置与显示，恢复默认
+          const label: string = this.ctlLabel(ct);
+          const out: LayoutPos[] = this.layoutPos.slice().filter((p: LayoutPos) => p.label !== label);
+          this.layoutPos = out;
+          this.padSel = -1;
+        } else {
+          this.editHint = '普通键不能删除，用「隐藏」';
+        }
+      }
+    } else if (i === 5) {
+      if (sel >= 0) {
+        const ct: Ctl = sel as Ctl;
+        if (ct !== Ctl.MENU) {
+          const bx: PadGeom = this.padBoxOf(ct);
+          this.movePadFull(this.ctlLabel(ct), bx.x, bx.y, bx.w, bx.h, this.padScaleOf(ct), !this.padUserShown(ct));
+        }
+      }
+    } else if (i === 6) {
+      this.padGridOn = !this.padGridOn;
+    } else if (i === 7) {
+      this.resetLayout(true);
+    } else if (i === 8) {
+      this.editLayout = false;
+      this.padSel = -1;
+      this.editHint = '';
+      this.editStyleOpen = false;
+      void this.saveLayout();
+    }
+  }
+
+  @Builder
+  PadEditBar() {
+    // 工具栏（9 项）以绝对坐标叠在 Canvas 之上（Canvas 为全屏 100%）
+    ForEach([0, 1, 2, 3, 4, 5, 6, 7, 8], (i: number) => {
+      Text(this.editBarLabel(i))
+        .fontSize(Math.max(9, this.padH() * 0.034))
+        .fontColor(i === 8 ? '#281010' : '#F0E4C8')
+        .textAlign(TextAlign.Center)
+        .width(this.editBarW())
+        .height(this.editBarH())
+        .backgroundColor(i === 8 ? '#F0E2B65C' : '#F0281010')
+        .borderRadius(4)
+        .borderWidth(1)
+        .borderColor('#C49646')
+        .position({ x: this.editBarX(i, 9), y: this.editBarY() })
+        .hitTestBehavior(HitTestMode.Block)
+        .onClick(() => { this.editBarAct(i); })
+    }, (i: number) => '' + i)
+    // 下方提示（安卓 hint：工具栏下方一条，按需显示）
+    if (this.editLayout && this.editStyleOpen && this.padSel >= 0) { this.PadEditStylePanel() }
+    if (this.editHint.length > 0) {
+      Text(this.editHint)
+        .fontSize(Math.max(9, this.padH() * 0.03))
+        .fontColor('#F0E4C8')
+        .textAlign(TextAlign.Center)
+        .width('100%')
+        .position({ x: 0, y: this.editBarY() + this.editBarH() * 1.25 })
+    }
+  }
+
+  private editStyleLabel(kind: number): string {
+    const c: Ctl = this.padSel as Ctl;
+    if (kind === 0) return ['默认', '圆', '圆角方', '方'][this.padShapeOf(c)];
+    if (kind === 1) return ['无', '↑', '↓', '←', '→', '★', '◆', '盾', '刃', '准星', '−'][this.padIconOf(c)];
+    if (kind === 2) return ['默认', '黑', '红', '蓝', '绿', '紫', '灰', '透明'][this.padColorOf(c)];
+    return (this.padHoldOf(c) ? '按住' : '点按');
+  }
+  private editStyleCycle(kind: number): void {
+    if (this.padSel < 0) return;
+    const c: Ctl = this.padSel as Ctl;
+    let sh: number = this.padShapeOf(c);
+    let ic: number = this.padIconOf(c);
+    let cl: number = this.padColorOf(c);
+    let ho: boolean = this.padHoldOf(c);
+    if (kind === 0) sh = (sh + 1) % 4;
+    else if (kind === 1) ic = (ic + 1) % 11;
+    else if (kind === 2) cl = (cl + 1) % 8;
+    else ho = !ho;
+    this.setPadStyle(c, sh, ic, cl, this.padOutlineOf(c), ho);
+  }
+  private editOutlineStep(delta: number): void {
+    if (this.padSel < 0) return;
+    const c: Ctl = this.padSel as Ctl;
+    const no: number = Math.max(0, Math.min(300, this.padOutlineOf(c) + delta));
+    this.setPadStyle(c, this.padShapeOf(c), this.padIconOf(c), this.padColorOf(c), no, this.padHoldOf(c));
+  }
+
+  @Builder
+  PadEditStylePanel() {
+    Column({ space: 4 }) {
+      Text(this.padSel >= 0 ? ('外观：' + this.ctlLabel(this.padSel as Ctl)) : '外观')
+        .fontSize(12).fontColor('#E2B65C')
+      Row({ space: 6 }) {
+        this.Chip('形状 ' + this.editStyleLabel(0), false, () => { this.editStyleCycle(0); })
+        this.Chip('图标 ' + this.editStyleLabel(1), false, () => { this.editStyleCycle(1); })
+      }
+      Row({ space: 6 }) {
+        this.Chip('底色 ' + this.editStyleLabel(2), false, () => { this.editStyleCycle(2); })
+        this.Chip(this.editStyleLabel(3), false, () => { this.editStyleCycle(3); })
+      }
+      Row({ space: 6 }) {
+        this.Chip('描边 −', false, () => { this.editOutlineStep(-10); })
+        this.Chip('描边 ' + this.padOutlineOf(this.padSel as Ctl), false, () => { /* display */ })
+        this.Chip('描边 +', false, () => { this.editOutlineStep(10); })
+      }
+    }
+    .padding(8)
+    .backgroundColor('#CC281010')
+    .borderRadius(6)
+    .borderWidth(1)
+    .borderColor('#C49646')
+    .position({ x: 16, y: this.editBarY() + this.editBarH() * 1.8 })
+    // 阻断触摸穿透到下层 Canvas（否则点 chip 会顺带选中/拖动画布上的控件）
+    .hitTestBehavior(HitTestMode.Block)
+  }
+
+  private editBarLabel(i: number): string {
+    switch (i) {
+      case 0: return '−';
+      case 1: return '+';
+      case 2: return '编辑';
+      case 3: return '添加';
+      case 4: return '删除';
+      case 5: return (this.padSel >= 0 && !this.padUserShown(this.padSel as Ctl)) ? '显示' : '隐藏';
+      case 6: return this.padGridOn ? '网格✓' : '网格';
+      case 7: return '重置';
+      default: return '完成';
+    }
+  }
+
+  // ---- Canvas 版虚拟按键：逐行移植 Glyphs.java -------------------------------------------
+  // 与旧的 Path 组件版本并存（旧版保留在 VirtualPad 里作对照）。
+  // 为什么用 Canvas：ArkUI 的 Path 不支持 lineJoin/lineCap，描边宽度会被外层 scale 放大，
+  // 也无法真正挖孔（齿轮内圈）。Canvas 的 arc/quadraticCurveTo/fill/stroke 与安卓 Canvas 一一对应。
+  @Builder
+  PadCanvas() {
+    Canvas(this.padCtx)
+      .width('100%')
+      .height('100%')
+      .hitTestBehavior(HitTestMode.Transparent)
+      .onReady(() => {
+        // onReady 时量一次真实尺寸：Canvas 自己的 vp 尺寸才是绘制与命中的共同基准
+        this.padSizeW = this.padCvW;
+        this.padSizeH = this.padCvH;
+        this.drawPadCanvas(this.padSizeW, this.padSizeH);
+      })
+      // 触摸必须由 Canvas 自己接管：Canvas 没有子组件，子组件级 onTouch（旧 VirtualPad）一旦
+      // 不渲染，按键就只剩图画、没有任何触点落到 mhrise.setButton 上。
+      // 命中判定走 PadGeometry.hitTest（TouchPad.java:406 逐行移植），未命中交给 XComponent。
+      .onTouch((event: TouchEvent) => { this.onPadCanvasTouch(event); })
+      .onAreaChange((o: Area, n: Area) => {
+        this.padCvW = this.areaLen(n.width);
+        this.padCvH = this.areaLen(n.height);
+        if (Math.abs(this.padCvW - this.padSizeW) > 0.5 || Math.abs(this.padCvH - this.padSizeH) > 0.5) {
+          this.padSizeW = this.padCvW;
+          this.padSizeH = this.padCvH;
+        }
+        this.drawPadCanvas(this.padCvW, this.padCvH);
+      })
+  }
+
+  // 按下态会变，Canvas 必须每帧重画一次；否则按键永远停在"没按"的画面（读者看到的"点了没反应"）。
+  // 安卓是 onDraw + invalidate，这里用 60fps 的 DisplaySync 循环，画面与输入同步。
+  private startPadLoop(): void {
+    if (this.padLoop >= 0) return;
+    try {
+      const ds: displaySync.DisplaySync = displaySync.create();
+      ds.setExpectedFrameRateRange({ expected: 60, min: 30, max: 120 });
+      ds.on('frame', () => {
+        // 运行时层的齿轮点按请求：打开设置面板（旧 ArkUI 热区已拆除，这是唯一的设置入口）。
+        if (this.playing) {
+          try {
+            if (mhrise.touchOverlay('pollSettings') === 1) this.openSettings();
+          } catch (eP) { /* older runtime */ }
+          // 温度/热等级：batteryInfo/thermal 是同步系统查询，每 2 秒一次，推给运行时 HUD（XTH 同款）。
+          this.devStatsTick++;
+          if (this.devStatsTick >= 120) {
+            this.devStatsTick = 0;
+            let temp: number = -2147483648;
+            let level: number = -1;
+            let uv: number = 0;
+            let ma: number = 0;
+            try {
+              const t: number = batteryInfo.batteryTemperature;
+              if (typeof t === 'number' && !isNaN(t)) temp = Math.round(t);
+              const v: number = batteryInfo.voltage;         // µV
+              if (typeof v === 'number' && !isNaN(v)) uv = Math.round(v);
+              const c: number = batteryInfo.nowCurrent;      // mA, 负数 = 充电
+              if (typeof c === 'number' && !isNaN(c)) ma = Math.round(c);
+            } catch (eT) { /* ignore */ }
+            try {
+              const lv: number = thermal.getLevel();
+              if (typeof lv === 'number') level = lv;
+            } catch (eL) { /* ignore */ }
+            try { mhrise.setDeviceStats(temp, level, uv, ma); } catch (eD) { /* older runtime */ }
+          }
+        }
+      });
+      ds.start();
+      this.padSync = ds;
+      this.padLoop = 0;
+    } catch (e) {
+      this.padLoop = -1;
+    }
+  }
+
+  private stopPadLoop(): void {
+    if (this.padSync !== undefined) {
+      try { this.padSync.stop(); } catch (e) { /* ignore */ }
+      this.padSync = undefined;
+    }
+    this.padLoop = -1;
+  }
+
+  // 安卓 TouchPad.java 的触点状态机精简版：按下认领控件，抬起按认领的控件释放。
+  // key 用 TouchObject.id（以手指 id 区分多点）。
+  private onPadCanvasTouch(event: TouchEvent): void {
+    const now: number = Date.now();
+    const pts: TouchObject[] = event.changedTouches.length > 0 ? event.changedTouches : event.touches;
+    // 编辑布局：按下选控件/开始拖，移动改位置，抬手存盘；期间不向游戏送任何按键。
+    if (this.editLayout) {
+      for (const t of pts) {
+        if (event.type === TouchType.Down) this.padEditDown(t);
+        else if (event.type === TouchType.Move) this.padEditMove(t);
+        else if (event.type === TouchType.Up || event.type === TouchType.Cancel) this.padEditUp(t, event.type === TouchType.Cancel);
+      }
+      return;
+    }
+    if (event.type === TouchType.Down) {
+      for (const t of pts) this.padCanvasDown(t, now);
+    } else if (event.type === TouchType.Move) {
+      for (const t of event.touches) this.padCanvasMove(t, now);
+    } else if (event.type === TouchType.Up || event.type === TouchType.Cancel) {
+      for (const t of pts) this.padCanvasUp(t, event.type === TouchType.Cancel);
+    }
+  }
+
+  // 进入编辑布局：先把正在按的触屏键全部松掉（安卓 startEditing: pad.releaseAll()）
+  private enterEditLayout(): void {
+    this.padTouchCtl.forEach((c: number) => {
+      this.holdBits(this.ctlBits(c as Ctl), false);
+    });
+    this.padTouchCtl.clear();
+    this.leftStickDown = false;
+    this.dpadApply(0);
+    this.ifWheelEndWheel();
+    this.pressedLabels = [];
+    this.editLayout = true;
+    this.padSel = -1;
+    this.editHint = '';
+    this.editStyleOpen = false;
+    this.editActive = false;
+  }
+
+  private ifWheelEndWheel(): void {
+    if (this.padWheelOpen) this.endWheel();
+  }
+
+  // ---- 编辑布局触摸（安卓 TouchPad.pointerDown 的 editing 分支）----
+  private padEditDown(t: TouchObject): void {
+    const w: number = this.padW();
+    const h: number = this.padH();
+    const c: Ctl | null = this.padHitEdit(t, w, h);
+    hilog.info(0x4D485249, 'MHRisePad', 'editDown x=%{public}f y=%{public}f w=%{public}f h=%{public}f hit=%{public}s sel=%{public}d',
+      t.x, t.y, w, h, c === null ? '-' : this.ctlLabel(c), this.padSel);
+    if (c === null) { this.editActive = false; return; }
+    this.padSel = c as number;
+    this.editActive = true;
+    const ctr = this.padCx(c, w, h);
+    const ctrY = this.padCy(c, w, h);
+    this.editDx = ctr - t.x;
+    this.editDy = ctrY - t.y;
+    // 拖动期间不向游戏送按键（安卓 editing 下 pointerDown 直接 return）
+  }
+
+  private padEditMove(t: TouchObject): void {
+    if (!this.editActive || this.padSel < 0) return;
+    const w: number = this.padW();
+    const h: number = this.padH();
+    if (w <= 0 || h <= 0) return;
+    const c: Ctl = this.padSel as Ctl;
+    let nx: number = t.x + this.editDx;
+    let ny: number = t.y + this.editDy;
+    if (this.padGridOn) {
+      const g: number = h / 40;
+      nx = Math.round(nx / g) * g;
+      ny = Math.round(ny / g) * g;
+    }
+    this.movePadToVp(c, nx, ny, w, h);
+  }
+
+  private padEditUp(t: TouchObject, cancel: boolean): void {
+    if (!this.editActive) return;
+    this.editActive = false;
+    // 抬手立即存盘（TouchPad.java:753 if (editing) host.layoutChanged()）
+    void t; void cancel;
+    void this.saveLayout();
+  }
+
+  // 当前有没有触点认领了左摇杆（-1 = 没有）。用来决定摇杆画在原位还是画在手指下。
+  private padStickTouch(): number {
+    for (const e of this.padTouchCtl.entries()) {
+      if (e[1] === Ctl.LSTICK) return e[0];
+    }
+    return -1;
+  }
+
+  // 屏幕尺寸（vp）：Canvas 的 CSS 坐标系与 winW/winH 同量纲，命中判定统一用这一套。
+  private padW(): number {
+    if (this.padCvW > 0) return this.padCvW;
+    return this.winW > 0 ? this.winW : this.surfW;
+  }
+  private padH(): number {
+    if (this.padCvH > 0) return this.padCvH;
+    return this.winH > 0 ? this.winH : this.surfH;
+  }
+
+  // 安卓 TouchPad.pointerDown：从后往前（后画的在上层）找第一个命中的控件。
+  private padCanvasDown(t: TouchObject, now: number): void {
+    if (this.padTouchCtl.has(t.id)) return;
+    const w: number = this.padW();
+    const h: number = this.padH();
+    if (w <= 0 || h <= 0) return;
+    const u: number = unitOf(h, this.padScale);
+    for (let i = DRAW_ORDER.length - 1; i >= 0; i--) {
+      const c: Ctl = DRAW_ORDER[i];
+      if (c === Ctl.DPAD && !this.showDpad) continue;
+      if (!this.padShownAt(c)) continue;
+      const sc: number = this.padScaleOf(c);
+      const ctr: Point = { x: this.padCx(c, w, h), y: this.padCy(c, w, h) };
+      if (!hitTestAt(c, t.x, t.y, ctr, u, sc)) continue;
+      this.padTouchCtl.set(t.id, c as number);
+      this.padHoldCtl(c, sc, u, t.x, t.y, t.id, now);
+      return;
+    }
+    this.padMissDown(t, now);
+  }
+
+  // 命中控件后按下对应按键（bit 全走 Index 里已有的 padBit，与旧 VirtualPad 完全一致）
+  private padHoldCtl(c: Ctl, scale: number, u: number, x: number, y: number, id: number, now: number): void {
+    if (c === Ctl.LSTICK) {
+      this.stickTouchCx = this.padCx(Ctl.LSTICK, this.padW(), this.padH());
+      this.stickTouchCy = this.padCy(Ctl.LSTICK, this.padW(), this.padH());
+      this.leftStickDown = true;
+      this.stickTapEligible = this.stickTapOn;
+      this.stickTapX = x;
+      this.stickTapY = y;
+      if (this.sprintLocked) this.sprintLocked = false;
+      this.updateStick(0, 0);
+      return;
+    }
+    if (c === Ctl.RSTICK) {
+      // 右摇杆按下 = R3 键（安卓 RSTICK 的点击语义），不做位移摇杆
+      this.press(NPAD_RSTICK);
+      this.setPadPressed('R3', true);
+      return;
+    }
+    if (c === Ctl.DPAD) {
+      this.dpadDirs = -1;   // 强制 dpadApply 认为"上一态未知"，先释放再按下
+      this.padDpadAt(x, y, u, scale, true);
+      return;
+    }
+    const label: string = this.ctlLabel(c);
+    this.holdBits(this.ctlBits(c), true);
+    this.setPadPressed(label, true);
+    // 按住 L/R 滑动道具轮盘（安卓 slide_switch）
+    if ((c === Ctl.L || c === Ctl.R) && this.slideSwitchOn) {
+      this.padWheelDown(x, y, c === Ctl.L);
+    }
+    void now;
+  }
+
+  private padCanvasMove(t: TouchObject, now: number): void {
+    const c: number | undefined = this.padTouchCtl.get(t.id);
+    if (c === undefined) {
+      // 没认领控件的触点 = 背景（镜头滑动 / 原来送原生触点那一路）
+      const f: CameraFinger | undefined = this.camFingers.get(t.id);
+      if (f !== undefined) this.camSwipeMove(f, t.x, t.y, now);
+      else this.sendTouchEx(t.id, t.x, t.y, 3);
+      const bt: BlankTouch | undefined = this.blankTouches.get(t.id);
+      if (bt === undefined) return;
+      if (Math.hypot(t.x - bt.x, t.y - bt.y) > 14) bt.moved = true;
+      return;
+    }
+    if (c === Ctl.LSTICK) {
+      if (this.stickTapEligible && Math.hypot(t.x - this.stickTapX, t.y - this.stickTapY) > 8) {
+        this.stickTapEligible = false;
+      }
+      this.updateStick(t.x - this.stickTouchCx, t.y - this.stickTouchCy);
+      return;
+    }
+    if (c === Ctl.DPAD) {
+      const h: number = this.padH();
+      this.padDpadAt(t.x, t.y, unitOf(h, this.padScale), this.padScaleOf(Ctl.DPAD), false);
+      return;
+    }
+    if ((c === Ctl.L || c === Ctl.R) && this.padWheelOpen) this.aimWheel(t.x, t.y);
+  }
+
+  private padCanvasUp(t: TouchObject, cancel: boolean): void {
+    const c: number | undefined = this.padTouchCtl.get(t.id);
+    if (c === undefined) { this.padMissUp(t, cancel); return; }
+    this.padTouchCtl.delete(t.id);
+    if (c === Ctl.LSTICK) {
+      const tap: boolean = this.stickTapEligible && this.stickTapOn;
+      this.stickTapEligible = false;
+      this.releaseStick();
+      if (tap && !cancel) this.tapLeftStick();
+      return;
+    }
+    if (c === Ctl.RSTICK) {
+      this.release(NPAD_RSTICK);
+      this.setPadPressed('R3', false);
+      return;
+    }
+    if (c === Ctl.DPAD) {
+      this.dpadApply(0);
+      return;
+    }
+    const label: string = this.ctlLabel(c);
+    this.holdBits(this.ctlBits(c), false);
+    this.setPadPressed(label, false);
+    if (this.padWheelOpen) this.endWheel();
+  }
+
+  // 十字键：触点落在半宽内 → 按 45° 扇区求臂位（复用 VirtualPad 的 dpadDirsAt 公式）
+  private padDpadAt(px: number, py: number, u: number, scale: number, force: boolean): void {
+    const ctr: Point = { x: this.padCx(Ctl.DPAD, this.padW(), this.padH()), y: this.padCy(Ctl.DPAD, this.padW(), this.padH()) };
+    const half: number = radiusOf(Ctl.DPAD, u, scale);
+    const arm: number = half * 0.36;
+    const dx: number = px - ctr.x;
+    const dy: number = py - ctr.y;
+    if (Math.sqrt(dx * dx + dy * dy) < arm * 0.35) {
+      if (force) this.dpadDirs = 0;
+      this.dpadApply(0);
+      return;
+    }
+    const a: number = Math.atan2(dy, dx) * 180 / Math.PI;
+    const sector: number = Math.floor(((a + 360 + 22.5) % 360) / 45);
+    let d: number = 0;
+    if (sector === 0) d = 8;
+    else if (sector === 1) d = 8 | 2;
+    else if (sector === 2) d = 2;
+    else if (sector === 3) d = 4 | 2;
+    else if (sector === 4) d = 4;
+    else if (sector === 5) d = 4 | 1;
+    else if (sector === 6) d = 1;
+    else d = 8 | 1;
+    if (force && this.dpadDirs === d) this.dpadDirs = 0;
+    this.dpadApply(d);
+  }
+
+  // 按住 L/R 起轮盘：中心取该键中心（安卓 beginWheel 用按键中心）
+  private padWheelDown(x: number, y: number, left: boolean): void {
+    if (!this.wheelSlideOn) return;
+    const c: Ctl = left ? Ctl.L : Ctl.R;
+    this.wheelLX = this.padCx(c, this.padW(), this.padH());
+    this.wheelLY = this.padCy(c, this.padW(), this.padH());
+    this.padWheelX0 = x;
+    this.padWheelY0 = y;
+    this.padWheelLeft = left;
+    this.padWheelOpen = true;
+  }
+
+  // 没砸到任何控件 → 当成背景：走原来 XComponent 上的那套逻辑（镜头滑动 / 轻点 A / 送原生触点）
+  private padMissDown(t: TouchObject, now: number): void {
+    if (this.radialDown(t.id, t.x, t.y)) return;
+    if (this.itemBarHits(t.x, t.y) && this.itemBarDown(t.id, t.x, t.y)) return;
+    if (!this.camFingerDown(t.id, t.x, t.y, now)) this.sendTouchEx(t.id, t.x, t.y, 1);
+    if (this.blankAEnabled()) this.blankTouches.set(t.id, { x: t.x, y: t.y, t: now, moved: false });
+  }
+
+  private padMissUp(t: TouchObject, cancel: boolean): void {
+    if (this.camFingers.delete(t.id)) this.camFingerUp();
+    else this.sendTouchEx(t.id, t.x, t.y, cancel ? 2 : 0);
+    // 轻点空白 = 短促按 A（安卓 blank_area_as_A）；拖动过、超时或取消都不算轻点
+    const bt: BlankTouch | undefined = this.blankTouches.get(t.id);
+    this.blankTouches.delete(t.id);
+    if (cancel || bt === undefined) return;
+    if (!bt.moved && this.blankAEnabled() && Date.now() - bt.t < 1000) {
+      this.pressQuiet(NPAD_A);
+      if (this.blankATimer >= 0) clearTimeout(this.blankATimer);
+      this.blankATimer = setTimeout(() => { this.release(NPAD_A); this.blankATimer = -1; }, 90);
+    }
   }
 
   @Builder
@@ -3049,6 +4150,9 @@ struct Index {
             this.surfH = this.areaLen(n.height);
             hilog.info(0x4D485249, 'MHRiseShell', 'SURFACE vp w=%{public}f h=%{public}f scaleX=%{public}f scaleY=%{public}f',
               this.surfW, this.surfH, this.surfW / 760, this.surfH / 352);
+            // The runtime's own touch overlay places its controls in fractions of the surface: it needs the
+            // surface's size in these same units (vp) to turn a finger's position into one.
+            try { mhrise.setSurfaceSize(this.surfW, this.surfH); } catch (eS) { /* older runtime */ }
             this.onSurface();
           })
           .onDestroy(() => {
@@ -3056,6 +4160,9 @@ struct Index {
             this.startedSid = '';
             mhrise.setSurface('');
           })
+          // XComponent 放在最底层：套了 .hitTestBehavior(HitTestMode.Transparent) 后触点仍从顶层
+          // Canvas 向下穿透过来，未被按键认领的触点在这里按原逻辑处理（镜头滑动 / 轻点 A / 送原生触点）。
+          .hitTestBehavior(HitTestMode.Transparent)
           // 多指触控：右半屏空白触点归滑动镜头（cameraSwipe），其余触点逐指送 setTouchEx
           // （面板触控状态：1 down，3 move，0 up，2 cancel —— 安卓 touch_point 语义）。
           .onTouch((event: TouchEvent) => {
@@ -3088,35 +4195,11 @@ struct Index {
         this.Launcher()
       }
       if (this.playing) {
-        if (this.showPad && this.padVisible()) { this.VirtualPad() }
-        // 安卓 MENU：位置 (0.50,0.07)，Glyphs.small(MENU) 画的是 r*0.09 圆盘 + 8 齿齿轮(r*0.62) + 挖孔。
-        // 原先这里是 Button('⚙')：HarmonyOS 默认字体里没有 U+2699，格子里只剩下空圆盘。
-        Stack() {
-          Circle({ width: 29.57, height: 29.57 })
-            .fill(C_WINE_90)
-            .stroke(C_BRONZE)
-            .strokeWidth(29.57 / 2 * 0.09)
-            .position({ x: 0, y: 0 })
-          // 齿轮本体 r = 0.62*(29.57/2) = 9.17 → 直径 18.33，居中：x=y=(29.57-18.33)/2
-          Path({ width: 18.33, height: 18.33 })
-            .commands(this.gearPath(18.33))
-            .fill(C_GOLD)
-            .position({ x: 5.62, y: 5.62 })
-          // 中心孔 0.34*9.17=3.12 → 直径 6.24，居中：(29.57-6.24)/2
-          Circle({ width: 6.24, height: 6.24 })
-            .fill(C_WINE_90)
-            .position({ x: 11.67, y: 11.67 })
-        }
-        .width(29.57)
-        .height(29.57)
-        .alignContent(Alignment.TopStart)
-        .scale({
-          x: this.winW > 0 ? this.winW / 760 : 1,
-          y: this.winH > 0 ? this.winH / 352 : 1,
-          centerX: 0, centerY: 0
-        })
-        .position({ x: 365.2, y: 9.9 })
-        .onClick(() => { this.openSettings(); })
+        // 触控层只有一层：libnnsdk 的 ImGui overlay（nvn/rise_touch_pad.cpp）。
+        // 旧的 ArkUI Canvas/Path 层已拆除 —— 不再挂载、不再参与命中；绘制、输入、编辑全部在运行时层。
+        // （padVisible/padUseCanvas/enterEditLayout 等旧层代码保留在文件里但无挂载点，随后可删。）
+        // 齿轮（设置/长按编辑）由运行时层绘制与命中（nvn/rise_touch_pad.cpp 的 C_SETTINGS）：
+        // 点按 → pollSettings → openSettings()；长按 → 运行时编辑器。ArkUI 热区已拆除。
         if (this.warmText.length > 0) {
           Text(this.warmText)
             .fontSize(9)
@@ -3439,38 +4522,63 @@ struct Index {
 
   // 安卓 choice/exclusive：行内显示当前值 + ▾，点行循环切换。
   @Builder
-  RadioGroup(title: string, group: string, items: FlagItem[]) {
+  // 选项行：点一下原地展开成按钮组（XTH 的做法），选完自动收起。
+  // 之前整行 onClick 是 cycleRadio——每点一次就切到下一个值，所以永远弹不出列表。
+  // 高级选项的折叠开关：点一下展开/收起本分类里的进阶项。
+  @Builder
+  AdvToggle() {
     Row() {
-      Text(title).fontSize(this.msp(16)).fontColor('#F0E4C8').layoutWeight(1)
-      Text(this.radioLabel(group, items) + ' ▾').fontSize(this.msp(16)).fontColor('#E2B65C')
-      Text('?')
-        .fontSize(this.msp(13)).fontColor('#E2B65C').fontWeight(FontWeight.Bold)
-        .width(this.mdp(22)).height(this.mdp(22)).textAlign(TextAlign.Center)
-        .borderRadius(this.mdp(11)).borderWidth(this.mdp(1)).borderColor('#C49646')
-        .margin({ left: this.mdp(10) })
-        .onClick(() => { this.helpKey = this.helpKey === group ? '' : group; })
+      Text(this.advOpen ? '⌃' : '⌄').fontSize(this.msp(15)).fontColor('#E2B65C')
+      Text(this.advOpen ? '收起高级选项' : '展开高级选项（更多参数）')
+        .fontSize(this.msp(14)).fontColor('#E2B65C').margin({ left: this.mdp(6) })
     }
     .width('100%')
-    .padding({ left: this.mdp(14), right: this.mdp(8), top: this.mdp(10), bottom: this.mdp(10) })
-    .margin({ top: this.mdp(4) })
-    .backgroundColor('#FF2C1614')
+    .justifyContent(FlexAlign.Center)
+    .padding({ top: this.mdp(10), bottom: this.mdp(10) })
+    .margin({ top: this.mdp(8) })
+    .backgroundColor('#FF241010')
     .borderRadius(this.mdp(2))
     .borderWidth(this.mdp(1))
     .borderColor('#C49646')
-    .onClick(() => { this.cycleRadio(group, items); })
+    .onClick(() => { this.advOpen = !this.advOpen; })
   }
 
   @Builder
-  ChoiceRow(title: string, key: string, values: ChoiceVal[]) {
-    Row() {
-      Text(title).fontSize(this.msp(16)).fontColor('#F0E4C8').layoutWeight(1)
-      Text(this.choiceLabel(key, values) + ' ▾').fontSize(this.msp(16)).fontColor('#E2B65C')
-      Text('?')
-        .fontSize(this.msp(13)).fontColor('#E2B65C').fontWeight(FontWeight.Bold)
-        .width(this.mdp(22)).height(this.mdp(22)).textAlign(TextAlign.Center)
-        .borderRadius(this.mdp(11)).borderWidth(this.mdp(1)).borderColor('#C49646')
-        .margin({ left: this.mdp(10) })
-        .onClick(() => { this.helpKey = this.helpKey === key ? '' : key; })
+  RadioGroup(title: string, group: string, items: FlagItem[]) {
+    Column() {
+      Row() {
+        Text(title).fontSize(this.msp(16)).fontColor('#F0E4C8').layoutWeight(1)
+        Text(this.radioLabel(group, items)).fontSize(this.msp(16)).fontColor('#E2B65C')
+        Text(this.openRow === 'r:' + group ? '⌃' : '⌄')
+          .fontSize(this.msp(16)).fontColor('#E2B65C').margin({ left: this.mdp(6) })
+        Text('?')
+          .fontSize(this.msp(13)).fontColor('#E2B65C').fontWeight(FontWeight.Bold)
+          .width(this.mdp(22)).height(this.mdp(22)).textAlign(TextAlign.Center)
+          .borderRadius(this.mdp(11)).borderWidth(this.mdp(1)).borderColor('#C49646')
+          .margin({ left: this.mdp(10) })
+          .onClick(() => { this.helpKey = this.helpKey === group ? '' : group; })
+      }
+      .width('100%')
+      .onClick(() => { this.openRow = this.openRow === 'r:' + group ? '' : 'r:' + group; })
+      if (this.openRow === 'r:' + group) {
+        Flex({ wrap: FlexWrap.Wrap }) {
+          Button('默认')
+            .fontSize(this.msp(14)).height(this.mdp(34)).margin({ right: this.mdp(6), bottom: this.mdp(6) })
+            .backgroundColor(this.radioCurrent(group) === '' ? '#C49646' : '#3A2A1A')
+            .fontColor(this.radioCurrent(group) === '' ? '#281010' : '#F0E4C8')
+            .borderRadius(this.mdp(2))
+            .onClick(() => { this.pickRadio(group, ''); this.openRow = ''; })
+          ForEach(items, (it: FlagItem) => {
+            Button(it.label)
+              .fontSize(this.msp(14)).height(this.mdp(34)).margin({ right: this.mdp(6), bottom: this.mdp(6) })
+              .backgroundColor(this.radioCurrent(group) === it.key ? '#C49646' : '#3A2A1A')
+              .fontColor(this.radioCurrent(group) === it.key ? '#281010' : '#F0E4C8')
+              .borderRadius(this.mdp(2))
+              .onClick(() => { this.pickRadio(group, it.key); this.openRow = ''; })
+          }, (it: FlagItem) => it.key)
+        }
+        .width('100%').margin({ top: this.mdp(6) })
+      }
     }
     .width('100%')
     .padding({ left: this.mdp(14), right: this.mdp(8), top: this.mdp(10), bottom: this.mdp(10) })
@@ -3479,7 +4587,48 @@ struct Index {
     .borderRadius(this.mdp(2))
     .borderWidth(this.mdp(1))
     .borderColor('#C49646')
-    .onClick(() => { this.cycleChoice(key, values); })
+  }
+
+  @Builder
+  // 同 RadioGroup：展开成按钮组而不是每点一次换一个值。
+  @Builder
+  ChoiceRow(title: string, key: string, values: ChoiceVal[]) {
+    Column() {
+      Row() {
+        Text(title).fontSize(this.msp(16)).fontColor('#F0E4C8').layoutWeight(1)
+        Text(this.choiceLabel(key, values)).fontSize(this.msp(16)).fontColor('#E2B65C')
+        Text(this.openRow === 'c:' + key ? '⌃' : '⌄')
+          .fontSize(this.msp(16)).fontColor('#E2B65C').margin({ left: this.mdp(6) })
+        Text('?')
+          .fontSize(this.msp(13)).fontColor('#E2B65C').fontWeight(FontWeight.Bold)
+          .width(this.mdp(22)).height(this.mdp(22)).textAlign(TextAlign.Center)
+          .borderRadius(this.mdp(11)).borderWidth(this.mdp(1)).borderColor('#C49646')
+          .margin({ left: this.mdp(10) })
+          .onClick(() => { this.helpKey = this.helpKey === key ? '' : key; })
+      }
+      .width('100%')
+      .onClick(() => { this.openRow = this.openRow === 'c:' + key ? '' : 'c:' + key; })
+      if (this.openRow === 'c:' + key) {
+        Flex({ wrap: FlexWrap.Wrap }) {
+          ForEach(values, (c: ChoiceVal) => {
+            Button(c.label)
+              .fontSize(this.msp(14)).height(this.mdp(34)).margin({ right: this.mdp(6), bottom: this.mdp(6) })
+              .backgroundColor(this.currentValue(key) === c.value ? '#C49646' : '#3A2A1A')
+              .fontColor(this.currentValue(key) === c.value ? '#281010' : '#F0E4C8')
+              .borderRadius(this.mdp(2))
+              .onClick(() => { this.setChoice(key, c.value); this.openRow = ''; })
+          }, (c: ChoiceVal) => c.value)
+        }
+        .width('100%').margin({ top: this.mdp(6) })
+      }
+    }
+    .width('100%')
+    .padding({ left: this.mdp(14), right: this.mdp(8), top: this.mdp(10), bottom: this.mdp(10) })
+    .margin({ top: this.mdp(4) })
+    .backgroundColor('#FF2C1614')
+    .borderRadius(this.mdp(2))
+    .borderWidth(this.mdp(1))
+    .borderColor('#C49646')
   }
 
   private radioLabel(group: string, items: FlagItem[]): string {
@@ -3536,10 +4685,31 @@ struct Index {
   }
 
   @Builder
+  // 同上：展开成按钮组（带默认值版本）。
+  @Builder
   ChoiceRowDef(title: string, key: string, values: ChoiceVal[], defVal: string) {
-    Row() {
-      Text(title).fontSize(this.msp(16)).fontColor('#F0E4C8').layoutWeight(1)
-      Text(this.choiceLabelDef(key, values, defVal) + ' ▾').fontSize(this.msp(16)).fontColor('#E2B65C')
+    Column() {
+      Row() {
+        Text(title).fontSize(this.msp(16)).fontColor('#F0E4C8').layoutWeight(1)
+        Text(this.choiceLabelDef(key, values, defVal)).fontSize(this.msp(16)).fontColor('#E2B65C')
+        Text(this.openRow === 'c:' + key ? '⌃' : '⌄')
+          .fontSize(this.msp(16)).fontColor('#E2B65C').margin({ left: this.mdp(6) })
+      }
+      .width('100%')
+      .onClick(() => { this.openRow = this.openRow === 'c:' + key ? '' : 'c:' + key; })
+      if (this.openRow === 'c:' + key) {
+        Flex({ wrap: FlexWrap.Wrap }) {
+          ForEach(values, (c: ChoiceVal) => {
+            Button(c.label)
+              .fontSize(this.msp(14)).height(this.mdp(34)).margin({ right: this.mdp(6), bottom: this.mdp(6) })
+              .backgroundColor(this.choiceDefValue(key, defVal) === c.value ? '#C49646' : '#3A2A1A')
+              .fontColor(this.choiceDefValue(key, defVal) === c.value ? '#281010' : '#F0E4C8')
+              .borderRadius(this.mdp(2))
+              .onClick(() => { this.setChoice(key, c.value); this.openRow = ''; })
+          }, (c: ChoiceVal) => c.value)
+        }
+        .width('100%').margin({ top: this.mdp(6) })
+      }
     }
     .width('100%')
     .padding({ left: this.mdp(14), right: this.mdp(8), top: this.mdp(10), bottom: this.mdp(10) })
@@ -3548,7 +4718,6 @@ struct Index {
     .borderRadius(this.mdp(2))
     .borderWidth(this.mdp(1))
     .borderColor('#C49646')
-    .onClick(() => { this.cycleChoiceDef(key, values, defVal); })
   }
 
   private choiceLabel(key: string, values: ChoiceVal[]): string {
@@ -3770,19 +4939,26 @@ struct Index {
                 if (f.key === 'no_fps') { this.FlagRow(f) }
               }, (f: FlagItem) => f.key + (f.on ? '1' : '0'))
 
-              this.SecTitle('性能监视')
-              this.NoteRow('各项独立显示，关闭帧率计数器不影响性能监视。开启计数器并使用插帧时，REAL 表示实际渲染帧率。', '')
+              // 省电是日常项，常驻
               ForEach(this.flagItems, (f: FlagItem) => {
-                if (f.key === 'no_hud_frametime' || f.key === 'no_hud_cpu' || f.key === 'no_hud_gpu'
-                  || f.key === 'no_hud_ram' || f.key === 'no_hud_shaders' || f.key === 'no_hud_power'
-                  || f.key === 'no_hud_heat') { this.FlagRow(f) }
+                if (f.key === 'no_idle_fps') { this.FlagRow(f) }
               }, (f: FlagItem) => f.key + (f.on ? '1' : '0'))
-              Divider().color('#55C49646')
-              this.SecTitle('动态分辨率（OHOS 扩展）')
-              this.RadioGroup('动态分辨率', 'dynres', this.groupItems('dynres'))
-              ForEach(this.flagItems, (f: FlagItem) => {
-                if (f.key === 'no_present_grid') { this.FlagRow(f) }
-              }, (f: FlagItem) => f.key + (f.on ? '1' : '0'))
+
+              this.AdvToggle()
+              if (this.advOpen) {
+                this.SecTitle('性能监视')
+                this.NoteRow('各项独立显示，关闭帧率计数器不影响性能监视。开启计数器并使用插帧时，REAL 表示实际渲染帧率。', '')
+                ForEach(this.flagItems, (f: FlagItem) => {
+                  if (f.key === 'no_hud_frametime' || f.key === 'no_hud_cpu' || f.key === 'no_hud_gpu'
+                    || f.key === 'no_hud_ram' || f.key === 'no_hud_shaders' || f.key === 'no_hud_power'
+                    || f.key === 'no_hud_heat') { this.FlagRow(f) }
+                }, (f: FlagItem) => f.key + (f.on ? '1' : '0'))
+                this.SecTitle('动态分辨率（OHOS 扩展）')
+                this.RadioGroup('动态分辨率', 'dynres', this.groupItems('dynres'))
+                ForEach(this.flagItems, (f: FlagItem) => {
+                  if (f.key === 'no_present_grid') { this.FlagRow(f) }
+                }, (f: FlagItem) => f.key + (f.on ? '1' : '0'))
+              }
             } else if (this.settingsSection === 1) {
               this.SecTitle('特效')
               ForEach(this.flagItems, (f: FlagItem) => {
@@ -4260,7 +5436,11 @@ struct Index {
                 Text('显示虚拟手柄').fontSize(13).fontColor('#F0E4C8').layoutWeight(1)
                 Toggle({ type: ToggleType.Switch, isOn: this.showPad })
                   .selectedColor('#C49646')
-                  .onChange((v: boolean) => { this.showPad = v; this.padPref('tactil', v ? '1' : '0'); })
+                  .onChange((v: boolean) => {
+                    this.showPad = v;
+                    this.padPref('tactil', v ? '1' : '0');
+                    try { mhrise.touchOverlay('visible', v ? 1 : 0); } catch (e) { /* older runtime */ }
+                  })
               }.width('100%').height(34)
               this.StepperRow('不透明度', this.padOpacity, 20, 100, 5, '%', 'padOpacity')
               this.StepperRow('大小', this.padScale, 60, 160, 5, '%', 'padScale')
@@ -4284,6 +5464,13 @@ struct Index {
                 Toggle({ type: ToggleType.Switch, isOn: this.slideSwitchOn })
                   .selectedColor('#C49646')
                   .onChange((v: boolean) => { this.slideSwitchOn = v; this.padPref('slide', v ? '1' : '0'); })
+              }.width('100%').height(34)
+              // 翔虫组合键（Controls.java:48 WIREBUG_A/X/B/XA）：安卓由可选模块开关，默认开
+              Row() {
+                Text('翔虫组合键').fontSize(13).fontColor('#F0E4C8').layoutWeight(1)
+                Toggle({ type: ToggleType.Switch, isOn: this.wirebugControlsOn })
+                  .selectedColor('#C49646')
+                  .onChange((v: boolean) => { this.wirebugControlsOn = v; this.padPref('wirebug_controls', v ? '1' : '0'); })
               }.width('100%').height(34)
               Row() {
                 Text('显示十字键').fontSize(13).fontColor('#F0E4C8').layoutWeight(1)
@@ -4409,8 +5596,12 @@ struct Index {
                   }, (d: number) => '' + d)
                 }.width('100%')
               }, (w: number) => '' + w)
-              this.ActionRow('编辑布局', '保存', '移动和设置触屏按键外观；HUD 移动框在单独页面。',
-                () => { this.editLayout = !this.editLayout; if (!this.editLayout) { this.saveLayout(); } })
+              this.ActionRow('编辑布局', '打开',
+                '在游戏画面里直接拖动触屏按键、调大小、显隐；长按齿轮同样可进入。',
+                () => {
+                  this.showSettings = false;
+                  try { mhrise.touchOverlay('edit'); } catch (e) { /* older runtime */ }
+                })
               this.ActionRow('调整 HUD', this.hudAdjustOpen ? '完成' : '打开',
                 '独立移动小地图、道具袋、翔虫、武器卷轴、轮盘、快捷栏 HUD 框。',
                 () => { this.hudAdjustOpen = !this.hudAdjustOpen; if (this.hudAdjustOpen) this.loadHudAdjust(); else this.saveHudAdjust(); })
@@ -4867,6 +6058,7 @@ struct Index {
       const rl = await store.get('touch_runlock', '1') as string;
       const ws = await store.get('touch_wheel', '1') as string;
       const wr = await store.get('touch_wire', '0') as string;
+      const wbc = await store.get('wirebug_controls', '1') as string;
       const vb = await store.get('vibracion', '2') as string;
       const cs = await store.get('camera_swipe', '1') as string;
       const tp = await store.get('tactil', '1') as string;
@@ -4886,6 +6078,7 @@ struct Index {
       this.runLockOn = rl !== '0';
       this.wheelSlideOn = ws !== '0';
       this.wireOn = wr === '1';
+      this.wirebugControlsOn = wbc !== '0';
       this.padOpacity = Number(op);
       this.padScale = Number(sc);
       this.padDead = Number(dz);
@@ -5185,6 +6378,7 @@ struct Index {
   // returned undefined for this one, which silently hid the whole virtual pad (state=65,
   // playing/showPad both true, and still nothing drew).
   private padVisible(): boolean {
+    if (this.editLayout) return true;   // 编辑布局时始终显示（否则没法拖）
     if (!this.loadingControlsOn) return true;
     return (this.gameStateNow & 64) === 0;
   }
@@ -5435,6 +6629,27 @@ struct Index {
 
   private onTouchPoint(t: TouchObject, now: number, kind: number): void {
     // kind: 0 down, 1 move, 2 up, 3 cancel
+    // 每个触点先交给运行时 overlay（setTouchEx）：返回 1 = 控件认领（按键/摇杆/编辑拖动）。
+    // 这是 overlay 存在的实证 —— NOLOAD 探测在真机上不可靠（libnier 用 android_dlopen_ext 加载，
+    // 路径键对不上），所以层切换以"认领过一次"为准，而不是启动时的猜测。
+    const st: number = kind === 0 ? 1 : (kind === 1 ? 3 : (kind === 2 ? 0 : 2));
+    let claimed: boolean = false;
+    let panelWritten: boolean = false;
+    try {
+      const r: number | undefined = mhrise.setTouchEx(t.id, t.x, t.y, st);
+      claimed = r === 1;
+      panelWritten = r !== undefined; // 面板触控槽已由该调用写好（无论 overlay 是否存在）
+    } catch (eT) { /* older runtime without setTouchEx */ }
+    if (claimed) {
+      if (!this.padRuntimeOn) {
+        this.padRuntimeOn = true;  // @State：重建后卸掉 ArkUI 层
+        try { mhrise.touchOverlay('visible', this.showPad ? 1 : 0); } catch (e0) { /* older runtime */ }
+        hilog.info(0x4D485249, 'MHRisePad', 'touch layer: runtime (finger claimed)');
+      }
+      return;
+    }
+    // 未认领：轮盘 / 道具栏 / 镜头滑动 / 面板触控照旧。panelWritten 表示面板槽已写，下面的 sendTouchEx 跳过。
+    const panelDone: boolean = panelWritten;
     if (kind === 0) {
       // 快捷轮盘优先：命中显示中的轮盘图标即接管
       if (this.radialDown(t.id, t.x, t.y)) {
@@ -5447,18 +6662,17 @@ struct Index {
         return;
       }
       try { mhrise.diagTouch(0, t.x, t.y, this.surfW, this.surfH); } catch (eD0) { /* no probe */ }
-      if (!this.camFingerDown(t.id, t.x, t.y, now)) this.sendTouchEx(t.id, t.x, t.y, 1);
+      if (!panelDone && !this.camFingerDown(t.id, t.x, t.y, now)) this.sendTouchEx(t.id, t.x, t.y, 1);
       if (this.blankAEnabled()) this.blankTouches.set(t.id, { x: t.x, y: t.y, t: now, moved: false });
     } else if (kind === 1) {
       if (this.radialTouch !== null && this.radialTouch.id === t.id) { this.radialMove(t.id, t.x, t.y); this.radialPush(); return; }
       if (this.itemBarTouch !== null && this.itemBarTouch.id === t.id) { this.itemBarMove(t.id, t.x, t.y); return; }
       const f: CameraFinger | undefined = this.camFingers.get(t.id);
       if (f !== undefined) this.camSwipeMove(f, t.x, t.y, now);
-      else this.sendTouchEx(t.id, t.x, t.y, 3);
+      else if (!panelDone) this.sendTouchEx(t.id, t.x, t.y, 3);
       const bt: BlankTouch | undefined = this.blankTouches.get(t.id);
-      if (bt !== undefined) {
-        if (Math.hypot(t.x - bt.x, t.y - bt.y) > 14) bt.moved = true;
-      }
+      if (bt === undefined) return;
+      if (Math.hypot(t.x - bt.x, t.y - bt.y) > 14) bt.moved = true;
     } else {
       if (this.radialTouch !== null && this.radialTouch.id === t.id) {
         if (kind === 3) this.radialCancel();
@@ -5471,7 +6685,7 @@ struct Index {
         return;
       }
       if (this.camFingers.delete(t.id)) this.camFingerUp();
-      else this.sendTouchEx(t.id, t.x, t.y, kind === 3 ? 2 : 0);
+      else if (!panelDone) this.sendTouchEx(t.id, t.x, t.y, kind === 3 ? 2 : 0);
       const bt: BlankTouch | undefined = this.blankTouches.get(t.id);
       if (bt !== undefined) {
         this.blankTouches.delete(t.id);
@@ -5542,18 +6756,70 @@ struct Index {
     const out: LayoutPos[] = this.layoutPos.slice();
     let hit = false;
     for (let i = 0; i < out.length; i++) {
-      if (out[i].label === label) { out[i] = { label: label, x: x, y: y }; hit = true; break; }
+      if (out[i].label === label) {
+        const cur = out[i];
+        out[i] = { label: label, x: x, y: y, w: cur.w, h: cur.h, s: cur.s, shown: cur.shown,
+          shape: cur.shape, icon: cur.icon, color: cur.color, outline: cur.outline, hold: cur.hold };
+        hit = true; break;
+      }
     }
     if (!hit) out.push({ label: label, x: x, y: y });
     this.layoutPos = out;
   }
 
-  // 当前 layoutPos → JSON（与 'controles'/layout 同格式）。
+  // 拖动/工具栏：整条覆盖位置与外观字段（w/h 沿用几何表缺省，s 缩放，shown 显隐）
+  movePadFull(label: string, x: number, y: number, w: number, h: number, s: number, shown: boolean): void {
+    const out: LayoutPos[] = this.layoutPos.slice();
+    let hit = false;
+    for (let i = 0; i < out.length; i++) {
+      if (out[i].label === label) {
+        const cur = out[i];
+        out[i] = { label: label, x: x, y: y, w: w, h: h, s: s, shown: shown,
+          shape: cur.shape, icon: cur.icon, color: cur.color, outline: cur.outline, hold: cur.hold };
+        hit = true; break;
+      }
+    }
+    if (!hit) out.push({ label: label, x: x, y: y, w: w, h: h, s: s, shown: shown });
+    this.layoutPos = out;
+  }
+
+  // 单键外观：直接补丁该条记录（没有就按默认建一条）
+  private setPadStyle(c: Ctl, shape: number, icon: number, color: number, outline: number, hold: boolean): void {
+    const label: string = this.ctlLabel(c);
+    const bx: PadGeom = this.padBoxOf(c);
+    const out: LayoutPos[] = this.layoutPos.slice();
+    let hit = false;
+    for (let i = 0; i < out.length; i++) {
+      if (out[i].label === label) {
+        const cur = out[i];
+        out[i] = { label: label, x: cur.x, y: cur.y, w: cur.w !== undefined ? cur.w : bx.w,
+          h: cur.h !== undefined ? cur.h : bx.h, s: cur.s !== undefined ? cur.s : 1,
+          shown: cur.shown !== undefined ? cur.shown : true,
+          shape: shape, icon: icon, color: color, outline: outline, hold: hold };
+        hit = true; break;
+      }
+    }
+    if (!hit) out.push({ label: label, x: bx.x, y: bx.y, w: bx.w, h: bx.h, s: 1, shown: true,
+      shape: shape, icon: icon, color: color, outline: outline, hold: hold });
+    this.layoutPos = out;
+  }
+
+  // 当前 layoutPos → JSON（与 'controles'/layout 同格式，向后兼容旧字段）。
   private layoutJson(): string {
     let json = '[';
     for (let i = 0; i < this.layoutPos.length; i++) {
       const p = this.layoutPos[i];
-      json += (i > 0 ? ',' : '') + '{"label":"' + p.label + '","x":' + p.x + ',"y":' + p.y + '}';
+      json += (i > 0 ? ',' : '') + '{"label":"' + p.label + '","x":' + p.x + ',"y":' + p.y;
+      if (p.w !== undefined) json += ',"w":' + p.w;
+      if (p.h !== undefined) json += ',"h":' + p.h;
+      if (p.s !== undefined) json += ',"s":' + p.s;
+      if (p.shown !== undefined) json += ',"shown":' + (p.shown ? '1' : '0');
+      if (p.shape !== undefined) json += ',"shape":' + p.shape;
+      if (p.icon !== undefined) json += ',"icon":' + p.icon;
+      if (p.color !== undefined) json += ',"color":' + p.color;
+      if (p.outline !== undefined) json += ',"outline":' + p.outline;
+      if (p.hold !== undefined) json += ',"hold":' + (p.hold ? '1' : '0');
+      json += '}';
     }
     json += ']';
     return json;
@@ -5572,7 +6838,28 @@ struct Index {
       const label = it.substring(lb + 9, it.indexOf('"', lb + 9));
       const x = Number(it.substring(xs + 4, it.indexOf(',', xs)));
       const y = Number(it.substring(ys + 4, it.indexOf('}', ys)));
-      if (label.length > 0 && !Number.isNaN(x) && !Number.isNaN(y)) out.push({ label: label, x: x, y: y });
+      if (label.length > 0 && !Number.isNaN(x) && !Number.isNaN(y)) {
+        const lp: LayoutPos = { label: label, x: x, y: y };
+        const wm = it.indexOf('"w":');
+        if (wm >= 0) lp.w = Number(it.substring(wm + 4, it.indexOf(',', wm)));
+        const hm = it.indexOf('"h":');
+        if (hm >= 0) lp.h = Number(it.substring(hm + 4, it.indexOf(',', hm)));
+        const sm = it.indexOf('"s":');
+        if (sm >= 0) lp.s = Number(it.substring(sm + 4, it.indexOf(',', sm)));
+        const shm = it.indexOf('"shown":');
+        if (shm >= 0) lp.shown = it.substring(shm + 8, it.indexOf('}', shm)) !== '0';
+        const sfm = it.indexOf('"shape":');
+        if (sfm >= 0) lp.shape = Number(it.substring(sfm + 8, it.indexOf(',', sfm)));
+        const icm = it.indexOf('"icon":');
+        if (icm >= 0) lp.icon = Number(it.substring(icm + 7, it.indexOf(',', icm)));
+        const clm = it.indexOf('"color":');
+        if (clm >= 0) lp.color = Number(it.substring(clm + 8, it.indexOf(',', clm)));
+        const olm = it.indexOf('"outline":');
+        if (olm >= 0) lp.outline = Number(it.substring(olm + 10, it.indexOf(',', olm)));
+        const hlm = it.indexOf('"hold":');
+        if (hlm >= 0) lp.hold = it.substring(hlm + 7, it.indexOf('}', hlm)) !== '0';
+        out.push(lp);
+      }
     }
     return out;
   }
@@ -5674,10 +6961,11 @@ struct Index {
     }
   }
 
-  resetLayout(): void {
+  resetLayout(keepEditing: boolean = false): void {
     this.layoutPos = [];
-    this.editLayout = false;
-    this.saveLayout();
+    if (!keepEditing) this.editLayout = false;
+    this.padSel = -1;
+    void this.saveLayout();
   }
 
   // ---- 文件行读写（与安卓 SettingsMenu 的 lines()/writeLines() 同构）----
@@ -5849,6 +7137,7 @@ struct Index {
     if (this.restoreArmed !== 'restart') { this.restoreArmed = 'restart'; return; }
     this.restoreArmed = '';
     try { mhrise.stopRuntime(); } catch (e) { /* ignore */ }
+    this.stopPadLoop();
     this.playing = false;
     this.status = '重启中...';
     setTimeout(() => { this.enterGame(); }, 1500);

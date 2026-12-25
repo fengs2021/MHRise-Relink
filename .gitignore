@@ -116,3 +116,7 @@ tests/
 /tools/audio_cola_prueba.cpp
 /tools/check_mod_font.cpp
 /tools/*.lua
+
+# Build products and local preparation kept out of the tree (MHRise-Relink fork).
+/artifacts/
+/prepared/

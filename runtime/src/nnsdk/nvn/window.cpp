@@ -28,9 +28,16 @@
 #include "nnsdk/nvn/flags.h"
 #include "nnsdk/gperf.h"
 #include "nnsdk/frame_rate.h"
+#include "nnsdk/nvn/power_tier.h"
 #include "nnsdk/diag.h"
 #include "nnsdk/nvn/fsr.h"
 #include "nnsdk/nvn/hud.h"
+#include "nnsdk/diag.h"
+#if defined(MHRISE_TOUCH_OVERLAY)
+#include "nnsdk/nvn/gui_vk.h"
+#include "nnsdk/nvn/rise_touch_pad.h"
+#include <imgui.h>
+#endif
 #include "nnsdk/nvn/lsfg/framegen.h"
 #include "nnsdk/nvn/present_probe.h"
 #include "nnsdk/nvn/nvn.h"
@@ -658,6 +665,27 @@ void log_pace(const nvn::Window& w) {
         slowest = std::move(d.slow_summary);
         d.slow_summary.clear();
     }
+    // The scheduler's hints are per second (the vendor's own cadence): the 60 s block below was effectively
+    // silence, so the port looked like an idle app and the system sized CPU/GPU/DDR accordingly. `heavy` also
+    // follows the power tier, so an idle menu asks for the low gear too.
+    {
+        static clock::time_point last_scene = window_start;
+        if (now - last_scene >= std::chrono::seconds(1)) {
+            last_scene = now;
+            if (nnsdk::gperf::available()) {
+                const double elapsed = std::max(std::chrono::duration<double>(now - window_start).count(), 0.001);
+                const int measured = static_cast<int>(frames / elapsed);
+                const int interval = w.present_interval > 0 ? w.present_interval : 1;
+                const int ceil_fps = 60 / interval;
+                const int tier = nnsdk::powertier::current_fps();
+                nnsdk::gperf::update_config(static_cast<int>(w.extent.width), static_cast<int>(w.extent.height),
+                                            measured, tier ? tier : ceil_fps);
+                nnsdk::gperf::update_scene(measured, static_cast<int>(live), 0, 0,
+                                           static_cast<int64_t>(gettid()),
+                                           tier ? 0 : (measured * 2 >= ceil_fps ? 1 : 0));
+            }
+        }
+    }
     // Report the scene to the OHOS game service so the scheduler sizes resources for it
     // instead of treating the port as a generic app. Once per statistics window.
     if (slow || now - last_line >= std::chrono::seconds(60)) {
@@ -871,6 +899,30 @@ void show(nvn::Window& w, nvn::ResourceRef<nvn::Texture> source) {
         vkCmdClearColorImage(slot.cmd, target.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &color, 1, &range);
     }
     hud::record(slot.hud, slot.cmd, target.image, w.extent, w.format);
+#if defined(MHRISE_TOUCH_OVERLAY)
+    // The port's own on-screen controls, over the game's picture: the same slot hud::record just used, so the
+    // barriers line up (TRANSFER_DST_OPTIMAL in, TRANSFER_DST_OPTIMAL out).
+    {
+        if (!guivk::ready()) guivk::init(w.format, w.extent, static_cast<uint32_t>(w.images.size()));
+        guivk::on_swapchain(w.format, w.extent, static_cast<uint32_t>(w.images.size()));
+        nnsdk::diag::touchpad::init(guivk::ready(), guivk::why_off(), static_cast<int>(w.extent.width),
+                                    static_cast<int>(w.extent.height), static_cast<int>(w.images.size()));
+        if (guivk::ready()) {
+            ImGuiIO& io = ImGui::GetIO();
+            io.DisplaySize = ImVec2(static_cast<float>(w.extent.width), static_cast<float>(w.extent.height));
+            io.DeltaTime = 1.f / 60.f;
+            guivk::begin_frame();
+            touchpad::draw(io.DisplaySize.x, io.DisplaySize.y);
+            ImGui::Render();
+            if (guivk::has_draw_data()) {
+                nnsdk::diag::touchpad::first_frame(ImGui::GetDrawData()->CmdListsCount,
+                                                   ImGui::GetDrawData()->TotalVtxCount);
+            }
+            guivk::record(slot.cmd, target.image, w.extent, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                          VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+        }
+    }
+#endif
     const auto final_layout = slot.probe.record(slot.cmd, t, crop, w, target.image, path);
     present_image_barrier(slot.cmd, target.image, final_layout, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
     if ((r = vkEndCommandBuffer(slot.cmd)) != VK_SUCCESS ||
@@ -989,7 +1041,24 @@ void nvn::present(Window& w, int index) {
         using clock = std::chrono::steady_clock;
         static clock::time_point next = clock::now();
         static int64_t logged_period = 0;
-        const int cap = fps_cap();
+        int cap = fps_cap();
+        // Power tier (power_tier.h): while nothing happens, pace lower. 0 = no opinion, base kept.
+        {
+            const auto& in = nnsdk::host();
+            const uint32_t serial = in.input ? in.input->touch_serial.load(std::memory_order_relaxed) : 0;
+            const uint64_t buttons = in.input ? in.input->buttons.load(std::memory_order_relaxed) : 0;
+            const int32_t sx = in.input ? in.input->sticks[0].load(std::memory_order_relaxed) : 0;
+            const int32_t sy = in.input ? in.input->sticks[1].load(std::memory_order_relaxed) : 0;
+            static uint32_t seen_serial = 0;
+            static uint64_t seen_buttons = 0;
+            static int32_t seen_sx = 0, seen_sy = 0;
+            const bool input = serial != seen_serial || buttons != seen_buttons || sx != seen_sx || sy != seen_sy;
+            seen_serial = serial;
+            seen_buttons = buttons;
+            seen_sx = sx;
+            seen_sy = sy;
+            if (const int tier = nnsdk::powertier::tick(false, input)) cap = cap ? std::min(cap, tier) : tier;
+        }
         const float game_fps = game_max_fps(cap);
         // El MaxFps 60 verificado también puede venir de un cheat; sin límite del menú, no frenarlo con el intervalo NVN.
         const float fps = cap ? (game_fps > 0.0f ? game_fps : static_cast<float>(cap))
@@ -1005,8 +1074,11 @@ void nvn::present(Window& w, int index) {
             // the 60 Hz menus. A single-value range makes the system drop the panel to the
             // low rate and the 60 fps screens stall on it.
             const int target = static_cast<int>(std::lround(1e9 / period_ns));
+            // max must follow the pace instead of being pinned at 60: a 60 ceiling tells the OS this app needs
+            // 60 Hz, which is exactly why the panel stayed there while the game was paced at 30. Menus still get
+            // 60 because the pace itself is 60 there.
             const int floor_fps = cap ? std::min(cap, target) : target;
-            nnsdk::frame_rate::set(floor_fps, std::max(target, 60), target);
+            nnsdk::frame_rate::set(floor_fps, std::max(target, floor_fps), target);
         }
 #ifdef NVN_HAS_DYNRES_GUARD
         dynamic_resolution(g_dynres.guard.budget_ns(cap, game_fps, period_ns));

@@ -154,6 +154,8 @@ target_include_directories(astcenc PUBLIC ${EXTERNAL}/astcenc)
 target_link_libraries(nnsdk PRIVATE astcenc)
 target_include_directories(nnsdk PRIVATE ${EXTERNAL}/volk)
 target_compile_definitions(nnsdk PRIVATE VK_NO_PROTOTYPES VK_USE_PLATFORM_ANDROID_KHR)
+# Frame-rate tiers (nvn/power_tier.cpp): no ImGui, no Lua — built in every configuration.
+target_sources(nnsdk PRIVATE src/nnsdk/nvn/power_tier.cpp)
 if(MHRISE_OHOS_AUDIO)
   # OHAudio replaces AAudio; media decoder (movie.cpp) still needs mediandk for now.
   target_link_libraries(nnsdk PRIVATE adrenotools android mediandk ohaudio z dl)
@@ -226,6 +228,22 @@ if(MHRISE_LUA_DEBUG)
   set_target_properties(rise_lua PROPERTIES POSITION_INDEPENDENT_CODE ON)
   target_include_directories(rise_lua PUBLIC "${lua54_SOURCE_DIR}/src")
   target_compile_definitions(loader_core PUBLIC MHRISE_LUA_DEBUG PRIVATE IMGUI_ENABLE_FREETYPE)
+  # El overlay del runtime táctil: ImGui sobre la imagen del swapchain (nvn/gui_vk.cpp + nvn/rise_touch_pad.cpp).
+  # Se compila aquí, con visibilidad oculta, porque loader_core tiene su propia copia de ImGui para el MOD UI de
+  # OpenGL: nnsdk no ve esa GL y las dos copias no pueden compartir símbolos.
+  add_library(rise_imgui_vk STATIC
+    ${rise_imgui_SOURCE_DIR}/imgui.cpp ${rise_imgui_SOURCE_DIR}/imgui_draw.cpp
+    ${rise_imgui_SOURCE_DIR}/imgui_tables.cpp ${rise_imgui_SOURCE_DIR}/imgui_widgets.cpp
+    ${rise_imgui_SOURCE_DIR}/backends/imgui_impl_vulkan.cpp)
+  target_include_directories(rise_imgui_vk PUBLIC ${rise_imgui_SOURCE_DIR} ${EXTERNAL}/volk)
+  target_compile_definitions(rise_imgui_vk PUBLIC IMGUI_IMPL_VULKAN_USE_VOLK VK_NO_PROTOTYPES
+                                              VK_USE_PLATFORM_ANDROID_KHR)
+  target_compile_options(rise_imgui_vk PRIVATE -w)
+  set_target_properties(rise_imgui_vk PROPERTIES POSITION_INDEPENDENT_CODE ON CXX_VISIBILITY_PRESET hidden)
+  target_sources(nnsdk PRIVATE src/nnsdk/nvn/gui_vk.cpp src/nnsdk/nvn/rise_touch_pad.cpp
+    src/nnsdk/nvn/rise_touch_bridge.cpp)
+  target_link_libraries(nnsdk PRIVATE rise_imgui_vk)
+  target_compile_definitions(nnsdk PRIVATE MHRISE_TOUCH_OVERLAY=1)
   target_sources(loader_core PRIVATE src/loader/tdb_lua.cpp src/loader/lua_mod_hooks.cpp src/loader/live_read.cpp src/loader/rise_touch.cpp src/loader/rise_hud_layout.cpp src/loader/rise_menu_pointer.cpp
     src/loader/application_lua.cpp src/loader/quest_loader.cpp src/loader/lua_frame_gc.cpp src/loader/lua_values.cpp src/loader/mod_ui.cpp src/loader/lua_data.cpp
     src/loader/lua_native_hooks.cpp src/loader/lua_explorer.cpp src/loader/native_hook.cpp src/loader/native_hook.S)

@@ -204,6 +204,58 @@ void item_bar(const char* state, float x0, float y0, float x1, float y1) {
     line("item_bar state=%s box=(%.0f,%.0f)-(%.0f,%.0f)", state ? state : "?", x0, y0, x1, y1);
 }
 
+// --- the port's own on-screen controls -------------------------------------------------
+// The overlay runs before the game has drawn anything and its failures are silent (the ArkUI layer takes over), so
+// these few lines are what says which of the two is on screen and why.
+namespace touchpad {
+namespace {
+int g_init_logged = 0, g_frame_logged = 0, g_pump_logged = 0;
+int g_finger_hits = 0, g_finger_misses = 0;
+}  // namespace
+
+void init(bool ok, const char* why, int w, int h, int images) {
+    if (g_init_logged) return;
+    g_init_logged = 1;
+    line("touchpad init: %s (%s) swapchain %dx%d, %d images", ok ? "ok" : "OFF", why ? why : "-", w, h, images);
+}
+
+void first_frame(int draws, int verts) {
+    if (g_frame_logged) return;
+    g_frame_logged = 1;
+    line("touchpad first frame recorded: %d draw lists, %d verts (the overlay is live)", draws, verts);
+}
+
+void finger(bool consumed, int ctl, float nx, float ny, int state) {
+    if (consumed) {
+        if (g_finger_hits >= 12) return;
+        ++g_finger_hits;
+    } else {
+        if (g_finger_misses >= 12) return;
+        ++g_finger_misses;
+    }
+    line("touchpad finger state=%d at (%.3f,%.3f) -> %s ctl=%d [hits=%d misses=%d]",
+         state, nx, ny, consumed ? "CONTROL" : "game", ctl, g_finger_hits, g_finger_misses);
+}
+
+void editor(const char* what, const char* detail) {
+    line("touchpad editor %s%s%s", what ? what : "?", detail && *detail ? ": " : "", detail ? detail : "");
+}
+
+void pump_first(unsigned long long buttons, float lx, float ly) {
+    if (g_pump_logged) return;
+    g_pump_logged = 1;
+    line("touchpad pump: first buttons 0x%llx into the pad, left stick (%.2f, %.2f)", buttons, lx, ly);
+}
+}  // namespace touchpad
+
+void heat(const char* src, int a, int b, int c, int d, int e) {
+    static int done = 0;
+    if (done) return;
+    done = 1;
+    line("heat src=%s gperf_avail=%d gperf_kind=%d gperf_value=%d zones=%d chip=%d",
+         src ? src : "?", a, b, c, d, e);
+}
+
 void dump(const char* reason) {
     line("=== summary (%s) ===", reason ? reason : "");
     line("dynres: %d observations, %d distinct", g_dynres_total, g_dynres_last.changes);
@@ -214,6 +266,9 @@ void dump(const char* reason) {
         line("touch: game=%d item_bar=%d radial=%d blank_a=%d",
              g_touch.game, g_touch.item_bar, g_touch.radial, g_touch.blank_a);
     }
+    line("touchpad: init=%d first_frame=%d pump=%d finger hits=%d misses=%d",
+         touchpad::g_init_logged, touchpad::g_frame_logged, touchpad::g_pump_logged,
+         touchpad::g_finger_hits, touchpad::g_finger_misses);
     std::lock_guard lock(g_file_mutex);
     if (g_file != nullptr) fflush(g_file);
 }

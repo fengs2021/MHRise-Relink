@@ -191,6 +191,63 @@ NnsdkInput g_input;  // shared with nnsdk via RunConfig::input
 NnsdkWindow g_window; // shared with nnsdk via RunConfig::window_state
 std::atomic<bool> g_input_enabled{true};
 
+// ---- The port's own on-screen controls (libnnsdk.so: nnsdk_touch_*) ----
+// Resolved with dlsym from the same libnnsdk.so the loader opens, so this shell needs no ImGui or Vulkan of its own.
+// Weak: a runtime built without MHRISE_TOUCH_OVERLAY exports nothing and the ArkUI layer stays in charge.
+using TouchFingerFn = int (*)(int32_t, float, float, int);  // 1: a control took the finger
+using TouchFlagFn = void (*)(int);
+using TouchGetFn = int (*)();
+TouchFingerFn g_touch_finger = nullptr;
+TouchFlagFn g_touch_set_visible = nullptr;
+TouchGetFn g_touch_visible = nullptr;
+TouchFlagFn g_touch_edit_begin = nullptr;
+TouchGetFn g_touch_editing = nullptr;
+TouchGetFn g_touch_poll_settings = nullptr;
+using ThermalSetFn = void (*)(int32_t, int32_t);
+ThermalSetFn g_thermal_set = nullptr;
+using PowerSetFn = void (*)(int32_t, int32_t);
+PowerSetFn g_power_set = nullptr;
+// The surface's size in the shell's own units (vp), set by setSurface: the fingers arrive in those.
+float g_touch_surface_w = 0, g_touch_surface_h = 0;
+
+void ResolveTouchControls() {
+    if (g_touch_finger) return;
+    const char* path = std::getenv("NIER_NNSDK_PATH");
+    void* lib = path && *path ? dlopen(path, RTLD_NOW | RTLD_NOLOAD) : nullptr;
+    if (!lib) lib = dlopen("libnnsdk.so", RTLD_NOW | RTLD_NOLOAD);
+    if (!lib) return;
+    g_touch_finger = reinterpret_cast<TouchFingerFn>(dlsym(lib, "nnsdk_touch_finger"));
+    g_touch_set_visible = reinterpret_cast<TouchFlagFn>(dlsym(lib, "nnsdk_touch_set_visible"));
+    g_touch_visible = reinterpret_cast<TouchGetFn>(dlsym(lib, "nnsdk_touch_visible"));
+    g_touch_edit_begin = reinterpret_cast<TouchFlagFn>(dlsym(lib, "nnsdk_touch_edit_begin"));
+    g_touch_editing = reinterpret_cast<TouchGetFn>(dlsym(lib, "nnsdk_touch_editing"));
+    g_touch_poll_settings = reinterpret_cast<TouchGetFn>(dlsym(lib, "nnsdk_touch_poll_settings"));
+    g_thermal_set = reinterpret_cast<ThermalSetFn>(dlsym(lib, "nnsdk_thermal_set"));
+    g_power_set = reinterpret_cast<PowerSetFn>(dlsym(lib, "nnsdk_power_set"));
+    LOGI("touch controls: %{public}s (finger=%{public}d visible=%{public}d editing=%{public}d)",
+         g_touch_finger ? "runtime overlay" : "absent (ArkUI layer)", g_touch_finger != nullptr,
+         g_touch_visible != nullptr, g_touch_editing != nullptr);
+    Trace("touch", std::string("overlay=") + (g_touch_finger ? "yes" : "no")
+          + " nnsdk=" + (path && *path ? path : "(env unset)"));
+    if (!g_touch_finger) {
+        // NOLOAD only: resolving what the LOADER already opened. A plain dlopen here would load libnnsdk.so into
+        // the shell's linker namespace ahead of the loader's own load, and the game would then run against a
+        // second copy (two NnsdkInput instances, input dead).
+        void* late = path && *path ? dlopen(path, RTLD_NOW | RTLD_NOLOAD) : dlopen("libnnsdk.so", RTLD_NOW | RTLD_NOLOAD);
+        if (late) {
+            g_touch_finger = reinterpret_cast<TouchFingerFn>(dlsym(late, "nnsdk_touch_finger"));
+            g_touch_set_visible = reinterpret_cast<TouchFlagFn>(dlsym(late, "nnsdk_touch_set_visible"));
+            g_touch_visible = reinterpret_cast<TouchGetFn>(dlsym(late, "nnsdk_touch_visible"));
+            g_touch_edit_begin = reinterpret_cast<TouchFlagFn>(dlsym(late, "nnsdk_touch_edit_begin"));
+            g_touch_editing = reinterpret_cast<TouchGetFn>(dlsym(late, "nnsdk_touch_editing"));
+            g_touch_poll_settings = reinterpret_cast<TouchGetFn>(dlsym(late, "nnsdk_touch_poll_settings"));
+            g_thermal_set = reinterpret_cast<ThermalSetFn>(dlsym(late, "nnsdk_thermal_set"));
+            g_power_set = reinterpret_cast<PowerSetFn>(dlsym(late, "nnsdk_power_set"));
+            Trace("touch", std::string("retry dlopen: overlay=") + (g_touch_finger ? "yes" : "no"));
+        }
+    }
+}
+
 // ---- Text input bridge (NnsdkText <-> ArkTS hidden TextInput) ----------------
 NnsdkText g_text;                              // shared with nnsdk via RunConfig::text_input
 std::atomic<bool> g_text_request_pending{false};
@@ -450,6 +507,7 @@ int MHRiseRunOnce(const std::string& exefs, const std::string& nnsdk,
     cfg.window_width = width;
     cfg.window_height = height;
     Trace("config", "exefs=" + cfg.exefs + " nnsdk=" + cfg.nnsdk);
+    if (!cfg.nnsdk.empty()) setenv("NIER_NNSDK_PATH", cfg.nnsdk.c_str(), 1);
     // Probe that the native process can actually POSIX-open the game files
     // (File Picker URI grant does not always expose a real POSIX path).
     {
@@ -803,6 +861,21 @@ napi_value SetTouchEx(napi_env env, napi_callback_info info) {
                            static_cast<uint32_t>(std::lround(xd));
     const int state = static_cast<int>(sd);
     if (state < 0 || state > 3) return ThrowErr(env, "setTouchEx state: 0 up, 1 down, 2 cancel, 3 move");
+
+    // The port's own controls: they place themselves in fractions of the surface, so the shell's vp coordinates go
+    // in normalized (the runtime's own scaling stays the only place that decides where a control is).
+    int consumed = 0;
+    if (g_touch_finger && g_touch_visible && g_touch_visible() && g_touch_surface_w > 0 && g_touch_surface_h > 0) {
+        consumed = g_touch_finger(id, static_cast<float>(xd) / g_touch_surface_w,
+                                  static_cast<float>(yd) / g_touch_surface_h, state);
+    }
+    // A finger a control took is the overlay's alone: it must not also reach the game's own touch channel (a thumb
+    // on a button would turn the camera). The shell is told with the return value; the table is left untouched.
+    if (consumed) {
+        napi_value taken = nullptr;
+        napi_create_int32(env, 1, &taken);
+        return taken;
+    }
     ExFinger* slot = nullptr;
     for (ExFinger& f : g_ex_fingers)
         if (f.id == id && f.down) { slot = &f; break; }
@@ -843,6 +916,77 @@ napi_value SetTouchEx(napi_env env, napi_callback_info info) {
     }
     napi_value out = nullptr;
     napi_get_undefined(env, &out);
+    return out;
+}
+
+// ---- The port's own on-screen controls: size, switches, editor ----
+// The shell's fingers arrive in its own units (vp); the overlay places controls in fractions of the surface, so it
+// needs the surface's size in those same units. Reported from the XComponent's onAreaChange.
+napi_value SetSurfaceSize(napi_env env, napi_callback_info info) {
+    size_t argc = 2;
+    napi_value argv[2] = {nullptr};
+    double w = 0, h = 0;
+    if (napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr) != napi_ok || argc < 2 ||
+        !NumArg(env, argv[0], &w) || !NumArg(env, argv[1], &h))
+        return ThrowErr(env, "setSurfaceSize expects (w, h)");
+    if (w > 0 && h > 0) {
+        g_touch_surface_w = static_cast<float>(w);
+        g_touch_surface_h = static_cast<float>(h);
+    }
+    ResolveTouchControls();
+    napi_value out = nullptr;
+    napi_get_undefined(env, &out);
+    return out;
+}
+
+// Device stats from the ArkTS shell's poll (batteryInfo.batteryTemperature in tenths of °C, thermal.getLevel()
+// 0..6): the only permission-free temperature source on OHOS. Pushed into the runtime's HUD (thermal_hud).
+napi_value SetDeviceStats(napi_env env, napi_callback_info info) {
+    size_t argc = 4;
+    napi_value argv[4] = {nullptr};
+    double temp = 0, level = 0, uv = 0, ma = 0;
+    if (napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr) != napi_ok || argc < 2 ||
+        !NumArg(env, argv[0], &temp) || !NumArg(env, argv[1], &level))
+        return ThrowErr(env, "setDeviceStats expects (tempTenths, thermalLevel, voltageUv?, nowCurrentMa?)");
+    if (argc > 2 && !NumArg(env, argv[2], &uv)) uv = 0;
+    if (argc > 3 && !NumArg(env, argv[3], &ma)) ma = 0;
+    ResolveTouchControls();
+    if (g_thermal_set) g_thermal_set(static_cast<int32_t>(temp), static_cast<int32_t>(level));
+    if (g_power_set) g_power_set(static_cast<int32_t>(uv), static_cast<int32_t>(ma));
+    napi_value out = nullptr;
+    napi_get_undefined(env, &out);
+    return out;
+}
+
+// Settings -> Touch: the runtime overlay's own switches (they do nothing when the overlay is absent).
+napi_value TouchOverlay(napi_env env, napi_callback_info info) {
+    size_t argc = 2;
+    napi_value argv[2] = {nullptr};
+    std::string action;
+    if (napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr) != napi_ok || argc < 1 ||
+        GetStringArg(env, info, 0, &action) != napi_ok)
+        return ThrowErr(env, "touchOverlay expects (action)");
+    ResolveTouchControls();
+    double value = 0;
+    const bool has_value = argc > 1 && NumArg(env, argv[1], &value) != nullptr;
+    if (action == "support") {
+        // Does this runtime built the overlay at all? The shell picks its layer with it.
+        napi_value on = nullptr;
+        napi_create_int32(env, g_touch_finger ? 1 : 0, &on);
+        return on;
+    }
+    if (action == "pollSettings") {
+        napi_value r = nullptr;
+        napi_create_int32(env, g_touch_poll_settings ? g_touch_poll_settings() : 0, &r);
+        return r;
+    }
+    if (action == "visible" && has_value && g_touch_set_visible) g_touch_set_visible(value != 0 ? 1 : 0);
+    else if (action == "edit" && g_touch_edit_begin) g_touch_edit_begin(1);
+    const int state = (action == "editing" && g_touch_editing) ? g_touch_editing()
+                     : (action == "visible" && g_touch_visible) ? g_touch_visible()
+                                                               : 0;
+    napi_value out = nullptr;
+    napi_create_int32(env, state, &out);
     return out;
 }
 
@@ -1592,6 +1736,9 @@ napi_value Init(napi_env env, napi_value exports) {
         {"setStick", nullptr, SetStick, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"setTouch", nullptr, SetTouch, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"setTouchEx", nullptr, SetTouchEx, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"setSurfaceSize", nullptr, SetSurfaceSize, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"touchOverlay", nullptr, TouchOverlay, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"setDeviceStats", nullptr, SetDeviceStats, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"cameraSwipe", nullptr, CameraSwipe, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"gameTouchState", nullptr, GameTouchState, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"hudPosition", nullptr, HudPosition, nullptr, nullptr, nullptr, napi_default, nullptr},

@@ -42,6 +42,26 @@ void gperf_scene(int frame_rate, int draws, int clamp_fps, int heavy);
 enum class TouchOwner { Game, ItemBar, Radial, BlankA };
 void touch(TouchOwner owner, float x, float y, float w, float h);
 
+// --- the port's own on-screen controls (runtime overlay, nvn/rise_touch_pad.cpp) -----
+// One line per state change, never per frame: what the overlay decided, and the first finger it saw.
+namespace touchpad {
+// init: what the swapchain and the backend gave us; why the overlay is off when it is.
+void init(bool ok, const char* why, int w, int h, int images);
+// The first frame that actually recorded draw data (the pipeline is live).
+void first_frame(int draws, int verts);
+// A finger the overlay did or did not claim, with where it landed (first N of each).
+void finger(bool consumed, int ctl, float nx, float ny, int state);
+// The editor and the layout: opened, saved, and the file it used.
+void editor(const char* what, const char* detail);
+// The first time a control's buttons reach the game (pump).
+void pump_first(unsigned long long buttons, float lx, float ly);
+}  // namespace touchpad
+
+// --- heat source probe (which temperature source answered, and what it gave) ----------
+// One line, first call only: src labels the path; a=gperf avail, b=gperf kind, c=gperf value,
+// d=sysfs zones found, e=chip celsius (INT_MIN as-is when nothing).
+void heat(const char* src, int a, int b, int c, int d, int e);
+
 // --- item bar bounds probe ----------------------------------------------------------
 // state: what the Lua probe's file currently says (missing / none / ok / stale).
 void item_bar(const char* state, float x0, float y0, float x1, float y1);
