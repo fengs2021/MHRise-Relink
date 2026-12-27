@@ -26,6 +26,15 @@
 #include <vector>
 
 #include "nnsdk/host.h"
+#include "nnsdk/gperf.h"
+#if __has_include("thermal_hud/thermal_hud.h")
+#include "thermal_hud/thermal_hud.h"
+#define MHRISE_HAS_THERMAL_HUD 1
+#endif
+#if __has_include("power_hud/power_hud.h")
+#include "power_hud/power_hud.h"
+#define MHRISE_HAS_POWER_HUD 1
+#endif
 #include "nnsdk/nvn/commands.h"
 #include "nnsdk/nvn/flags.h"
 #include "nnsdk/nvn/nvn.h"
@@ -104,6 +113,14 @@ constexpr Rgba kText{232, 232, 238, 255}, kDim{150, 150, 160, 255};
 class Hud {
 public:
     void real_frame(int64_t now) {
+        // GPU busy estimate from the NVN executor's last-frame GPU time: the sysfs counters are SELinux-blocked on
+        // OHOS, so this is the only thing the HUD can show for the GPU. Only when the game really rendered a frame.
+        int64_t gpu_ns = 0;
+        ++real_count_;
+        if (nvn::game_gpu_frame(gpu_serial_, gpu_ns) && gpu_ns > 0 && gpu_ns < 500000000) {
+            gpu_sum_ += gpu_ns;
+            ++gpu_samples_;
+        }
         if (last_real_ && now > last_real_) {
             intervals_.push_back((now - last_real_) / 1e6);
             if (intervals_.size() > 300) intervals_.pop_front();
@@ -126,7 +143,11 @@ public:
         const bool bgra = format == VK_FORMAT_B8G8R8A8_UNORM || format == VK_FORMAT_B8G8R8A8_SRGB;
         if (!bgra && format != VK_FORMAT_R8G8B8A8_UNORM && format != VK_FORMAT_R8G8B8A8_SRGB) return;
         const bool stats = !NVN_FLAG("no_hud_frametime") || !NVN_FLAG("no_hud_cpu") || !NVN_FLAG("no_hud_gpu") || !NVN_FLAG("no_hud_ram") ||
-                           !NVN_FLAG("no_hud_heat") || !NVN_FLAG("no_hud_shaders");
+                           !NVN_FLAG("no_hud_heat") || !NVN_FLAG("no_hud_shaders") ||
+#if defined(MHRISE_HAS_POWER_HUD)
+                           !NVN_FLAG("no_hud_power") ||
+#endif
+                           false;
         refresh_config(now);
         // (a mod being added shows its progress even with the overlay off: only that, then)
         importing_only_ = g_import.load(std::memory_order_relaxed) >= 0 && (hidden_ || !stats);
@@ -471,6 +492,18 @@ private:
             cpu_ = static_cast<int>(std::min(100.0, 100.0 * busy / (wall * cores)) + 0.5);
         }
         cpu_ticks_ = ticks;
+        // GPU estimate over the last half second: game GPU time per frame * real frames / wall time.
+        estimate_ = -1;
+        if (sampled_at_ && now > sampled_at_) {
+            const int64_t elapsed = now - sampled_at_;
+            if (elapsed < 1500000000LL && gpu_samples_ >= 3 && gpu_samples_ * 2 >= real_count_) {
+                gpu_ms_ = static_cast<double>(gpu_sum_) / gpu_samples_ / 1e6;
+                estimate_ = static_cast<int>(std::min(100.0, gpu_ms_ * 1e8 * real_count_ / elapsed) + 0.5);
+            }
+        }
+        gpu_sum_ = 0;
+        gpu_samples_ = 0;
+        real_count_ = 0;
         sampled_at_ = now;
         if (!NVN_FLAG("no_hud_gpu")) gpu_ = gpu_busy();
         if (read_file("/proc/self/statm", buf, sizeof buf)) {
@@ -526,14 +559,27 @@ private:
         }
         if (!NVN_FLAG("no_hud_gpu")) {
             if (gpu_ >= 0) snprintf(lines[n].text, sizeof lines[n].text, "GPU %d%%", gpu_);
+            else if (estimate_ >= 0) snprintf(lines[n].text, sizeof lines[n].text, "GPU EST %d%% %.1fMS", estimate_, gpu_ms_);
             else snprintf(lines[n].text, sizeof lines[n].text, "GPU N/A");
-            lines[n++].color = gpu_ >= 95 ? kWarn : gpu_ < 0 ? kDim : kText;
+            lines[n++].color = gpu_ >= 95 ? kWarn : (gpu_ < 0 && estimate_ < 0) ? kDim : kText;
         }
         if (!NVN_FLAG("no_hud_ram")) {
             snprintf(lines[n].text, sizeof lines[n].text, "RAM %.1f GB  %.1f/%.1f", ram_app_, ram_used_, ram_total_);
             lines[n++].color = ram_total_ > 0 && ram_used_ > ram_total_ * 0.9f ? kWarn : kText;
         }
         if (!NVN_FLAG("no_hud_heat")) {
+#if defined(MHRISE_HAS_THERMAL_HUD)
+            // OHOS: sysfs thermal zones are SELinux-blocked and libandroid.so does not exist; the shell pushes
+            // batteryInfo.batteryTemperature + thermal.getLevel() over NAPI (modules/thermal_hud), and HMS
+            // GamePerformance supplies a fallback reading.
+            {
+                const nvn::thermal_hud::Reading heat = nvn::thermal_hud::current();
+                snprintf(lines[n].text, sizeof lines[n].text, "%s", heat.text);
+                lines[n++].color = heat.tone == nvn::thermal_hud::Tone::critical ? kBad :
+                                   heat.tone == nvn::thermal_hud::Tone::warning ? kWarn :
+                                   heat.tone == nvn::thermal_hud::Tone::dim ? kDim : kText;
+            }
+#else
             // The chip's temperature (the hottest CPU / GPU zone): yellow from 70 °C, red from 80, as Peanuts Native and
             // the GE3 / MHS2 ports. Where the phone hides those zones, the battery's (yellow 42, red 46), else Android's
             // thermal headroom (100 % is where it starts to throttle hard).
@@ -549,7 +595,18 @@ private:
                 else snprintf(lines[n].text, sizeof lines[n].text, "TEMP N/A");
                 lines[n++].color = h >= 0.95f ? kBad : h >= 0.8f ? kWarn : h < 0.0f ? kDim : kText;
             }
+#endif
         }
+#if defined(MHRISE_HAS_POWER_HUD)
+        if (!NVN_FLAG("no_hud_power")) {
+            // Total draw estimated from the battery (batteryInfo.voltage x nowCurrent, pushed by the shell).
+            const int milliwatts = power_hud::milliwatts();
+            if (milliwatts == power_hud::kUnavailable) snprintf(lines[n].text, sizeof lines[n].text, "PWR N/A");
+            else if (milliwatts == -2) snprintf(lines[n].text, sizeof lines[n].text, "PWR PLUG");
+            else snprintf(lines[n].text, sizeof lines[n].text, "PWR %.1f W", milliwatts / 1000.0f);
+            lines[n++].color = milliwatts == power_hud::kUnavailable ? kDim : kText;
+        }
+#endif
         // Only while pipelines are being built (and 2 s after the last one, so a run of them doesn't blink the line on
         // and off): "SHADERS 0" the rest of the time said nothing
         if (!NVN_FLAG("no_hud_shaders")) {
@@ -687,6 +744,11 @@ private:
     int64_t sampled_at_ = 0;
     uint64_t cpu_ticks_ = 0;  // the process's user + system time, in clock ticks, at sampled_at_
     int cpu_ = -1, gpu_ = -1, gpu_source_ = -2;  // % (-1: can't be read here); gpu_source_ -2: not looked yet
+    // GPU estimate from the executor's frame GPU time (when the sysfs counters can't be read)
+    uint64_t gpu_serial_ = 0;
+    int64_t gpu_sum_ = 0;
+    int gpu_samples_ = 0, real_count_ = 0, estimate_ = -1;
+    double gpu_ms_ = 0;
     float ram_app_ = 0.0f, ram_used_ = 0.0f, ram_total_ = 0.0f;  // GB
     float frame_ms_ = 0.0f, low_fps_ = 0.0f;
     bool failed_ = false;
