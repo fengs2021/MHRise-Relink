@@ -40,8 +40,8 @@ jobs:
       - name: FFmpeg (video fallback)
         run: bash tools/build_ffmpeg.sh
       # A push to a branch: the same optimized, release-signed APKs as a tag's release (they install over it), as this
-      # run's artifact instead of a release, to try a change before tagging it. Without the signing secrets only a pull
-      # request from a fork builds (debug); a push fails rather than hand over an unsigned APK.
+      # run's artifact instead of a release, to try a change before tagging it. This fork's own repository has no
+      # release keystore secrets, so without them a branch build falls back to the debug-signed APK instead of failing.
       - name: Build APK
         env:
           KEYSTORE_B64: ${{ secrets.RELEASE_KEYSTORE_B64 }}
@@ -49,10 +49,7 @@ jobs:
           LUA_LAB: '1'
         run: |
           if [ -z "$KEYSTORE_B64" ] || [ -z "$KS_PASS" ]; then
-            if [ "$GITHUB_EVENT_NAME" = "push" ] || [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
-              echo "::error::Missing the RELEASE_KEYSTORE_B64 / RELEASE_KS_PASS secrets: a branch build is the signed release build, not debug" >&2
-              exit 1
-            fi
+            echo "::warning::RELEASE_KEYSTORE_B64 / RELEASE_KS_PASS not set: building the debug-signed APK" >&2
             bash tools/build_apk.sh
             exit 0
           fi
