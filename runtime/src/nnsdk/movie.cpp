@@ -122,6 +122,10 @@ public:
     struct Store {
         std::map<std::string, Value> values;
         AMediaFormat* format = nullptr;  // nuestro; las claves de values mandan sobre las suyas
+        // Parámetros de códec de la pista (AVCodecParameters*). Es lo que permite
+        // arrancar el decoder con avcodec_parameters_to_context: ahí va el extradata
+        // que avformat ya normalizó, en vez de reconstruirlo desde csd-0/csd-1.
+        const void* codecpar = nullptr;
     };
     Store* store_;
 };
@@ -322,10 +326,22 @@ struct Decoder::Impl {
     movie_ff::SwVideo* sw = nullptr;
     int sw_w = 0, sw_h = 0;
     bool sw_format_sent = false;
+    bool sw_audio_format_sent = false;
     std::vector<uint8_t> sw_in[kSwIn];
     std::vector<uint8_t> sw_out[kSwOut];
     bool sw_busy[kSwOut] = {};
     std::deque<movie_ff::SwFrame> sw_pending;
+    // Audio por software: el backend de OHOS no da decoder AAC y el MP4 del intro lo
+    // lleva. Va por el mismo camino que el vídeo (slots propios + cola de pendientes).
+    movie_ff::SwAudio* sw_audio = nullptr;
+    // El juego reenvía el fin de stream una y otra vez mientras cierra la reproducción
+    // (se vio más de 100.000 veces). Sin este cierre, cada EOS generaba otra marca de fin
+    // y el juego la consumía y volvía a pedir: la reproducción no terminaba nunca.
+    bool sw_eos_done = false;
+    std::deque<movie_ff::SwAudioFrame> sw_audio_pending;
+    std::vector<uint8_t> sw_audio_out[kSwOut];
+    bool sw_audio_busy[kSwOut] = {};
+    bool audio = false;
 
     // Con m tomado: pasa los frames pendientes a los huecos de salida libres.
     void sw_pump() {
@@ -363,6 +379,40 @@ struct Decoder::Impl {
             signal(events.output_available);
         }
     }
+    // Bomba de salida del audio: mismo esquema que sw_pump pero sin dimensiones, el
+    // tamaño del frame lo marca el PCM que devuelve el decoder.
+    void sw_audio_pump() {
+        while (!sw_audio_pending.empty()) {
+            int slot = -1;
+            for (int i = 0; i < kSwOut; i++)
+                if (!sw_audio_busy[i]) {
+                    slot = i;
+                    break;
+                }
+            if (slot < 0) return;
+            movie_ff::SwAudioFrame f = std::move(sw_audio_pending.front());
+            sw_audio_pending.pop_front();
+            AMediaCodecBufferInfo info{};
+            sw_audio_out[slot] = std::move(f.pcm);
+            if (sw_audio_out[slot].empty()) {
+                info.flags = 4;  // fin de stream
+            } else {
+                info.size = static_cast<int32_t>(sw_audio_out[slot].size());
+                info.presentationTimeUs = f.pts_us;
+                if (!sw_audio_format_sent) {
+                    sw_audio_format_sent = true;
+                    printf("[movie] salida de audio por software\n");
+                    signal(events.format_changed);  // el juego la sondea con TryWaitEvent igual que la del vídeo
+                }
+            }
+            sw_audio_busy[slot] = true;
+            outputs.emplace_back(slot, info);
+            if (++decoded % 60 == 0)
+                printf("[movie] %d frames de audio decodificados (t=%lld us)\n", decoded,
+                       static_cast<long long>(info.presentationTimeUs));
+            signal(events.output_available);
+        }
+    }
     // Con m tomado: todas las entradas libres otra vez.
     void sw_give_inputs() {
         inputs.clear();
@@ -387,6 +437,7 @@ struct Decoder::Impl {
         sw_pending.clear();
         for (bool& b : sw_busy) b = false;
         sw_format_sent = false;
+        sw_audio_format_sent = false;
         clear(events.input_available);
         clear(events.output_available);
     }
@@ -518,10 +569,16 @@ Decoder::~Decoder() {
 
 Status Decoder::RegisterClientEvents(DecoderEvents* events) {
     impl_->events = *events;
+    printf("[movie] RegisterClientEvents: in=%p out=%p fmt=%p err=%p self=%p\n",
+           static_cast<void*>(events->input_available), static_cast<void*>(events->output_available),
+           static_cast<void*>(events->format_changed), static_cast<void*>(events->error),
+           static_cast<void*>(this));
+    fflush(stdout);
     return kOk;
 }
 
 Status Decoder::Configure(MediaData* format) {
+    const void* codecpar = format ? format->store_->codecpar : nullptr;
     const char* mime = nullptr;
     if (!format->FindString("mime", &mime)) return kError;
     std::string type = mime;
@@ -532,6 +589,11 @@ Status Decoder::Configure(MediaData* format) {
         AMediaCodec_stop(impl_->codec);
         AMediaCodec_delete(impl_->codec);
         impl_->codec = nullptr;
+        impl_->clear_queues();
+    }
+    if (impl_->sw_audio) {
+        movie_ff::sw_audio_close(impl_->sw_audio);
+        impl_->sw_audio = nullptr;
         impl_->clear_queues();
     }
     if (impl_->sw) {
@@ -548,7 +610,8 @@ Status Decoder::Configure(MediaData* format) {
         size_t n0 = 0, n1 = 0;
         AMediaFormat_getBuffer(f0, "csd-0", &c0, &n0);
         AMediaFormat_getBuffer(f0, "csd-1", &c1, &n1);
-        movie_ff::SwVideo* sw = movie_ff::sw_open(static_cast<const uint8_t*>(c0), n0, static_cast<const uint8_t*>(c1), n1);
+        movie_ff::SwVideo* sw = movie_ff::sw_open_par(codecpar, static_cast<const uint8_t*>(c0), n0,
+                                                     static_cast<const uint8_t*>(c1), n1);
         AMediaFormat_delete(f0);
         if (sw) {
             impl_->sw = sw;
@@ -559,6 +622,21 @@ Status Decoder::Configure(MediaData* format) {
             return kOk;
         }
         printf("[movie] sin decoder por software: se usa MediaCodec\n");
+    }
+    if (type == "audio/mp4a-latm") {  // AAC por software (OHOS no trae decoder de audio)
+        AMediaFormat* fa = to_format(format);
+        void* c0 = nullptr;
+        size_t n0 = 0;
+        AMediaFormat_getBuffer(fa, "csd-0", &c0, &n0);
+        movie_ff::SwAudio* sa = movie_ff::sw_audio_open_par(codecpar, static_cast<const uint8_t*>(c0), n0);
+        AMediaFormat_delete(fa);
+        if (sa) {
+            impl_->sw_audio = sa;
+            impl_->audio = true;
+            impl_->video = false;
+            return kOk;
+        }
+        printf("[movie] sin decoder de audio por software: se usa MediaCodec\n");
     }
     static int failures = 0;
     AMediaCodec* codec = AMediaCodec_createDecoderByType(type.c_str());
@@ -608,11 +686,29 @@ Status Decoder::GetOutputFormat(MediaData* out) {
             h = impl_->sw_h;
         }
         AMediaFormat* sf = AMediaFormat_new();
+        // Mismo conjunto de claves que dec_output_format del port de MHGU (xth). Sin
+        // el mime y los offsets NV12 el juego no acepta el formato de salida y nunca
+        // pasa a pedir buffers de salida (AcquireOutput).
+        AMediaFormat_setString(sf, "mime", "video/raw");
         AMediaFormat_setInt32(sf, "width", w);
         AMediaFormat_setInt32(sf, "height", h);
         AMediaFormat_setInt32(sf, "stride", w);
         AMediaFormat_setInt32(sf, "slice-height", h);
         AMediaFormat_setInt32(sf, "color-format", kColorYuv420SemiPlanar);
+        AMediaFormat_setInt32(sf, "nv12-y-stride", w);
+        AMediaFormat_setInt32(sf, "nv12-y-offset", 0);
+        AMediaFormat_setInt32(sf, "nv12-uv-offset", w * h);
+        AMediaFormat_setInt32(sf, "nv12-colorspace", 0);
+        fill_from(out, sf);
+        AMediaFormat_delete(sf);
+        return kOk;
+    }
+    if (impl_->sw_audio) {
+        // audio/raw con muestreo y canales, que es lo que pide el juego para el PCM.
+        AMediaFormat* sf = AMediaFormat_new();
+        AMediaFormat_setString(sf, "mime", "audio/raw");
+        AMediaFormat_setInt32(sf, "sample-rate", movie_ff::sw_audio_sample_rate(impl_->sw_audio));
+        AMediaFormat_setInt32(sf, "channel-count", movie_ff::sw_audio_channels(impl_->sw_audio));
         fill_from(out, sf);
         AMediaFormat_delete(sf);
         return kOk;
@@ -625,8 +721,13 @@ Status Decoder::GetOutputFormat(MediaData* out) {
 }
 
 Status Decoder::Start() {
-    if (impl_->sw) {
+    // El audio por software también necesita que se le entreguen los índices de entrada.
+    // Sin esta rama caía en AMediaCodec_start con codec == nullptr: devolvía error, el
+    // juego daba el decoder por no arrancado y se quedaba pidiendo buffers de entrada
+    // para siempre (AcquireInput vacío) sin llegar nunca a leer una muestra.
+    if (impl_->sw || impl_->sw_audio) {
         std::lock_guard lock(impl_->m);
+        impl_->sw_eos_done = false;
         impl_->sw_give_inputs();
         return kOk;
     }
@@ -644,8 +745,10 @@ Status Decoder::Reset() { return Stop(); }
 
 // En modo asíncrono, tras flush hay que volver a llamar a start.
 Status Decoder::Flush() {
-    if (impl_->sw) {
-        movie_ff::sw_flush(impl_->sw);
+    if (impl_->sw || impl_->sw_audio) {
+        if (impl_->sw) movie_ff::sw_flush(impl_->sw);
+        if (impl_->sw_audio) movie_ff::sw_audio_flush(impl_->sw_audio);
+        impl_->sw_eos_done = false;
         impl_->clear_queues();
         std::lock_guard lock(impl_->m);
         impl_->sw_give_inputs();
@@ -673,6 +776,15 @@ Status Decoder::AcquireInputBufferIndex(int* index, int* remaining) {
 }
 
 Status Decoder::GetInputBuffer(int index, Buffer* out) {
+    if (impl_->sw_audio) {
+        if (index < 0 || index >= Impl::kSwIn) return kError;
+        std::lock_guard lock(impl_->m);
+        auto& v = impl_->sw_in[index];
+        if (v.size() < Impl::kSwInCap) v.resize(Impl::kSwInCap);
+        out->SetDataAndCapacity(v.data(), v.size());
+        out->SetRange(0, 0);
+        return kOk;
+    }
     if (impl_->sw) {
         if (index < 0 || index >= Impl::kSwIn) return kError;
         std::lock_guard lock(impl_->m);
@@ -691,6 +803,40 @@ Status Decoder::GetInputBuffer(int index, Buffer* out) {
 }
 
 Status Decoder::SendInputBufferForDecode(int index, int offset, int size, long time_us, unsigned flags) {
+    if (impl_->sw_audio) {
+        if (index < 0 || index >= Impl::kSwIn) return kError;
+        std::lock_guard lock(impl_->m);
+        if (impl_->sent++ < 40 || (flags & 4))
+            printf("[movie] audio entrada %d: %d bytes t=%ld flags 0x%x (software)\n", impl_->sent, size, time_us, flags);
+        auto& v = impl_->sw_in[index];
+        std::vector<movie_ff::SwAudioFrame> frames;
+        static int adbg = 0;
+        if (adbg++ < 10) {
+            printf("[movie] audio send: size=%d offset=%d v.size=%zu cond=%d\n", size, offset, v.size(),
+                   size > 0 && offset >= 0 && static_cast<size_t>(offset) + size <= v.size());
+            fflush(stdout);
+        }
+        if (size > 0 && offset >= 0 && static_cast<size_t>(offset) + size <= v.size())
+            movie_ff::sw_audio_decode(impl_->sw_audio, v.data() + offset, static_cast<size_t>(size),
+                                      time_us < 0 ? 0 : time_us, &frames);
+        if ((flags & 4) && !impl_->sw_eos_done) {
+            impl_->sw_eos_done = true;
+            movie_ff::sw_audio_decode(impl_->sw_audio, nullptr, 0, 0, &frames);
+            movie_ff::SwAudioFrame e;
+            e.pcm.clear();
+            frames.push_back(std::move(e));
+        }
+        for (auto& f : frames) impl_->sw_audio_pending.push_back(std::move(f));
+        impl_->sw_audio_pump();
+        // Se devuelve el hueco SIEMPRE, también tras el EOS: es lo que hace el port
+        // de MHGU (xth). Al no devolverlo, los 4 huecos se agotaban con los EOS y el
+        // juego se quedaba en un bucle de AcquireInput vacío sin consumir nunca los
+        // frames ya decodificados. Las decenas de miles de EOS que se veían antes eran
+        // un SÍNTOMA de ese bloqueo, no la causa.
+        impl_->inputs.push_back(index);
+        impl_->signal(impl_->events.input_available);
+        return kOk;
+    }
     if (impl_->sw) {
         if (index < 0 || index >= Impl::kSwIn) return kError;
         std::lock_guard lock(impl_->m);
@@ -698,9 +844,33 @@ Status Decoder::SendInputBufferForDecode(int index, int offset, int size, long t
             printf("[movie] entrada %d: %d bytes t=%ld flags 0x%x (software)\n", impl_->sent, size, time_us, flags);
         auto& v = impl_->sw_in[index];
         std::vector<movie_ff::SwFrame> frames;
+        static int nd = 0;
+        if (nd++ < 3 && size > 0) {
+            const uint8_t* p8 = v.data() + offset;
+            if (nd == 1) {
+                const char* dd = getenv("NIER_DATA");
+                std::string fp = std::string(dd ? dd : ".") + "/pkt1.h264";
+                if (FILE* f = fopen(fp.c_str(), "wb")) {
+                    fwrite(p8, 1, size, f);
+                    fclose(f);
+                    printf("[movie] pkt1 guardado en %s (%d bytes)\n", fp.c_str(), size);
+                    fflush(stdout);
+                }
+            }
+            printf("[movie] NAL scan (%d bytes):", size);
+            for (int i = 0; i + 4 < size; i++) {
+                if (p8[i] == 0 && p8[i+1] == 0 && p8[i+2] == 0 && p8[i+3] == 1) {
+                    const int t = p8[i+4] & 0x1f;
+                    printf(" type=%d@%d", t, i);
+                }
+            }
+            printf("\n");
+            fflush(stdout);
+        }
         if (size > 0 && offset >= 0 && static_cast<size_t>(offset) + size <= v.size())
             movie_ff::sw_decode(impl_->sw, v.data() + offset, static_cast<size_t>(size), time_us < 0 ? 0 : time_us, &frames);
-        if (flags & 4) {
+        if ((flags & 4) && !impl_->sw_eos_done) {
+            impl_->sw_eos_done = true;
             movie_ff::sw_decode(impl_->sw, nullptr, 0, 0, &frames);
             movie_ff::SwFrame e;
             e.eos = true;
@@ -708,6 +878,11 @@ Status Decoder::SendInputBufferForDecode(int index, int offset, int size, long t
         }
         for (auto& f : frames) impl_->sw_pending.push_back(std::move(f));
         impl_->sw_pump();
+        // Se devuelve el hueco SIEMPRE, también tras el EOS: es lo que hace el port
+        // de MHGU (xth). Al no devolverlo, los 4 huecos se agotaban con los EOS y el
+        // juego se quedaba en un bucle de AcquireInput vacío sin consumir nunca los
+        // frames ya decodificados. Las decenas de miles de EOS que se veían antes eran
+        // un SÍNTOMA de ese bloqueo, no la causa.
         impl_->inputs.push_back(index);
         impl_->signal(impl_->events.input_available);
         return kOk;
@@ -743,6 +918,20 @@ Status Decoder::AcquireOutputBufferIndex(int* index, long* time_us, unsigned* fl
 // con los offsets nv12-* del formato de salida: se le copia tal cual. MH Rise reserva justo el NV12 compacto
 // del vídeo (menos que el frame con relleno) y lo lee sin preguntar: se recoloca.
 Status Decoder::GetOutputBuffer(int index, Buffer* out) {
+    if (impl_->sw_audio) {
+        std::lock_guard lock(impl_->m);
+        if (index < 0 || index >= Impl::kSwOut || !impl_->sw_audio_busy[index]) return kError;
+        auto& v = impl_->sw_audio_out[index];
+        if (!out->Base() || !out->Capacity()) {
+            out->SetDataAndCapacity(v.data(), v.size());
+            out->SetRange(0, static_cast<int>(v.size()));
+            return kOk;
+        }
+        size_t n = std::min(out->Capacity(), v.size());
+        memcpy(out->Base(), v.data(), n);
+        out->SetRange(0, static_cast<int>(n));
+        return kOk;
+    }
     if (impl_->sw) {
         std::lock_guard lock(impl_->m);
         if (index < 0 || index >= Impl::kSwOut || !impl_->sw_busy[index]) return kError;
@@ -793,6 +982,13 @@ Status Decoder::GetOutputBuffer(int index, Buffer* out) {
 // del decoder, redondeado a 4 KB como lo entrega el de Qualcomm (1600x904 -> 2170880). En audio no hay
 // dimensiones: manda el tamaño de los buffers de PCM que ya ha dado el decoder.
 Status Decoder::GetOutputBufferSize(int* size, int* count) {
+    if (impl_->sw_audio) {
+        // Sin dimensiones: el tamaño lo marcan los buffers de PCM que va a dar el decoder.
+        // 64 KB cubre de sobra un frame de AAC (1024 muestras x 6 canales x 2 bytes = 12 KB).
+        *size = 64 << 10;
+        *count = 1;
+        return kOk;
+    }
     if (impl_->sw) {
         std::lock_guard lock(impl_->m);
         size_t bytes = size_t(impl_->sw_w) * impl_->sw_h * 3 / 2;
@@ -826,6 +1022,14 @@ Status Decoder::GetOutputBufferSize(int* size, int* count) {
 Status Decoder::ReleaseOutputBufferIndex(int index) {
     static int calls = 0;
     trace("ReleaseOutput", ++calls);
+    if (impl_->sw_audio) {
+        std::lock_guard lock(impl_->m);
+        impl_->given.erase(index);
+        impl_->released++;
+        if (index >= 0 && index < Impl::kSwOut) impl_->sw_audio_busy[index] = false;
+        impl_->sw_audio_pump();
+        return kOk;
+    }
     if (impl_->sw) {
         std::lock_guard lock(impl_->m);
         impl_->given.erase(index);
@@ -1101,6 +1305,7 @@ Status Extractor::SetDataSource(ClientStreamReader* reader, const char* path) {
 }
 
 Status Extractor::GetTrackCount(int* count) {
+    printf("[movie] -> GetTrackCount\n"); fflush(stdout);
     if (impl_->ff) {
         *count = movie_ff::track_count(impl_->ff);
         return kOk;
@@ -1111,11 +1316,14 @@ Status Extractor::GetTrackCount(int* count) {
 }
 
 Status Extractor::GetTrackConfiguration(int index, MediaData* out) {
+    printf("[movie] -> GetTrackConfiguration(%d)\n", index); fflush(stdout);
     if (impl_->ff) {
         AMediaFormat* f = movie_ff::track_format(impl_->ff, index);
         if (!f) return kError;
         out->Clear();
         out->store_->format = f;
+        out->store_->codecpar = movie_ff::track_codecpar(impl_->ff, index);
+        printf("[movie] GetTrackConfiguration(%d) ok\n", index); fflush(stdout);
         return kOk;
     }
     if (!impl_->ex) return kError;
@@ -1127,6 +1335,8 @@ Status Extractor::GetTrackConfiguration(int index, MediaData* out) {
 }
 
 Status Extractor::SelectTrack(int index) {
+    { static int n = 0; if (n++ < 12) { printf("[movie] -> SelectTrack\n"); fflush(stdout); } }
+
     if (impl_->ff) return movie_ff::select_track(impl_->ff, index, true) ? kOk : kError;
     return impl_->ex ? from_media(AMediaExtractor_selectTrack(impl_->ex, index)) : kError;
 }
@@ -1167,6 +1377,8 @@ Status Extractor::GetTrackIndexForAvailableData(size_t* index) {
 
 // La muestra actual al principio del buffer (NuMediaExtractor::readSampleData deja el rango en [0, tamaño]).
 Status Extractor::Read(Buffer* out) {
+    { static int n = 0; if (n++ < 12) { printf("[movie] -> Read\n"); fflush(stdout); } }
+
     if (impl_->ff) {
         ssize_t need = movie_ff::sample_size(impl_->ff);
         if (need < 0) return kEndOfStream;
@@ -1193,12 +1405,16 @@ Status Extractor::Read(Buffer* out) {
 }
 
 Status Extractor::Advance() {
+    { static int n = 0; if (n++ < 12) { printf("[movie] -> Advance\n"); fflush(stdout); } }
+
     if (impl_->ff) return movie_ff::advance(impl_->ff) ? kOk : kEndOfStream;
     if (!impl_->ex) return kError;
     return AMediaExtractor_advance(impl_->ex) ? kOk : kEndOfStream;
 }
 
 Status Extractor::GetSampleTime(long* time_us) {
+    { static int n = 0; if (n++ < 12) { printf("[movie] -> GetSampleTime\n"); fflush(stdout); } }
+
     if (impl_->ff) {
         int64_t t = movie_ff::sample_time(impl_->ff);
         if (t < 0) return kEndOfStream;
