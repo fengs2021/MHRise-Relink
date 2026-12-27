@@ -16,6 +16,8 @@ int nnsdk_touch_finger(int32_t id, float x, float y, int state) {
 
 void nnsdk_touch_set_visible(int on) { nvn::touchpad::set_visible(on != 0); }
 
+void nnsdk_touch_set_gamepad(int on) { nvn::touchpad::set_gamepad_hidden(on != 0); }
+
 int nnsdk_touch_visible(void) { return nvn::touchpad::visible() ? 1 : 0; }
 
 void nnsdk_touch_edit_begin(void) { nvn::touchpad::edit_begin(); }

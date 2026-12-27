@@ -102,6 +102,7 @@ struct PadState {
     float drag_dx = 0, drag_dy = 0;
 };
 PadState g_pad;
+bool g_gamepad_hidden = false;  // a real controller is in hand: draw nothing, take no fingers
 
 std::atomic<uint64_t> g_fingers_down{0};  // bit per control, for the pressed look
 
@@ -422,15 +423,35 @@ void dpad_draw(ImDrawList* dl, Geo g, bool selected) {
     dl->AddCircleFilled(c, r, fade(BRONZE, .95f), 40);
     dl->AddCircle(c, r * .91f, fade(GOLD, 1.f), 40, r * .06f);
     dl->AddCircleFilled(c, r * .84f, fade(DEEP, .72f), 40);
-    // MHGU-XX's d-pad: a dark face with gold arms and a small centre, lit sectors glow while held.
-    const float hw = r * .15f, len = r * .62f;
-    const ImU32 arm = fade(GOLD, .95f);
-    dl->AddRectFilled(ImVec2(c.x - hw, c.y - len), ImVec2(c.x + hw, c.y + len), arm, hw * .3f);
-    dl->AddRectFilled(ImVec2(c.x - len, c.y - hw), ImVec2(c.x + len, c.y + hw), arm, hw * .3f);
-    dl->AddRectFilled(ImVec2(c.x - hw * .55f, c.y - len * .9f), ImVec2(c.x + hw * .55f, c.y + len * .9f), fade(GOLD, .9f), hw * .2f);
-    dl->AddRectFilled(ImVec2(c.x - len * .9f, c.y - hw * .55f), ImVec2(c.x + len * .9f, c.y + hw * .55f), fade(GOLD, .9f), hw * .2f);
-    dl->AddCircleFilled(c, r * .13f, fade(DEEP, 1.f), 16);
-    dl->AddCircleFilled(c, r * .07f, fade(GOLD, 1.f), 14);
+    // MHGU-XX's d-pad (runtime/touch.cpp dpad()): a bronze square seat with four rounded arms out of it,
+    // dark arm faces (lit sector pressed), the centre disc with a gold diamond, and direction arrows.
+    const float hw = r * .3f, len = r * .8f, edge = r * .045f;
+    static const float dir[4][2] = {{1, 0}, {-1, 0}, {0, -1}, {0, 1}};  // (right, left, up, down)
+    auto arm_rect = [&](const float* d, float from, float to, float wdt, ImU32 col) {
+        ImVec2 p0(c.x + d[0] * from - (d[1] != 0 ? wdt : 0), c.y + d[1] * from - (d[0] != 0 ? wdt : 0));
+        ImVec2 p1(c.x + d[0] * to + (d[1] != 0 ? wdt : 0), c.y + d[1] * to + (d[0] != 0 ? wdt : 0));
+        ImDrawFlags tip = d[0] > 0 ? ImDrawFlags_RoundCornersRight : d[0] < 0 ? ImDrawFlags_RoundCornersLeft
+                        : d[1] < 0 ? ImDrawFlags_RoundCornersTop : ImDrawFlags_RoundCornersBottom;
+        dl->AddRectFilled(ImVec2(std::min(p0.x, p1.x), std::min(p0.y, p1.y)),
+                          ImVec2(std::max(p0.x, p1.x), std::max(p0.y, p1.y)), col, wdt * .3f, tip);
+    };
+    const ImU32 face = fade(IM_COL32(60, 43, 28, 255), .95f);
+    const float out = hw + edge;
+    for (int i = 0; i < 4; i++) arm_rect(dir[i], out, len + edge, out, fade(BRONZE, 1.f));
+    dl->AddRectFilled(ImVec2(c.x - out, c.y - out), ImVec2(c.x + out, c.y + out), fade(BRONZE, 1.f));
+    for (int i = 0; i < 4; i++) arm_rect(dir[i], hw, len, hw, face);
+    dl->AddRectFilled(ImVec2(c.x - hw, c.y - hw), ImVec2(c.x + hw, c.y + hw), face);
+    dl->AddCircleFilled(c, hw * .68f, fade(DEEP, 1.f), 20);
+    const float dmd = hw * .36f;
+    ImVec2 q[4] = {ImVec2(c.x, c.y - dmd), ImVec2(c.x + dmd, c.y), ImVec2(c.x, c.y + dmd), ImVec2(c.x - dmd, c.y)};
+    dl->AddConvexPolyFilled(q, 4, fade(GOLD, 1.f));
+    for (int i = 0; i < 4; i++) {  // the arrows
+        const float dx = dir[i][0], dy = dir[i][1], px = -dy, py = dx, sw = hw * .62f, at = r * .72f;
+        const ImVec2 tip(c.x + dx * at, c.y + dy * at),
+            b0(tip.x - dx * sw * 1.25f + px * sw, tip.y - dy * sw * 1.25f + py * sw),
+            b1(tip.x - dx * sw * 1.25f - px * sw, tip.y - dy * sw * 1.25f - py * sw);
+        dl->AddTriangleFilled(tip, b0, b1, fade(INK, 1.f));
+    }
     if (selected) {
         dl->AddCircle(c, r * 1.16f, fade(GLOW, 1.f), 40, r * .05f);
         dl->AddCircle(c, r * 1.3f, fade(GLOW, .45f), 40, r * .04f);
@@ -653,6 +674,8 @@ void draw(float w, float h) {
     g_w = w;
     g_h = h;
     // While hidden the gear has to stay: MHGU-XX keeps it alone on screen (touch_drawn: g_gear_only).
+    // A gamepad in hand hides even the gear (MHGU-XX's TOUCH_AUTO with a controller connected).
+    if (g_gamepad_hidden && !g_pad.editing) return;
     const bool all = g_pad.visible;
     if (!all && !g_pad.editing) {
         const Geo g = place(g_pad.layout, C_SETTINGS, w, h);
@@ -724,6 +747,7 @@ bool editor_finger(int32_t id, float x, float y, int state) {
 bool finger(int32_t id, float x, float y, int state) {
     std::lock_guard lock(g_mu);
     if (!g_pad.loaded) load_layout_locked();
+    if (g_gamepad_hidden) return false;  // the controller owns the input; every touch goes to the game
     if (!g_pad.visible && !g_pad.editing) {
         // Only the gear is on screen: it alone can take the finger.
         const Geo g = place(g_pad.layout, C_SETTINGS, g_w, g_h);
@@ -866,6 +890,16 @@ bool visible() {
     std::lock_guard lock(g_mu);
     if (!g_pad.loaded) load_layout_locked();
     return g_pad.visible;
+}
+
+void set_gamepad_hidden(bool on) {
+    std::lock_guard lock(g_mu);
+    if (g_gamepad_hidden == on) return;
+    g_gamepad_hidden = on;
+    if (on) {  // drop held fingers so no key sticks while the pad is away
+        for (Finger& f : g_fingers) f = Finger{};
+        recompute_locked();
+    }
 }
 
 void set_visible(bool on) {

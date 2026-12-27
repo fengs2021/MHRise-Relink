@@ -28,6 +28,9 @@ void edit_cancel();
 bool editing();
 bool visible();
 void set_visible(bool on);
+// A real gamepad is in the player's hands: the whole pad (gear included) stays off the screen, and its
+// fingers all go to the game. Set from the shell's gamepad watchdog (napi_init.cpp), MHGU-XX's TOUCH_AUTO.
+void set_gamepad_hidden(bool on);
 // The editor's own panel buttons and the drag: consumed here, so the game gets nothing while editing.
 bool editor_finger(int32_t id, float x, float y, int state);
 

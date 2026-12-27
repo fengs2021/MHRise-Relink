@@ -24,6 +24,7 @@
 #include <string>
 #include <time.h>
 #include <vector>
+#include <thread>
 
 #include "shader_pack_scan.h"
 
@@ -204,6 +205,10 @@ using TouchGetFn = int (*)();
 TouchFingerFn g_touch_finger = nullptr;
 TouchFlagFn g_touch_set_visible = nullptr;
 TouchGetFn g_touch_visible = nullptr;
+TouchFlagFn g_touch_set_gamepad = nullptr;  // the runtime's whole-pad hide (controller in hand)
+std::atomic<int64_t> g_gp_last_ns{0};       // last controller button/axis event
+std::atomic<bool> g_gp_watch_started{false};
+bool g_gp_hidden = false;
 TouchFlagFn g_touch_edit_begin = nullptr;
 TouchGetFn g_touch_editing = nullptr;
 TouchGetFn g_touch_poll_settings = nullptr;
@@ -223,6 +228,7 @@ void ResolveTouchControls() {
     g_touch_finger = reinterpret_cast<TouchFingerFn>(dlsym(lib, "nnsdk_touch_finger"));
     g_touch_set_visible = reinterpret_cast<TouchFlagFn>(dlsym(lib, "nnsdk_touch_set_visible"));
     g_touch_visible = reinterpret_cast<TouchGetFn>(dlsym(lib, "nnsdk_touch_visible"));
+    g_touch_set_gamepad = reinterpret_cast<TouchFlagFn>(dlsym(lib, "nnsdk_touch_set_gamepad"));
     g_touch_edit_begin = reinterpret_cast<TouchFlagFn>(dlsym(lib, "nnsdk_touch_edit_begin"));
     g_touch_editing = reinterpret_cast<TouchGetFn>(dlsym(lib, "nnsdk_touch_editing"));
     g_touch_poll_settings = reinterpret_cast<TouchGetFn>(dlsym(lib, "nnsdk_touch_poll_settings"));
@@ -242,6 +248,7 @@ void ResolveTouchControls() {
             g_touch_finger = reinterpret_cast<TouchFingerFn>(dlsym(late, "nnsdk_touch_finger"));
             g_touch_set_visible = reinterpret_cast<TouchFlagFn>(dlsym(late, "nnsdk_touch_set_visible"));
             g_touch_visible = reinterpret_cast<TouchGetFn>(dlsym(late, "nnsdk_touch_visible"));
+            g_touch_set_gamepad = reinterpret_cast<TouchFlagFn>(dlsym(late, "nnsdk_touch_set_gamepad"));
             g_touch_edit_begin = reinterpret_cast<TouchFlagFn>(dlsym(late, "nnsdk_touch_edit_begin"));
             g_touch_editing = reinterpret_cast<TouchGetFn>(dlsym(late, "nnsdk_touch_editing"));
             g_touch_poll_settings = reinterpret_cast<TouchGetFn>(dlsym(late, "nnsdk_touch_poll_settings"));
@@ -1264,7 +1271,14 @@ void GpMapLoad() {
     g_gp_map_ready = true;
 }
 
+void GpActivity() {
+    timespec ts{};
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    g_gp_last_ns.store(static_cast<int64_t>(ts.tv_sec) * 1000000000LL + ts.tv_nsec, std::memory_order_relaxed);
+}
+
 void GpButton(const void* e, uint64_t mask) {
+    GpActivity();
     if (!g_gp_map_ready) GpMapLoad();
     for (int i = 0; i < 16; i++) {
         if (g_gp_map[i].from == mask) { mask = g_gp_map[i].to; break; }
@@ -1301,6 +1315,7 @@ double GpAxisValue(GckAxisGet f, const void* e) {
 }
 
 void GpAxis(const void* e) {
+    GpActivity();
     int32_t src = -1;
     if (!e || !gp_source || gp_source(e, &src) != 0) return;
     if (src == 1) {  // LEFT_THUMBSTICK -> sticks[0],[1]
@@ -1377,6 +1392,31 @@ void InitGamepad() {
                              : static_cast<int>(GpadState::FAILED));
     LOGI("gamepad monitors registered: %{public}d of %{public}zu", ok,
          sizeof(kButtons) / sizeof(kButtons[0]) + sizeof(kAxisRegs) / sizeof(kAxisRegs[0]));
+    if (ok && !g_gp_watch_started.exchange(true)) {
+        // MHGU-XX's TOUCH_AUTO: a controller in the player's hands hides the touch pad (gear included);
+        // idle past the window shows it again. GCK has no connect/disconnect events, so activity is the signal.
+        std::thread([] {
+            constexpr int64_t kHideAfterNs = 500'000'000LL;     // half a second of controller use
+            constexpr int64_t kShowAfterNs = 10'000'000'000LL;  // idle 10 s: touch pad back
+            for (;;) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(500));
+                if (!g_touch_set_gamepad) continue;
+                const int64_t last = g_gp_last_ns.load(std::memory_order_relaxed);
+                if (!last) continue;
+                timespec ts{};
+                clock_gettime(CLOCK_MONOTONIC, &ts);
+                const int64_t now = static_cast<int64_t>(ts.tv_sec) * 1000000000LL + ts.tv_nsec;
+                const int64_t idle = now - last;
+                const bool want_hidden = idle < (g_gp_hidden ? kShowAfterNs : kHideAfterNs);
+                if (want_hidden != g_gp_hidden) {
+                    g_gp_hidden = want_hidden;
+                    g_touch_set_gamepad(want_hidden ? 1 : 0);
+                    LOGI("touch pad %{public}s (controller %{public}s)", want_hidden ? "hidden" : "shown",
+                         want_hidden ? "in hand" : "idle");
+                }
+            }
+        }).detach();
+    }
 }
 
 napi_value GamepadStatus(napi_env env, napi_callback_info /*info*/) {
