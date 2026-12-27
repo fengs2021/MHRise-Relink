@@ -1,3 +1,4 @@
+#include "loader/execmem.h"
 // Cheats in the Atmosphere text format, the ones Eden and Yuzu read: <data>/mods/<mod>/cheats/<build id>.txt, where the
 // build id is main's (the first 8 bytes of its module ID in hex, 16 characters). In a file, "[name]" starts a cheat
 // and "{name}" the master code, followed by its opcodes as 8-digit hex words. The settings menu turns each one on or
@@ -154,14 +155,14 @@ bool write_mem(uint64_t addr, uint64_t value, size_t n) {
         const uint64_t page = static_cast<uint64_t>(sysconf(_SC_PAGESIZE));
         const uint64_t first = addr & ~(page - 1), last = (addr + n + page - 1) & ~(page - 1);
         void* p = reinterpret_cast<void*>(first);
-        if (mprotect(p, last - first, PROT_READ | PROT_WRITE | PROT_EXEC) != 0) {
+        if (MHRISE_MPROTECT(p, last - first, PROT_READ | PROT_WRITE | PROT_EXEC) != 0) {
             static bool logged = false;
             if (!logged) printf("[cheats] can't make main's code writable (%s): code patches won't apply\n", strerror(errno));
             logged = true;
             return false;
         }
         memcpy(reinterpret_cast<void*>(addr), &value, n);
-        mprotect(p, last - first, PROT_READ | PROT_EXEC);
+        MHRISE_MPROTECT(p, last - first, PROT_READ | PROT_EXEC);
         __builtin___clear_cache(reinterpret_cast<char*>(addr), reinterpret_cast<char*>(addr + n));
         return true;
     }

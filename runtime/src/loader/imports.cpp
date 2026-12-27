@@ -1,4 +1,5 @@
 #include "loader/imports.h"
+#include "loader/execmem.h"
 
 #include <cxxabi.h>
 #include <dlfcn.h>
@@ -76,7 +77,7 @@ bool write_thunks(std::string& err) {
         t[3] = 0xD503201F;             // nop
         memcpy(&t[4], &target, sizeof target);
     }
-    if (mprotect(g_thunks, len, PROT_READ | PROT_EXEC) != 0) {
+    if (MHRISE_MPROTECT(g_thunks, len, PROT_READ | PROT_EXEC) != 0) {
         err = std::string("mprotect de stubs: ") + strerror(errno);
         return false;
     }

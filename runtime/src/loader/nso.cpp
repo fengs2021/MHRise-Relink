@@ -1,4 +1,5 @@
 #include "loader/nso.h"
+#include "loader/execmem.h"
 
 #include <sys/mman.h>
 
@@ -207,7 +208,7 @@ bool protect(const Module& mod, std::string& err) {
     const int prot[3] = {PROT_READ | PROT_EXEC, PROT_READ, PROT_READ | PROT_WRITE};
     for (int s = 0; s < 3; s++) {
         size_t len = s == 2 ? mod.size - mod.seg_off[2] : page_up(mod.seg_size[s]);
-        if (len && mprotect(mod.base + mod.seg_off[s], len, prot[s]) != 0) {
+        if (len && MHRISE_MPROTECT(mod.base + mod.seg_off[s], len, prot[s]) != 0) {
             err = mod.name + ": mprotect del segmento " + std::to_string(s) + ": " + strerror(errno);
             return false;
         }

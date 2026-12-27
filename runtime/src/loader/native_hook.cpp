@@ -1,4 +1,5 @@
 #include "loader/native_hook.h"
+#include "loader/execmem.h"
 #if defined(MHRISE_OHOS)
 #include "loader/loader_log.h"
 #else
@@ -35,7 +36,7 @@ void permission(uintptr_t address, size_t bytes, int flags) {
   auto page = size_t(sysconf(_SC_PAGESIZE));
   auto first = address & ~(page - 1);
   auto last = (address + bytes + page - 1) & ~(page - 1);
-  if (mprotect(reinterpret_cast<void *>(first), last - first, flags))
+  if (MHRISE_MPROTECT(reinterpret_cast<void *>(first), last - first, flags))
     throw std::runtime_error("NSO hook page permission: " +
                              std::string(strerror(errno)));
 }
@@ -170,7 +171,7 @@ void install_native_entry(const Module &m, uintptr_t target, NativePatch *site) 
                    __ATOMIC_RELEASE);
   flush(reinterpret_cast<void *>(target), 4);
   // Keep the site alive even if restoring permissions fails after publication.
-  if (mprotect(reinterpret_cast<void *>(target &
+  if (MHRISE_MPROTECT(reinterpret_cast<void *>(target &
                                         ~uintptr_t(sysconf(_SC_PAGESIZE) - 1)),
                sysconf(_SC_PAGESIZE), PROT_READ | PROT_EXEC))
     __android_log_print(ANDROID_LOG_ERROR, "RiseLua",
