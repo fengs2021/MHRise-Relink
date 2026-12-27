@@ -257,6 +257,10 @@ struct Window {
     // nvnWindowSetCrop: la parte de la textura que va a la pantalla (ancho 0: entera). MH Rise dibuja a 1280x720 en
     // texturas de 1920x1080 y recorta.
     VkRect2D crop{};
+    // Presenting found the swapchain out of date (surface resized, app backgrounded/foregrounded): rebuild it on the
+    // next present (window.cpp follow_native_window). Also set when a present/submit fails: the acquired image must be
+    // drained before the slot is used again.
+    bool rebuild = false;
 };
 
 extern Objects<MemoryPool> g_memory_pools;

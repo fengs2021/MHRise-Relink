@@ -743,15 +743,20 @@ float game_max_fps(int cap) {
 // en negro (se seguía presentando en la ventana destruida).
 void follow_native_window(nvn::Window& w) {
     NnsdkWindow* state = nnsdk::host().window_state;
-    if (!state) return;
-    const uint32_t serial = state->serial.load(std::memory_order_acquire);
-    if (serial == state->done.load(std::memory_order_relaxed)) return;
-    void* now = state->window.load(std::memory_order_acquire);
+    const uint32_t serial = state ? state->serial.load(std::memory_order_acquire) : 0;
+    // (no state at all: only a pending rebuild brings us here, as in the terminal loader)
+    if (!w.rebuild && (!state || serial == state->done.load(std::memory_order_relaxed))) return;
+    void* now = state ? state->window.load(std::memory_order_acquire) : w.native_window;
     nvn::VkContext* c = nvn::vk();
-    if (now != w.native_window || !w.swapchain) {
+    // A present failure (OUT_OF_DATE / SURFACE_LOST) forces the same teardown as a surface change, with no serial bump.
+    if (now != w.native_window || !w.swapchain || w.rebuild) {
         {
             std::lock_guard queue_lock(nvn::vk_queue_mutex());
-            vkQueueWaitIdle(c->queue);  // lo presentado en la vieja, terminado antes de soltarla
+            if (const VkResult r = vkQueueWaitIdle(c->queue); r != VK_SUCCESS) {
+                NVN_LOG("swapchain wait: %s\n", nvn::vk_result_name(r));
+                w.rebuild = true;
+                return;
+            }
         }
         nvn::fsr::forget_swapchain();  // (its views and framebuffers of these images)
         if (w.swapchain) vkDestroySwapchainKHR(c->device, w.swapchain, nullptr);
@@ -760,14 +765,17 @@ void follow_native_window(nvn::Window& w) {
         w.surface = VK_NULL_HANDLE;
         w.images.clear();
         w.native_window = now;
+        w.rebuild = false;
+        g_lsfg_pacer = {};
         if (now) {
             const bool ok = create_swapchain(w);
+            w.rebuild = !ok;  // (a failed recreation is retried on the next present, not lost)
             NVN_LOG("ventana nueva: swapchain %s\n", ok ? "creado" : "sin crear");
         } else {
             NVN_LOG("sin ventana (segundo plano): no se presenta\n");
         }
     }
-    state->done.store(serial, std::memory_order_release);
+    if (state) state->done.store(serial, std::memory_order_release);
 }
 
 namespace {
@@ -1008,7 +1016,7 @@ void show(nvn::Window& w, nvn::Texture* t) {
     using namespace nvn;
     VkContext* c = vk();
     std::lock_guard present_lock(g_present_mutex);
-    if (!w.swapchain) return;
+    if (!w.swapchain || w.rebuild) return;
     hud::real_frame(std::chrono::duration_cast<std::chrono::nanoseconds>(
         std::chrono::steady_clock::now().time_since_epoch()).count());
     // LSFG 2x encendido: antes del real, el frame intermedio (lsfg/framegen.cpp).
@@ -1029,6 +1037,9 @@ void show(nvn::Window& w, nvn::Texture* t) {
     uint32_t image = 0;
     VkResult r = vkAcquireNextImageKHR(c->device, w.swapchain, UINT64_MAX, slot.acquired, VK_NULL_HANDLE, &image);
     if (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR) {
+        // Surface went away or was resized (background/foreground on OHOS does this): rebuild on the next present.
+        // Without this the frame counter stops here and every acquire fails forever (black screen).
+        if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_ERROR_SURFACE_LOST_KHR) w.rebuild = true;
         NVN_LOG("vkAcquireNextImageKHR: %s\n", vk_result_name(r));
         return;  // el fence sigue señalado (se reinicia después): este contexto no se queda esperando para siempre
     }
@@ -1126,7 +1137,9 @@ void show(nvn::Window& w, nvn::Texture* t) {
     }
     {
         std::lock_guard queue_lock(vk_queue_mutex());
-        vkQueuePresentKHR(c->queue, &pi);
+        const VkResult pr = vkQueuePresentKHR(c->queue, &pi);
+        if (pr == VK_ERROR_OUT_OF_DATE_KHR || pr == VK_ERROR_SURFACE_LOST_KHR) w.rebuild = true;
+        else if (pr < 0) NVN_LOG("vkQueuePresentKHR: %s\n", nvn::vk_result_name(pr));
     }
     w.presented++;
     if (w.presented == 60) nvn::driver::works();  // (un driver del usuario que ya ha dibujado: se queda elegido)
