@@ -17,6 +17,9 @@
 
 #include "nnsdk/motion.h"
 #include "nnsdk/runtime.h"
+#if defined(MHRISE_TOUCH_OVERLAY)
+#include "nnsdk/nvn/rise_touch_pad.h"
+#endif
 #include "nnsdk/types.h"
 
 namespace nn::util {
@@ -184,6 +187,11 @@ void fill_state(void* state, NpadIdType id, uint32_t style) {
     out->sampling_number = ++g_sampling;
     NnsdkInput* in = nnsdk::host().input;
     if (style_of(id) != style || !in) return;
+#if defined(MHRISE_TOUCH_OVERLAY)
+    // The port's own controls, sampled here so their buttons are in this frame's read (the shell's
+    // setTouchEx only records fingers; the game's own sampling cadence decides when they land).
+    nvn::touchpad::pump(in);
+#endif
     uint64_t buttons = in->buttons.load();
     if (uint64_t latched = in->latched.load()) {
         timespec ts;

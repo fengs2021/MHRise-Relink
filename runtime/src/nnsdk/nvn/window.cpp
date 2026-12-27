@@ -3,6 +3,9 @@
 // Primer paso: se presenta el último ClearColor que el juego hizo sobre la textura.
 
 #include <android/native_window.h>
+#if defined(MHRISE_OHOS)
+#include "ohos/surface/ohos_surface.h"   // OHOS Vulkan surface
+#endif
 #include <dlfcn.h>
 #include <pthread.h>
 #include <time.h>
@@ -25,6 +28,12 @@
 #include "nnsdk/nvn/flags.h"
 #include "nnsdk/nvn/fsr.h"
 #include "nnsdk/nvn/hud.h"
+#if defined(MHRISE_TOUCH_OVERLAY)
+#include "nnsdk/nvn/gui_vk.h"
+#include "nnsdk/nvn/rise_touch_pad.h"
+#include "nnsdk/diag.h"
+#include <imgui.h>
+#endif
 #include "nnsdk/nvn/lsfg/framegen.h"
 #include "nnsdk/nvn/nvn.h"
 #include "nnsdk/nvn/objects.h"
@@ -66,12 +75,20 @@ constexpr uint32_t kMaxShortSide = 1080;
 bool create_swapchain(nvn::Window& w) {
     nvn::VkContext* c = nvn::vk();
     if (!c) return false;
+#if defined(MHRISE_OHOS)
+    // OHOS: ANativeWindow* is replaced by OHNativeWindow* from the XComponent/NAPI bridge.
+    if (VkResult r = mhrise_ohos::create_surface(c->instance, w.native_window, &w.surface); r != VK_SUCCESS) {
+        NVN_LOG("vkCreateSurfaceOHOS: %s\n", nvn::vk_result_name(r));
+        return false;
+    }
+#else
     VkAndroidSurfaceCreateInfoKHR sci{VK_STRUCTURE_TYPE_ANDROID_SURFACE_CREATE_INFO_KHR};
     sci.window = static_cast<ANativeWindow*>(w.native_window);
     if (VkResult r = vkCreateAndroidSurfaceKHR(c->instance, &sci, nullptr, &w.surface); r != VK_SUCCESS) {
         NVN_LOG("vkCreateAndroidSurfaceKHR: %s\n", nvn::vk_result_name(r));
         return false;
     }
+#endif
     VkSurfaceCapabilitiesKHR caps;
     vkGetPhysicalDeviceSurfaceCapabilitiesKHR(c->gpu, w.surface, &caps);
     uint32_t count = 0;
@@ -1042,6 +1059,30 @@ void show(nvn::Window& w, nvn::Texture* t) {
     }
     if (t && NVN_FLAG("capture_flash")) record_probe(probe, slot.cmd, *t, w.crop);
     hud::record(slot.cmd, w.images[image], w.extent, w.format);  // FPS y gráfica, encima del frame
+#if defined(MHRISE_TOUCH_OVERLAY)
+    // The port's own on-screen controls, over the game's picture, in the same slot as the HUD so the
+    // barriers line up (TRANSFER_DST_OPTIMAL in, TRANSFER_DST_OPTIMAL out).
+    {
+        if (!guivk::ready()) guivk::init(w.format, w.extent, static_cast<uint32_t>(w.images.size()));
+        guivk::on_swapchain(w.format, w.extent, static_cast<uint32_t>(w.images.size()));
+        nnsdk::diag::touchpad::init(guivk::ready(), guivk::why_off(), static_cast<int>(w.extent.width),
+                                    static_cast<int>(w.extent.height), static_cast<int>(w.images.size()));
+        if (guivk::ready()) {
+            ImGuiIO& io = ImGui::GetIO();
+            io.DisplaySize = ImVec2(static_cast<float>(w.extent.width), static_cast<float>(w.extent.height));
+            io.DeltaTime = 1.f / 60.f;
+            guivk::begin_frame();
+            touchpad::draw(io.DisplaySize.x, io.DisplaySize.y);
+            ImGui::Render();
+            if (guivk::has_draw_data()) {
+                nnsdk::diag::touchpad::first_frame(ImGui::GetDrawData()->CmdListsCount,
+                                                   ImGui::GetDrawData()->TotalVtxCount);
+            }
+            guivk::record(slot.cmd, w.images[image], w.extent, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                          VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+        }
+    }
+#endif
     barrier(slot.cmd, w.images[image], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
     vkEndCommandBuffer(slot.cmd);
 

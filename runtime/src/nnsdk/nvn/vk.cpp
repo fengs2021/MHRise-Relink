@@ -1,6 +1,10 @@
 #include "nnsdk/nvn/cmd_thread.h"
 #include "nnsdk/nvn/vk.h"
 
+#if defined(MHRISE_OHOS)
+#include <vulkan/vulkan_ohos.h>   // VK_OHOS_SURFACE_EXTENSION_NAME
+#endif
+
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -136,7 +140,11 @@ bool create(VkContext& c, bool system_driver) {
     VkApplicationInfo app{VK_STRUCTURE_TYPE_APPLICATION_INFO};
     app.pApplicationName = "MH Rise port";
     app.apiVersion = VK_API_VERSION_1_1;
+#if defined(MHRISE_OHOS)
+    const char* instance_ext[] = {VK_KHR_SURFACE_EXTENSION_NAME, VK_OHOS_SURFACE_EXTENSION_NAME};
+#else
     const char* instance_ext[] = {VK_KHR_SURFACE_EXTENSION_NAME, VK_KHR_ANDROID_SURFACE_EXTENSION_NAME};
+#endif
     VkInstanceCreateInfo ici{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
     ici.pApplicationInfo = &app;
     ici.enabledExtensionCount = 2;
