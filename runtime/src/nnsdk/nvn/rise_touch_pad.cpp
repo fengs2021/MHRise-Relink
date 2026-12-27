@@ -238,74 +238,224 @@ void edit_panel(float w, float h, ImVec2* panel_org, float* panel_h, ImVec2 btn[
 }
 
 // ---- drawing ------------------------------------------------------------------------------------------------
-const ImU32 COL_RIM = IM_COL32(196, 150, 74, 240);
-const ImU32 COL_RIM_LIT = IM_COL32(255, 217, 138, 255);
-const ImU32 COL_FACE = IM_COL32(18, 13, 8, 170);
-const ImU32 COL_FACE_LIT = IM_COL32(181, 138, 42, 204);
-const ImU32 COL_TEXT = IM_COL32(242, 228, 198, 255);
-const ImU32 COL_TEXT_LIT = IM_COL32(255, 246, 224, 255);
-const ImU32 COL_SEL = IM_COL32(127, 224, 255, 255);
+// MHGU-XX-Relink's palette and drawing vocabulary (runtime/touch.cpp): bronze ring with a gold rule and four
+// studs, dark face with a top highlight, soft drop shadow, a warm glow while pressed, and vector glyphs.
+const ImU32 INK = IM_COL32(244, 232, 200, 255), GOLD = IM_COL32(222, 186, 96, 255), BRONZE = IM_COL32(112, 76, 34, 255),
+            DEEP = IM_COL32(28, 20, 15, 255), GLOW = IM_COL32(255, 214, 92, 255), RED = IM_COL32(176, 34, 30, 255);
+const ImU32 COL_FACE_LIT = IM_COL32(92, 62, 22, 255);
 const ImU32 COL_GRID = IM_COL32(255, 255, 255, 40);
+const ImU32 WINE = IM_COL32(50, 25, 24, 255), MOSS = IM_COL32(80, 142, 54, 255);
+const ImU32 PANEL_LIT = IM_COL32(96, 52, 30, 255);
+
+ImU32 fade(ImU32 c, float a) {
+    return (c & 0x00ffffffu) | ((ImU32)std::clamp(((c >> 24) & 0xff) * a, 0.0f, 255.0f) << 24);
+}
+ImVec2 P(ImVec2 c, float s, float x, float y) { return ImVec2(c.x + x * s, c.y + y * s); }
+ImVec2 add(ImVec2 a, ImVec2 b, float k) { return ImVec2(a.x + b.x * k, a.y + b.y * k); }
 
 // ImGui's default font is always there once NewFrame ran, but a backend that failed to build its atlas leaves
 // GetFont() null: the discs still draw, the glyphs are skipped, and the overlay never dereferences null.
 ImFont* font_or_null() { return ImGui::GetFont(); }
 
-// One disc: the face, the rim, the label and (optionally) the game's button on a badge.
-void disc(ImDrawList* dl, ImVec2 c, float r, bool lit, const char* label, const char* letter, bool selected) {
-    const ImU32 face = lit ? COL_FACE_LIT : COL_FACE;
-    const ImU32 rim = selected ? COL_SEL : (lit ? COL_RIM_LIT : COL_RIM);
-    dl->AddCircleFilled(c, r, face, 40);
-    dl->AddCircle(c, r, rim, 40, selected ? 3.f : 2.f);
-    ImFont* font = font_or_null();
-    if (label && *label && font) {
-        const float sz = r * (strlen(label) > 2 ? .46f : .68f);
-        const ImVec2 ts = font->CalcTextSizeA(sz, FLT_MAX, 0, label);
-        dl->AddText(font, sz, ImVec2(c.x - ts.x * .5f, c.y - ts.y * .5f), lit ? COL_TEXT_LIT : COL_TEXT, label);
+void sword_along(ImDrawList* dl, ImVec2 c, ImVec2 u, float len, float bw, float guard, ImU32 col, ImU32 deep, bool fuller) {
+    ImVec2 n(-u.y, u.x), base = add(c, u, -.18f * len), tip = add(c, u, .62f * len), sh = add(tip, u, -bw * 1.1f);
+    ImVec2 blade[5] = {add(base, n, bw * .5f), add(sh, n, bw * .5f), tip, add(sh, n, -bw * .5f), add(base, n, -bw * .5f)};
+    dl->AddConvexPolyFilled(blade, 5, col);
+    if (fuller) dl->AddLine(add(base, u, bw * .3f), add(sh, u, -bw * .2f), deep, bw * .22f);
+    dl->AddLine(add(base, n, guard * .5f), add(base, n, -guard * .5f), col, bw * .55f);
+    ImVec2 grip = add(base, u, -.2f * len);
+    dl->AddLine(base, grip, col, bw * .42f);
+    dl->AddCircleFilled(add(grip, u, -bw * .2f), bw * .38f, col, 16);
+}
+
+// The game's button names, drawn under/inside a disc as vector glyphs (MHGU-XX's icon()).
+void icon(ImDrawList* dl, Icon ic, ImVec2 c, float r, ImU32 col, ImU32 deep) {
+    const float s = r * .62f;
+    switch (ic) {
+    case I_ATTACK:
+        sword_along(dl, c, ImVec2(.7071f, -.7071f), r * 1.05f, r * .22f, r * .46f, col, deep, true);
+        break;
+    case I_DODGE: {
+        const float ar = .5f * s;
+        dl->PathArcTo(ImVec2(c.x + .08f * s, c.y), ar, PI * .85f, PI * 2.35f, 24);
+        dl->PathStroke(col, 0, .16f * s);
+        const float a = PI * 2.35f;
+        const ImVec2 e(c.x + .08f * s + cosf(a) * ar, c.y + sinf(a) * ar);
+        dl->AddTriangleFilled(ImVec2(e.x - .26f * s, e.y - .16f * s), ImVec2(e.x + .12f * s, e.y - .3f * s),
+                              ImVec2(e.x + .08f * s, e.y + .12f * s), col);
+        for (int i = 0; i < 3; i++)
+            dl->AddLine(P(c, s, -.95f, -.25f + .25f * i), P(c, s, -.62f, -.25f + .25f * i), col, .09f * s);
+        break;
     }
-    if (letter && *letter) {  // the game's button, on a small badge at the rim's lower right
-        const float br = r * .30f;
-        const ImVec2 bc(c.x + r * .66f, c.y + r * .66f);
-        dl->AddCircleFilled(bc, br, IM_COL32(10, 8, 6, 220), 20);
-        dl->AddCircle(bc, br, COL_RIM, 20, 1.f);
-        if (font) {
-            const float sz = br * 1.15f;
-            const ImVec2 ts = font->CalcTextSizeA(sz, FLT_MAX, 0, letter);
-            dl->AddText(font, sz, ImVec2(bc.x - ts.x * .5f, bc.y - ts.y * .5f), COL_TEXT, letter);
+    case I_SHIELD: {
+        ImVec2 sh[5] = {P(c, s, -.55f, -.62f), P(c, s, .55f, -.62f), P(c, s, .55f, .05f), P(c, s, 0, .7f), P(c, s, -.55f, .05f)};
+        dl->AddConvexPolyFilled(sh, 5, col);
+        dl->AddLine(P(c, s, 0, -.45f), P(c, s, 0, .45f), deep, .1f * s);
+        dl->AddLine(P(c, s, -.36f, -.12f), P(c, s, .36f, -.12f), deep, .1f * s);
+        break;
+    }
+    case I_BURST: {
+        ImVec2 pts[16];
+        for (int i = 0; i < 16; i++) {
+            const float a = i * PI / 8 - PI / 2, rr = (i % 2 ? .34f : .82f) * s;
+            pts[i] = ImVec2(c.x + cosf(a) * rr, c.y + sinf(a) * rr);
         }
+        for (int i = 0; i < 16; i += 2) {
+            dl->AddTriangleFilled(c, pts[(i + 15) % 16], pts[i], col);
+            dl->AddTriangleFilled(c, pts[i], pts[i + 1], col);
+        }
+        dl->AddCircleFilled(c, .2f * s, deep, 12);
+        break;
+    }
+    case I_TARGET: {
+        dl->AddCircle(c, .38f * s, col, 20, .11f * s);
+        dl->AddCircleFilled(c, .1f * s, col);
+        for (int i = 0; i < 4; i++) {
+            const float a = i * PI * .5f;
+            dl->AddLine(ImVec2(c.x + cosf(a) * .26f * s, c.y + sinf(a) * .26f * s),
+                        ImVec2(c.x + cosf(a) * .52f * s, c.y + sinf(a) * .52f * s), col, .1f * s);
+        }
+        for (int d = -1; d <= 1; d += 2)
+            dl->AddTriangleFilled(P(c, s, .95f * d, 0), P(c, s, .68f * d, -.24f), P(c, s, .68f * d, .24f), col);
+        break;
+    }
+    case I_CAMERA: {
+        dl->AddRectFilled(P(c, s, -.66f, -.36f), P(c, s, .66f, .44f), col, .12f * s);
+        dl->AddRectFilled(P(c, s, -.24f, -.54f), P(c, s, .24f, -.3f), col, .06f * s);
+        dl->AddCircleFilled(P(c, s, 0, .05f), .27f * s, deep, 18);
+        dl->AddCircleFilled(P(c, s, 0, .05f), .15f * s, col, 14);
+        break;
+    }
+    case I_MENU:
+        for (int i = -1; i <= 1; i++)
+            dl->AddRectFilled(P(c, s, -.55f, i * .38f - .08f), P(c, s, .55f, i * .38f + .08f), col, .05f * s);
+        break;
+    case I_MAP: {
+        ImVec2 m[6] = {P(c, s, -.7f, -.45f), P(c, s, -.24f, -.6f), P(c, s, .24f, -.45f), P(c, s, .7f, -.6f),
+                       P(c, s, .7f, .5f), P(c, s, -.7f, .62f)};
+        dl->AddConvexPolyFilled(m, 6, col);
+        dl->AddLine(P(c, s, -.24f, -.6f), P(c, s, -.24f, .52f), deep, .07f * s);
+        dl->AddLine(P(c, s, .24f, -.45f), P(c, s, .24f, .62f), deep, .07f * s);
+        dl->AddCircleFilled(P(c, s, .45f, -.05f), .1f * s, RED);
+        break;
+    }
+    case I_SHEATHE: {
+        ImVec2 sc[4] = {P(c, s, -.22f, -.08f), P(c, s, .22f, -.08f), P(c, s, .16f, .82f), P(c, s, -.16f, .82f)};
+        dl->AddConvexPolyFilled(sc, 4, col);
+        dl->AddLine(P(c, s, -.3f, .12f), P(c, s, .3f, .12f), deep, .07f * s);
+        dl->AddRectFilled(P(c, s, -.42f, -.26f), P(c, s, .42f, -.14f), col, .04f * s);
+        dl->AddRectFilled(P(c, s, -.07f, -.62f), P(c, s, .07f, -.26f), col);
+        dl->AddCircleFilled(P(c, s, 0, -.68f), .1f * s, col, 14);
+        for (int d = -1; d <= 1; d += 2)
+            dl->AddTriangleFilled(P(c, s, .62f * d, .38f), P(c, s, .44f * d, .1f), P(c, s, .8f * d, .1f), col);
+        break;
+    }
+    case I_GEAR:
+        dl->AddCircleFilled(c, .5f * s, col, 24);
+        for (int i = 0; i < 8; i++) {
+            const float a = i * PI * .25f;
+            dl->AddLine(ImVec2(c.x + cosf(a) * .4f * s, c.y + sinf(a) * .4f * s),
+                        ImVec2(c.x + cosf(a) * .72f * s, c.y + sinf(a) * .72f * s), col, .24f * s);
+        }
+        dl->AddCircleFilled(c, .22f * s, deep, 16);
+        break;
+    default:
+        break;
     }
 }
 
-void stick(ImDrawList* dl, Geo g, float kx, float ky, bool lit) {
-    dl->AddCircleFilled(g.c, g.r, IM_COL32(14, 10, 6, 170), 48);
-    dl->AddCircle(g.c, g.r, lit ? COL_RIM_LIT : COL_RIM, 48, 2.f);
-    dl->AddCircle(g.c, g.r * .36f, IM_COL32(232, 217, 184, 150), 32, 1.5f);
-    dl->AddCircleFilled(ImVec2(g.c.x + kx, g.c.y + ky), g.r * .30f,
-                        IM_COL32(232, 217, 184, lit ? 240 : 150), 28);
+// MHGU-XX's button badge: a small dark disc with a gold rim and the game's letter.
+void badge(ImDrawList* dl, ImVec2 b, float br, const char* letter, float a) {
+    if (!letter || !*letter) return;
+    dl->AddCircleFilled(b, br, fade(IM_COL32(18, 12, 9, 255), a), 20);
+    dl->AddCircle(b, br, fade(GOLD, a), 20, br * .14f);
+    ImFont* font = font_or_null();
+    if (!font) return;
+    const float fs = br * (strlen(letter) > 1 ? 1.0f : 1.3f);
+    const ImVec2 ts = font->CalcTextSizeA(fs, FLT_MAX, 0, letter);
+    dl->AddText(font, fs, ImVec2(b.x - ts.x * .5f, b.y - ts.y * .52f), fade(INK, a), letter);
+}
+
+// MHGU-XX's disc: soft shadow, bronze ring with a gold rule and four studs, dark face, top highlight; lit, it glows.
+void disc(ImDrawList* dl, ImVec2 c, float r, bool lit, Icon ic, const char* letter, bool selected, float a = 1.f) {
+    dl->AddCircleFilled(ImVec2(c.x, c.y + r * .07f), r * 1.05f, fade(IM_COL32(0, 0, 0, 120), a), 40);
+    dl->AddCircleFilled(c, r, fade(BRONZE, a * .95f), 40);
+    dl->AddCircle(c, r * .91f, fade(GOLD, a), 40, r * .06f);
+    dl->AddCircleFilled(c, r * .84f, fade(lit ? COL_FACE_LIT : DEEP, a * (lit ? .92f : .72f)), 40);
+    dl->AddCircleFilled(ImVec2(c.x, c.y - r * .2f), r * .6f, fade(IM_COL32(255, 240, 210, 255), a * .05f), 32);
+    for (int i = 0; i < 4; i++) {
+        const float an = PI * .25f + i * PI * .5f, sr = r * .955f;
+        const ImVec2 p(c.x + cosf(an) * sr, c.y + sinf(an) * sr);
+        const float d = r * .07f;
+        ImVec2 q[4] = {ImVec2(p.x, p.y - d), ImVec2(p.x + d, p.y), ImVec2(p.x, p.y + d), ImVec2(p.x - d, p.y)};
+        dl->AddConvexPolyFilled(q, 4, fade(GOLD, a));
+    }
+    if (lit) {
+        dl->AddCircle(c, r * 1.1f, fade(GLOW, a * .7f), 40, r * .08f);
+        dl->AddCircle(c, r * 1.2f, fade(GLOW, a * .25f), 40, r * .06f);
+    }
+    icon(dl, ic, c, r, fade(lit ? GLOW : INK, a), fade(DEEP, a));
+    if (letter && *letter) badge(dl, ImVec2(c.x + r * .66f, c.y + r * .66f), r * .30f, letter, a);
+    if (selected) {
+        dl->AddCircle(c, r * 1.16f, fade(GLOW, a), 40, r * .05f);
+        dl->AddCircle(c, r * 1.3f, fade(GLOW, a * .45f), 40, r * .04f);
+    }
+}
+
+void stick_body(ImDrawList* dl, ImVec2 base, ImVec2 knob, float r, bool on, bool selected, float a = 1.f) {
+    dl->AddCircleFilled(base, r, fade(IM_COL32(10, 7, 5, 255), a * (on ? .42f : .26f)), 48);
+    dl->AddCircle(base, r, fade(BRONZE, a), 48, r * .07f);
+    dl->AddCircle(base, r * .92f, fade(GOLD, a * .85f), 48, r * .03f);
+    dl->AddCircleFilled(base, r * .88f, fade(DEEP, a * .55f), 48);
+    const float kr = r * .34f;
+    disc(dl, knob, kr, on, I_STICK, "", false, a);
+    const float d = kr * .32f;
+    ImVec2 q[4] = {ImVec2(knob.x, knob.y - d), ImVec2(knob.x + d, knob.y), ImVec2(knob.x, knob.y + d), ImVec2(knob.x - d, knob.y)};
+    dl->AddConvexPolyFilled(q, 4, fade(GOLD, a));
+    if (selected) dl->AddCircle(base, r * 1.08f, fade(GLOW, a), 48, r * .04f);
 }
 
 void dpad_draw(ImDrawList* dl, Geo g, bool selected) {
-    dl->AddCircleFilled(g.c, g.r, IM_COL32(14, 10, 6, 170), 40);
-    dl->AddCircle(g.c, g.r, selected ? COL_SEL : COL_RIM, 40, selected ? 3.f : 2.f);
-    const float t = g.r * .30f, l = g.r * .78f;
-    const ImVec2 c = g.c;
-    dl->AddTriangleFilled(ImVec2(c.x, c.y - l), ImVec2(c.x - t, c.y - t), ImVec2(c.x + t, c.y - t), COL_TEXT);
-    dl->AddTriangleFilled(ImVec2(c.x, c.y + l), ImVec2(c.x - t, c.y + t), ImVec2(c.x + t, c.y + t), COL_TEXT);
-    dl->AddTriangleFilled(ImVec2(c.x - l, c.y), ImVec2(c.x - t, c.y - t), ImVec2(c.x - t, c.y + t), COL_TEXT);
-    dl->AddTriangleFilled(ImVec2(c.x + l, c.y), ImVec2(c.x + t, c.y - t), ImVec2(c.x + t, c.y + t), COL_TEXT);
+    ImVec2 c = g.c;
+    const float r = g.r;
+    dl->AddCircleFilled(ImVec2(c.x, c.y + r * .07f), r * 1.05f, IM_COL32(0, 0, 0, 120), 40);
+    dl->AddCircleFilled(c, r, fade(BRONZE, .95f), 40);
+    dl->AddCircle(c, r * .91f, fade(GOLD, 1.f), 40, r * .06f);
+    dl->AddCircleFilled(c, r * .84f, fade(DEEP, .72f), 40);
+    // MHGU-XX's d-pad: a dark face with gold arms and a small centre, lit sectors glow while held.
+    const float hw = r * .15f, len = r * .62f;
+    const ImU32 arm = fade(GOLD, .95f);
+    dl->AddRectFilled(ImVec2(c.x - hw, c.y - len), ImVec2(c.x + hw, c.y + len), arm, hw * .3f);
+    dl->AddRectFilled(ImVec2(c.x - len, c.y - hw), ImVec2(c.x + len, c.y + hw), arm, hw * .3f);
+    dl->AddRectFilled(ImVec2(c.x - hw * .55f, c.y - len * .9f), ImVec2(c.x + hw * .55f, c.y + len * .9f), fade(GOLD, .9f), hw * .2f);
+    dl->AddRectFilled(ImVec2(c.x - len * .9f, c.y - hw * .55f), ImVec2(c.x + len * .9f, c.y + hw * .55f), fade(GOLD, .9f), hw * .2f);
+    dl->AddCircleFilled(c, r * .13f, fade(DEEP, 1.f), 16);
+    dl->AddCircleFilled(c, r * .07f, fade(GOLD, 1.f), 14);
+    if (selected) {
+        dl->AddCircle(c, r * 1.16f, fade(GLOW, 1.f), 40, r * .05f);
+        dl->AddCircle(c, r * 1.3f, fade(GLOW, .45f), 40, r * .04f);
+    }
+}
+
+// MHGU-XX's plate: dark wine body, black rule, red outer lines and moss inner lines.
+void plate(ImDrawList* dl, ImVec2 a, ImVec2 b, float line, float alpha, bool lit) {
+    dl->AddRectFilled(a, b, fade(lit ? PANEL_LIT : WINE, alpha * .94f));
+    dl->AddRect(a, b, fade(IM_COL32(0, 0, 0, 255), alpha), 0, 0, line);
+    dl->AddRectFilled(a, ImVec2(b.x, a.y + line), fade(RED, alpha));
+    dl->AddRectFilled(ImVec2(a.x, a.y + line), ImVec2(b.x, a.y + line * 1.7f), fade(MOSS, alpha));
+    dl->AddRectFilled(ImVec2(a.x, b.y - line * 1.7f), ImVec2(b.x, b.y - line), fade(MOSS, alpha));
+    dl->AddRectFilled(ImVec2(a.x, b.y - line), ImVec2(b.x, b.y), fade(RED, alpha));
 }
 
 void draw_editor_panel(ImDrawList* dl, float w, float h, const PadState& s) {
     ImVec2 org, bsz, btn[E_COUNT];
     float ph = 0;
     edit_panel(w, h, &org, &ph, btn, &bsz);
-    dl->AddRectFilled(org, ImVec2(org.x + bsz.x * E_COUNT + (bsz.x * .3f) * (E_COUNT - 1) + bsz.x * .6f, org.y + ph),
-                      IM_COL32(26, 15, 16, 220), 8.f);
+    const float line = std::max(1.5f, h * .004f);
+    plate(dl, org, ImVec2(org.x + bsz.x * E_COUNT + (bsz.x * .3f) * (E_COUNT - 1) + bsz.x * .6f, org.y + ph), line, 1.f, false);
     for (int i = 0; i < E_COUNT; i++) {
         const bool save = i == E_SAVE;
-        const ImU32 fill = save ? IM_COL32(240, 226, 182, 92) : IM_COL32(40, 16, 16, 240);
-        dl->AddRectFilled(btn[i], ImVec2(btn[i].x + bsz.x, btn[i].y + bsz.y), fill, 4.f);
-        dl->AddRect(btn[i], ImVec2(btn[i].x + bsz.x, btn[i].y + bsz.y), IM_COL32(196, 150, 74, 255), 4.f, 0, 1.f);
+        plate(dl, btn[i], ImVec2(btn[i].x + bsz.x, btn[i].y + bsz.y), line * .8f, save ? 1.f : .95f, save);
         const char* t = EDIT_LABEL[i];
         if (i == E_GRID && s.grid) t = "Grid*";
         if (i == E_SIZE_UP || i == E_SIZE_DOWN) {
@@ -322,14 +472,14 @@ void draw_editor_panel(ImDrawList* dl, float w, float h, const PadState& s) {
         const float sz = std::max(11.f, bsz.y * .42f);
         const ImVec2 ts = font->CalcTextSizeA(sz, FLT_MAX, 0, t);
         dl->AddText(font, sz, ImVec2(btn[i].x + (bsz.x - ts.x) * .5f, btn[i].y + (bsz.y - ts.y) * .5f),
-                    save ? IM_COL32(40, 16, 16, 255) : IM_COL32(240, 228, 200, 255), t);
+                    save ? GLOW : INK, t);
     }
     ImFont* font = font_or_null();
     if (s.sel >= 0 && font) {
         const char* name = DEFS[s.sel].name;
         const float sz = std::max(11.f, h * .028f);
         const ImVec2 ts = font->CalcTextSizeA(sz, FLT_MAX, 0, name);
-        dl->AddText(font, sz, ImVec2((w - ts.x) * .5f, org.y + ph + h * .012f), IM_COL32(226, 182, 92, 255), name);
+        dl->AddText(font, sz, ImVec2((w - ts.x) * .5f, org.y + ph + h * .012f), GLOW, name);
     }
 }
 
@@ -506,7 +656,7 @@ void draw(float w, float h) {
     const bool all = g_pad.visible;
     if (!all && !g_pad.editing) {
         const Geo g = place(g_pad.layout, C_SETTINGS, w, h);
-        disc(ImGui::GetBackgroundDrawList(), g.c, g.r, false, "gear", "", false);
+        disc(ImGui::GetBackgroundDrawList(), g.c, g.r, false, I_GEAR, "", false);
         return;
     }
     ImDrawList* dl = ImGui::GetBackgroundDrawList();
@@ -540,9 +690,8 @@ void draw(float w, float h) {
                 kx = (c == C_LSTICK ? o.lx : o.rx) * g.r * .6f;
                 ky = -(c == C_LSTICK ? o.ly : o.ry) * g.r * .6f;
             }
-            if (dim) dl->AddCircle(g.c, g.r, IM_COL32(196, 150, 74, 80), 40, 1.f);
-            stick(dl, g, kx, ky, lit);
-            if (sel) dl->AddCircle(g.c, g.r * 1.08f, COL_SEL, 40, 2.f);
+            const float a = dim ? .33f : 1.f;
+            stick_body(dl, g.c, ImVec2(g.c.x + kx, g.c.y + ky), g.r, lit, sel, a);
             continue;
         }
         if (c == C_DPAD) {
@@ -552,9 +701,8 @@ void draw(float w, float h) {
         // == not !=: a combo (A+X) must light only when BOTH are held — with != it lit whenever the player
         // touched any single button one of its bits happened to contain.
         const bool on = !g_pad.editing && (o.buttons & DEFS[c].buttons) == DEFS[c].buttons && DEFS[c].buttons != 0;
-        disc(dl, g.c, g.r, on, g_pad.editing ? "" : DEFS[c].letter, DEFS[c].letter, sel);
-        if (dim) dl->AddCircle(g.c, g.r, IM_COL32(196, 150, 74, 80), 40, 1.f);
-        if (sel) dl->AddCircle(g.c, g.r * 1.22f, COL_SEL, 40, 2.f);
+        const float a = dim ? .33f : 1.f;
+        disc(dl, g.c, g.r, on, DEFS[c].icon, DEFS[c].letter, sel, a);
     }
     if (g_pad.editing) draw_editor_panel(dl, w, h, g_pad);
 }
