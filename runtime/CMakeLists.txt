@@ -13,11 +13,18 @@ add_compile_options(-Wall -Wextra)
 add_compile_options(-fno-omit-frame-pointer)
 if(CMAKE_BUILD_TYPE STREQUAL "Release")
   add_compile_options(-ffunction-sections -fdata-sections)
-  add_link_options(-Wl,--gc-sections -Wl,--icf=safe -Wl,--strip-debug)
+  if(OHOS_SDK_NATIVE)
+    # OHOS's crtn.o carries SHT_LLVM_ADDRSIG and lld refuses --icf=safe there; keep section GC.
+    add_link_options(-Wl,--gc-sections -Wl,--strip-debug)
+  else()
+    add_link_options(-Wl,--gc-sections -Wl,--icf=safe -Wl,--strip-debug)
+  endif()
 endif()
 
 option(MHRISE_LUA_DEBUG "Build the read-only Lua/TDB startup debugger" OFF)
 option(MHRISE_LOADER_ONLY "Build the loader with a matching prebuilt renderer" OFF)
+# OHOS port: override with ohos/audio/ohos_audio.cpp to swap AAudio -> OHAudio (no Android build change).
+set(MHRISE_OS_AUDIO_SRC "${CMAKE_CURRENT_LIST_DIR}/src/nnsdk/audio.cpp" CACHE FILEPATH "nn audio backend source")
 set(EXTERNAL ${CMAKE_CURRENT_LIST_DIR}/external)
 if(NOT CMAKE_ANDROID_ARCH_ABI)
   set(CMAKE_ANDROID_ARCH_ABI ${ANDROID_ABI})
@@ -31,7 +38,7 @@ add_library(nnsdk SHARED
   src/nnsdk/account.cpp
   src/nnsdk/cheats.cpp
   src/nnsdk/cpu_profile.cpp
-  src/nnsdk/audio.cpp
+  ${MHRISE_OS_AUDIO_SRC}
   src/nnsdk/codec.cpp
   src/nnsdk/cxx.cpp
   src/nnsdk/diag.cpp
@@ -78,6 +85,10 @@ add_library(nnsdk SHARED
   src/nnsdk/nvn/filters.cpp
   src/nnsdk/nvn/fsr.cpp
   src/nnsdk/os.cpp
+  src/nnsdk/qos.cpp
+  src/nnsdk/gperf.cpp
+  src/nnsdk/frame_rate.cpp
+  src/nnsdk/nvn/power_tier.cpp
   src/nnsdk/vi.cpp
   src/nnsdk/aoc.cpp
   src/nnsdk/album.cpp
@@ -91,6 +102,7 @@ add_library(nnsdk SHARED
   src/nnsdk/image.cpp
   src/nnsdk/ldn.cpp
   src/nnsdk/ldn_lan.cpp
+  ../modules/mhgu_hub/mhgu_hub.cpp
   src/nnsdk/libc_file.cpp
   src/nnsdk/libc_thread.cpp
   src/nnsdk/movie_ff.cpp
@@ -111,6 +123,12 @@ add_library(nnsdk SHARED
   src/nnsdk/web.cpp
 )
 target_include_directories(nnsdk PRIVATE src)
+file(GLOB OPTIONAL_MODULE_SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_LIST_DIR}/../modules/*/*.cpp")
+if(EXISTS "${CMAKE_CURRENT_LIST_DIR}/../modules/spin_wait/spin.cpp")
+  list(REMOVE_ITEM OPTIONAL_MODULE_SOURCES "${CMAKE_CURRENT_LIST_DIR}/../modules/spin_wait/spin.cpp")
+endif()
+target_sources(nnsdk PRIVATE ${OPTIONAL_MODULE_SOURCES})
+target_include_directories(nnsdk PRIVATE "${CMAKE_CURRENT_LIST_DIR}/../modules")
 # Recompilador de shaders de Eden (GPL-3): libnnsdk.so queda bajo GPL-3.
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 include(shader_translator.cmake)
@@ -136,7 +154,11 @@ target_link_libraries(nnsdk PRIVATE dxbc)
 target_compile_definitions(nnsdk PRIVATE MHRISE_DXBC=1)
 target_include_directories(nnsdk PRIVATE ${EXTERNAL}/volk)
 target_compile_definitions(nnsdk PRIVATE VK_NO_PROTOTYPES VK_USE_PLATFORM_ANDROID_KHR)
-target_link_libraries(nnsdk PRIVATE adrenotools android mediandk aaudio z dl)
+if(MHRISE_OHOS_AUDIO)
+  target_link_libraries(nnsdk PRIVATE adrenotools android mediandk ohaudio z dl)
+else()
+  target_link_libraries(nnsdk PRIVATE adrenotools android mediandk aaudio z dl)
+endif()
 # FFmpeg (LGPL, solo el demuxer MP4; tools/build_ffmpeg.sh): respaldo cuando AMediaExtractor no encuentra pistas en un
 # vídeo. Sin esa carpeta se compila igual, sin el respaldo.
 set(FFMPEG_DIR ${CMAKE_CURRENT_LIST_DIR}/../third_party/ffmpeg-android)
@@ -203,10 +225,32 @@ if(MHRISE_LUA_DEBUG)
   set_target_properties(rise_lua PROPERTIES POSITION_INDEPENDENT_CODE ON)
   target_include_directories(rise_lua PUBLIC "${lua54_SOURCE_DIR}/src")
   target_compile_definitions(loader_core PUBLIC MHRISE_LUA_DEBUG)
+  # Touch overlay: ImGui on the swapchain image (nvn/gui_vk.cpp + nvn/rise_touch_pad.cpp).
+  add_library(rise_imgui_vk STATIC
+    ${rise_imgui_SOURCE_DIR}/imgui.cpp ${rise_imgui_SOURCE_DIR}/imgui_draw.cpp
+    ${rise_imgui_SOURCE_DIR}/imgui_tables.cpp ${rise_imgui_SOURCE_DIR}/imgui_widgets.cpp
+    ${rise_imgui_SOURCE_DIR}/backends/imgui_impl_vulkan.cpp)
+  target_include_directories(rise_imgui_vk PUBLIC ${rise_imgui_SOURCE_DIR} ${EXTERNAL}/volk)
+  target_compile_definitions(rise_imgui_vk PUBLIC IMGUI_IMPL_VULKAN_USE_VOLK VK_NO_PROTOTYPES
+                                              VK_USE_PLATFORM_ANDROID_KHR)
+  target_compile_options(rise_imgui_vk PRIVATE -w)
+  set_target_properties(rise_imgui_vk PROPERTIES POSITION_INDEPENDENT_CODE ON CXX_VISIBILITY_PRESET hidden)
+  target_sources(nnsdk PRIVATE src/nnsdk/nvn/gui_vk.cpp src/nnsdk/nvn/rise_touch_pad.cpp
+    src/nnsdk/nvn/rise_touch_bridge.cpp)
+  target_link_libraries(nnsdk PRIVATE rise_imgui_vk)
+  target_compile_definitions(nnsdk PRIVATE MHRISE_TOUCH_OVERLAY=1)
   target_sources(loader_core PRIVATE src/loader/tdb_lua.cpp src/loader/lua_mod_hooks.cpp src/loader/live_read.cpp
+    src/loader/rise_touch.cpp src/loader/rise_hud_layout.cpp src/loader/hud_layout.cpp src/loader/rise_menu_pointer.cpp
     src/loader/application_lua.cpp src/loader/quest_loader.cpp src/loader/map_fix.cpp src/loader/wide_screens.cpp src/loader/hud_layout.cpp src/loader/other_hunters.cpp src/loader/lua_frame_gc.cpp src/loader/lua_values.cpp src/loader/mod_ui.cpp src/loader/lua_data.cpp src/loader/mod_sound.cpp
     src/loader/lua_native_hooks.cpp src/loader/lua_explorer.cpp src/loader/native_hook.cpp src/loader/native_hook.S)
-  target_link_libraries(loader_core PUBLIC rise_lua rise_imgui_ui nlohmann_json::nlohmann_json log jnigraphics aaudio mediandk z)  # (jnigraphics: d2d images; aaudio, mediandk, z: mod sounds)
+  if(OHOS_SDK_NATIVE)
+    # OHOS has no jnigraphics: mod_ui's AImageDecoder references are satisfied by
+    # the local stub, and hilog replaces Android's log library.
+    target_sources(loader_core PRIVATE src/loader/ohos_jnigraphics_stub.cpp)
+    target_link_libraries(loader_core PUBLIC rise_lua rise_imgui_ui nlohmann_json::nlohmann_json log hilog_ndk.z mediandk aaudio z)  # (hilog + media/z for mod_sound)
+  else()
+    target_link_libraries(loader_core PUBLIC rise_lua rise_imgui_ui nlohmann_json::nlohmann_json log jnigraphics)  # (jnigraphics: d2d images)
+  endif()
 endif()
 
 # nier_loader: desde la terminal de la Flip, sin ventana.
@@ -219,3 +263,10 @@ add_library(nier SHARED src/loader/android_main.cpp ${GLUE}/android_native_app_g
 target_include_directories(nier PRIVATE ${GLUE})
 target_link_libraries(nier PRIVATE loader_core adrenotools android log dl)
 target_link_options(nier PRIVATE -u ANativeActivity_onCreate)
+if(OHOS_SDK_NATIVE)
+  target_compile_definitions(nier PRIVATE MHRISE_OHOS=1)
+  target_link_libraries(nier PRIVATE hilog_ndk.z)
+  if(NOT MHRISE_LUA_DEBUG)
+    target_sources(nier PRIVATE src/loader/rise_touch_ohos.cpp)
+  endif()
+endif()

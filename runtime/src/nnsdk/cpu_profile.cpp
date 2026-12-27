@@ -344,11 +344,29 @@ void profile_window() {
         // The thread's CPU clock: CPUCLOCK_SCHED (2) | CPUCLOCK_PERTHREAD_MASK (4), with ~tid in the upper bits
         const clockid_t clock = static_cast<clockid_t>((~static_cast<unsigned>(t.tid) << 3) | 6);
         sigevent ev{};
+#if defined(MHRISE_OHOS)
+        // OHOS musl's sigevent has no sigev_notify_thread_id; the raw kernel layout is the same (64 bytes,
+        // _tid at offset 16). SIGEV_THREAD_ID is 4 there (the value the kernel reads in sigev_notify).
+        struct OhosSigevent {
+            void* value;
+            int signo;
+            int notify;
+            int tid;
+            char pad[44];
+        } kev{};
+        kev.value = nullptr;
+        kev.signo = SIGPROF;
+        kev.notify = 4;  // SIGEV_THREAD_ID
+        kev.tid = static_cast<int>(t.tid);
+        int timer = 0;
+        if (syscall(SYS_timer_create, clock, &kev, &timer) != 0) continue;
+#else
         ev.sigev_notify = SIGEV_THREAD_ID;
         ev.sigev_signo = SIGPROF;
         ev.sigev_notify_thread_id = t.tid;
         int timer = 0;
         if (syscall(SYS_timer_create, clock, &ev, &timer) != 0) continue;
+#endif
         itimerspec spec{};
         spec.it_interval.tv_nsec = spec.it_value.tv_nsec = 1000000;
         if (syscall(SYS_timer_settime, timer, 0, &spec, nullptr) != 0) {

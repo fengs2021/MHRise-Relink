@@ -14,7 +14,11 @@
 #include <cstdlib>
 #include <filesystem>
 #include <unordered_map>
+#if defined(MHRISE_OHOS)
+#include "loader/loader_log.h"
+#else
 #include <android/log.h>
+#endif
 #include <atomic>
 #include <cfloat>
 #include <backends/imgui_impl_opengl3.h>

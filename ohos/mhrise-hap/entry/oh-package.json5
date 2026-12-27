@@ -1,0 +1,9 @@
+{
+  "name": "entry",
+  "version": "0.1.0",
+  "description": "MHRise Relink OHOS entry module",
+  "modelVersion": "26.0.0",
+  "dependencies": {
+    "libmhrise.so": "file:./src/main/cpp/types/libmhrise"
+  }
+}

@@ -53,6 +53,10 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+#if defined(__ANDROID__)
+#include <jni.h>
+#endif
+
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -75,6 +79,14 @@
 #include "nnsdk/ldn_lan.h"
 #include "nnsdk/ldn_net.h"
 #include "nnsdk/os.h"
+#if __has_include("mhgu_hub/mhgu_hub.h")
+#include "mhgu_hub/mhgu_hub.h"
+#define LDN_HAS_MHGU_HUB_V4 1
+#endif
+#if __has_include("lan_diagnostics/ldn_diagnostics.h")
+#include "lan_diagnostics/ldn_diagnostics.h"
+#define LDN_HAS_DIAGNOSTICS 1
+#endif
 #include "nnsdk/types.h"
 
 namespace nn::ldn {
@@ -473,6 +485,10 @@ void signal_change() {
 
 void set_state(State s) {
     if (g_state.exchange(s) == s) return;
+#ifdef LDN_HAS_DIAGNOSTICS
+    if (s == State_AccessPointCreated) diagnostics::collect([](auto& a) { ++a.hosted; });
+    if (s == State_StationConnected) diagnostics::collect([](auto& a) { ++a.connected; });
+#endif
     nnsdk::activity_state().keep_running(s == State_AccessPointCreated || s == State_StationConnected);
     signal_change();
 }
@@ -864,8 +880,12 @@ bool udp_send(Link& l, uint8_t kind, const uint8_t* body, size_t size) {
         std::lock_guard lock(l.udp_mutex);
         to = l.udp_to;
     }
-    return ::sendto(fd, d.data(), d.size(), MSG_NOSIGNAL | MSG_DONTWAIT, reinterpret_cast<sockaddr*>(&to), sizeof to) ==
-           static_cast<ssize_t>(d.size());
+    const bool sent = ::sendto(fd, d.data(), d.size(), MSG_NOSIGNAL | MSG_DONTWAIT, reinterpret_cast<sockaddr*>(&to),
+                               sizeof to) == static_cast<ssize_t>(d.size());
+#ifdef LDN_HAS_DIAGNOSTICS
+    if (sent && size >= kDataHeader) diagnostics::sent(size - kDataHeader);
+#endif
+    return sent;
 }
 
 // A DATA frame's bytes to the other end: by UDP when it's working, else down the link
@@ -949,6 +969,9 @@ void udp_loop(int fd, uint64_t generation, bool host) {
             continue;
         }
         if (kind != kUdpData || size < kDataHeader) continue;
+#ifdef LDN_HAS_DIAGNOSTICS
+        diagnostics::received(size - kDataHeader);
+#endif
         if (host)
             host_route(link, link->address, get16(p + 4), get32(p + 6), get16(p + 10), p + kDataHeader, size - kDataHeader);
         else
@@ -1021,6 +1044,9 @@ void host_drop(const std::shared_ptr<Link>& link) {
         auto it = std::find(g_links.begin(), g_links.end(), link);
         if (it != g_links.end()) {
             g_links.erase(it);
+#ifdef LDN_HAS_DIAGNOSTICS
+            diagnostics::collect([](auto& a) { ++a.left; });
+#endif
             if (link->node > 0) {
                 uint8_t* n = g_info.data() + kNiNodes + link->node * kNodeSize;
                 memset(n, 0, kNodeSize);
@@ -1092,6 +1118,9 @@ void host_serve(int fd, uint64_t generation, uint32_t relay_pair, uint64_t relay
             put16(node + kNodeLcv, get16(p.data() + 2));
             g_info[kNiNodeCount] = static_cast<uint8_t>(g_info[kNiNodeCount] + 1);
             g_links.push_back(link);
+#ifdef LDN_HAS_DIAGNOSTICS
+            diagnostics::collect([](auto& a) { ++a.joined; });
+#endif
         }
     }
     if (link->node < 0) {
@@ -1131,9 +1160,13 @@ void host_serve(int fd, uint64_t generation, uint32_t relay_pair, uint64_t relay
             break;
         }
         last_heard = now_ms();
-        if (type == kData && p.size() >= kDataHeader)
+        if (type == kData && p.size() >= kDataHeader) {
+#ifdef LDN_HAS_DIAGNOSTICS
+            diagnostics::received(p.size() - kDataHeader);
+#endif
             host_route(link, link->address, get16(p.data() + 4), get32(p.data() + 6), get16(p.data() + 10),
                        p.data() + kDataHeader, p.size() - kDataHeader);
+        }
         else if (type == kBye) {
             link->why = "it left";
             break;
@@ -1345,6 +1378,9 @@ void station_run(std::shared_ptr<Link> link, uint64_t generation) {
         }
         last_heard = now_ms();
         if (type == kData && p.size() >= kDataHeader) {
+#ifdef LDN_HAS_DIAGNOSTICS
+            diagnostics::received(p.size() - kDataHeader);
+#endif
             deliver(get32(p.data()), get16(p.data() + 4), get16(p.data() + 10), p.data() + kDataHeader,
                     p.size() - kDataHeader);
         } else if (type == kInfoFrame && p.size() == kInfoSize) {
@@ -1365,6 +1401,11 @@ void station_run(std::shared_ptr<Link> link, uint64_t generation) {
     g_links.clear();
     g_address = 0;
     g_disconnect_reason = reason;
+#ifdef LDN_HAS_DIAGNOSTICS
+    diagnostics::collect([reason](auto& a) {
+        a.disconnect = reason == DisconnectReason_DestroyedByUser ? "host_closed" : "signal_lost";
+    });
+#endif
     printf("[ldn] disconnected from the host (%s)\n",
            reason == DisconnectReason_DestroyedByUser ? "it closed the network" : why);
     set_state(State_Station);
@@ -1635,9 +1676,14 @@ Result scan(NetworkInfo* out, int* count, int max, const ScanFilter& filter) {
     const std::array<uint8_t, 16> room = room_of_key();
     // (this version's hubs first: a newer host is also listed for older builds, and the duplicate is dropped below.) Slots:
     // [0, n) kLinkProtocol, [n, 2n) kLinkProtocolV1, [2n, 3n) kLinkProtocolHub (only for a server that turned kLinkProtocol
-    // away), then the direct hosts
+    // away), then the MHGU v4 directory pools ([3n, 4n) when mhgu_hub is built in), then the direct hosts
     const size_t n_servers = servers.size();
-    std::vector<std::vector<Found>> results(3 * n_servers + hosts.size() + 1);  // (the last: the ones found nearby)
+#ifdef LDN_HAS_MHGU_HUB_V4
+    constexpr size_t kHubProtocolProtocols = 4;
+#else
+    constexpr size_t kHubProtocolProtocols = 3;
+#endif
+    std::vector<std::vector<Found>> results(kHubProtocolProtocols * n_servers + hosts.size() + 1);
     std::vector<std::thread> threads;
     for (size_t i = 0; i < n_servers; i++) {
         threads.emplace_back([&, i] {
@@ -1647,9 +1693,15 @@ Result scan(NetworkInfo* out, int* count, int max, const ScanFilter& filter) {
         });
         threads.emplace_back(
             [&, i] { results[n_servers + i] = list_server(static_cast<int>(i), servers[i], room, kLinkProtocolV1); });
+#ifdef LDN_HAS_MHGU_HUB_V4
+        threads.emplace_back([&, i] {
+            results[3 * n_servers + i] =
+                list_server(static_cast<int>(i), servers[i], room, nnsdk::mhgu_hub::kMhguLinkProtocolV4);
+        });
+#endif
     }
     for (size_t i = 0; i < hosts.size(); i++)
-        threads.emplace_back([&, i] { results[3 * n_servers + i] = query_host(hosts[i]); });
+        threads.emplace_back([&, i] { results[kHubProtocolProtocols * n_servers + i] = query_host(hosts[i]); });
     size_t nearby = 0;
     threads.emplace_back([&] {
         std::vector<Endpoint> found = discover_lan(room);
@@ -1895,8 +1947,12 @@ Result create(const NetworkConfig& config_ref, const SecurityConfig& security_re
     }
     start_udp(g_listen >= 0 ? port : 0, generation, true);
     const std::vector<Endpoint> servers = hub_servers();
-    for (const Endpoint& s : servers)
+    for (const Endpoint& s : servers) {
         for (uint16_t protocol : {kLinkProtocol, kLinkProtocolV1}) std::thread(host_on_server, s, generation, protocol).detach();
+#ifdef LDN_HAS_MHGU_HUB_V4
+        std::thread(host_on_server, s, generation, nnsdk::mhgu_hub::kMhguLinkProtocolV4).detach();
+#endif
+    }
     printf("[ldn] network created (%u players at most; %zu hub servers, port %u)\n", g_info[kNiNodeMax], servers.size(), port);
     set_state(State_AccessPointCreated);
     return ResultSuccess;
@@ -2055,6 +2111,9 @@ Result Disconnect() {
     if (g_state.load() == State_StationConnected) {
         leave(true, "Disconnect");
         g_disconnect_reason = DisconnectReason_User;
+#ifdef LDN_HAS_DIAGNOSTICS
+        diagnostics::collect([](auto& a) { a.disconnect = "user"; });
+#endif
         set_state(State_Station);
     }
     return ResultSuccess;
@@ -2116,6 +2175,53 @@ Result GetSecurityParameter(SecurityParameter* out) {
     memcpy(out, p, sizeof p);
     return ResultSuccess;
 }
+
+#ifdef LDN_HAS_DIAGNOSTICS
+#if defined(__ANDROID__)
+extern "C" JNIEXPORT jstring JNICALL
+Java_io_github_iamwilmar_mhriseport_LanDiagnosticsProbe_nativeRecord(JNIEnv* env, jclass, jboolean active) {
+    const char* state;
+    size_t links;
+    {
+        std::lock_guard lock(g_mu);
+        links = g_links.size();
+        switch (GetState()) {
+        case State_None: state = "none"; break;
+        case State_Initialized: state = "initialized"; break;
+        case State_AccessPoint: state = "access_point"; break;
+        case State_AccessPointCreated: state = "hosting"; break;
+        case State_Station: state = "station"; break;
+        case State_StationConnected: state = "station_connected"; break;
+        case State_Error: state = "error"; break;
+        default: state = "unknown"; break;
+        }
+    }
+    return env->NewStringUTF(diagnostics::record(active == JNI_TRUE, state, links).c_str());
+}
+#else
+// OHOS: no Java layer to hand the line to; the loader log is the sink (grep ldn).
+extern "C" void rise_lan_diagnostics_record(bool active) {
+    const char* state;
+    size_t links;
+    {
+        std::lock_guard lock(g_mu);
+        links = g_links.size();
+        switch (GetState()) {
+        case State_None: state = "none"; break;
+        case State_Initialized: state = "initialized"; break;
+        case State_AccessPoint: state = "access_point"; break;
+        case State_AccessPointCreated: state = "hosting"; break;
+        case State_Station: state = "station"; break;
+        case State_StationConnected: state = "station_connected"; break;
+        case State_Error: state = "error"; break;
+        default: state = "unknown"; break;
+        }
+    }
+    const std::string line = diagnostics::record(active, state, links);
+    if (!line.empty()) fprintf(stderr, "[ldn] %s\n", line.c_str());
+}
+#endif
+#endif
 
 }  // namespace nn::ldn
 

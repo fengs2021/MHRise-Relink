@@ -1,0 +1,6 @@
+# HAP build outputs and local hvigor state
+entry/build/
+.hvigor/
+oh_modules/
+node_modules/
+*.hap
