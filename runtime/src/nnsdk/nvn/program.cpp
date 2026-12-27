@@ -1270,7 +1270,7 @@ void hold_release() {
 }
 bool prep_skipped() { return access((data_dir() + "/shader_prep_skip").c_str(), F_OK) == 0; }
 std::string banned_path() { return spirv_cache_dir() + "/spirv_warm.bad"; }
-void write_prep(size_t done, size_t total) {
+void write_prep(size_t done, size_t total, bool finished = false) {
     g_prep_last_ms = steady_ms();
     const std::string path = data_dir() + "/shader_prep.txt", temp = path + ".tmp";
     if (FILE* f = fopen(temp.c_str(), "w")) {
@@ -1278,11 +1278,26 @@ void write_prep(size_t done, size_t total) {
         fclose(f);
         rename(temp.c_str(), path.c_str());
     }
+    // OHOS launcher banner (same file the old 0.3.1 runtime wrote): "done total finished".
+    // The shell polls it and shows "预热着色器 X/Y · 后台进行中" without blocking the game.
+    const std::string spath = data_dir() + "/shader_warm_status", stemp = spath + ".tmp";
+    if (FILE* f = fopen(stemp.c_str(), "w")) {
+        fprintf(f, "%zu %zu %d\n", done, total, finished ? 1 : 0);
+        fclose(f);
+        rename(stemp.c_str(), spath.c_str());
+    }
 }
 // Whether this start's preparation is the kind that holds the game (Complete or Fast, with a pack to read)
 bool prep_holds() {
+#if defined(MHRISE_OHOS)
+    // OHOS: the launcher starts the game at once; the shader pack is prepared in the background
+    // (the verified 0.3.1 behaviour). Holding the first frame black until ~38k shaders are built
+    // took minutes. The progress banner reads shader_warm_status (see write_prep).
+    return false;
+#else
     if (NVN_FLAG("no_shader_warmup") || NVN_FLAG("no_shader_hold")) return false;
     return NVN_FLAG("shader_warmup_all") || NVN_FLAG("shader_warmup_fast") || !NVN_FLAG("shader_warmup_background");
+#endif
 }
 
 // Shaders the warm-up has banned (spirv_warm.bad: ended two sessions, or ran past the time limit): the game doesn't
@@ -1715,7 +1730,10 @@ void warmup_loop(std::string dir, bool holding) {
     for (const PackShader& s : all)
         if (suspects.count(s.print) && std::none_of(todo.begin(), todo.end(), [&](const PackShader& t) { return t.print == s.print; }))
             todo.push_back(s);
-    if (todo.empty()) return;
+    if (todo.empty()) {
+        write_prep(0, 0, true);
+        return;
+    }
     // The suspects first (each alone, see above); then the computes (the costly ones, spirv-opt), the biggest first; then
     // the graphics stages in the pack's order (the order the game first used them in)
     std::stable_sort(todo.begin(), todo.end(), [&suspects](const PackShader& a, const PackShader& b) {
@@ -2009,7 +2027,7 @@ void warmup_loop(std::string dir, bool holding) {
     watchdog.join();
     if (done_file) fclose(done_file);
     if (flight_fd >= 0) close(flight_fd);
-    write_prep(finished.load(), todo.size());
+    write_prep(finished.load(), todo.size(), true);
     if (!stop.load() && finished.load() == todo.size() && g_warm_kills.load()) {
         g_warm_kills = 0;
         save_kills(0);
@@ -2022,9 +2040,12 @@ void warmup_loop(std::string dir, bool holding) {
 }
 
 void start_warmup() {
-    if (NVN_FLAG("no_spirv_cache")) return;
+    if (NVN_FLAG("no_spirv_cache")) { write_prep(0, 0, true); return; }
     const std::string dir = data_dir();
-    if (access((dir + kPackName).c_str(), R_OK) != 0 && access((dir + kGamePackName).c_str(), R_OK) != 0) return;
+    if (access((dir + kPackName).c_str(), R_OK) != 0 && access((dir + kGamePackName).c_str(), R_OK) != 0) {
+        write_prep(0, 0, true);
+        return;
+    }
     unlink((dir + "/shader_prep_skip").c_str());  // (a skip is for one start)
     // A new translator with the previous one's spirv.bin kept (spirv.bin.prev, spirv_cache::Cache::load_previous): the
     // game has a working translation of nearly everything already, so it isn't held; the warm-up redoes them in the
