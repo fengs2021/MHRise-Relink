@@ -249,7 +249,7 @@ if(MHRISE_LUA_DEBUG)
     target_sources(loader_core PRIVATE src/loader/ohos_jnigraphics_stub.cpp)
     target_link_libraries(loader_core PUBLIC rise_lua rise_imgui_ui nlohmann_json::nlohmann_json log hilog_ndk.z mediandk aaudio z)  # (hilog + media/z for mod_sound)
   else()
-    target_link_libraries(loader_core PUBLIC rise_lua rise_imgui_ui nlohmann_json::nlohmann_json log jnigraphics)  # (jnigraphics: d2d images)
+    target_link_libraries(loader_core PUBLIC rise_lua rise_imgui_ui nlohmann_json::nlohmann_json log jnigraphics aaudio mediandk z)  # (jnigraphics: d2d images; aaudio, mediandk, z: mod sounds)
   endif()
 endif()
 
