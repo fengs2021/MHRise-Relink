@@ -128,6 +128,7 @@ Java_io_github_iamwilmar_mhriseport_RisePowerHudModule_nativeSample(JNIEnv*, jcl
 }
 #endif
 
+#if defined(MHRISE_OHOS)
 extern "C" void nnsdk_power_set(int voltage_uv, int current_ma) {
     timespec ts{};
     clock_gettime(CLOCK_MONOTONIC, &ts);
@@ -135,3 +136,4 @@ extern "C" void nnsdk_power_set(int voltage_uv, int current_ma) {
     power_hud_ns::g_ma.store(current_ma, std::memory_order_relaxed);
     power_hud_ns::g_uv_at.store(static_cast<long>(ts.tv_sec), std::memory_order_relaxed);
 }
+#endif  // MHRISE_OHOS

@@ -102,7 +102,6 @@ add_library(nnsdk SHARED
   src/nnsdk/image.cpp
   src/nnsdk/ldn.cpp
   src/nnsdk/ldn_lan.cpp
-  ../modules/mhgu_hub/mhgu_hub.cpp
   src/nnsdk/libc_file.cpp
   src/nnsdk/libc_thread.cpp
   src/nnsdk/movie_ff.cpp

@@ -12,17 +12,21 @@
 #include <cstdlib>
 #include <cstring>
 
+#if defined(MHRISE_OHOS)
 #include "nnsdk/diag.h"
 #include "nnsdk/gperf.h"
+#endif
 #include "nnsdk/nvn/flags.h"
 
 namespace nvn::thermal_hud {
 // The shell's poll (batteryInfo.batteryTemperature in tenths of °C, thermal.getLevel() 0..6) pushed over NAPI —
 // XTH's design: the only permission-free temperature source on OHOS. Seconds-stamped; file-scope so the
 // extern "C" setter at the bottom can reach them.
+#if defined(MHRISE_OHOS)
 std::atomic<int> g_shell_temp{INT_MIN};
 std::atomic<int> g_shell_level{-1};
 std::atomic<long> g_shell_at{0};
+#endif  // MHRISE_OHOS
 
 namespace {
 constexpr int kMaxThermalZones = 200;
@@ -259,6 +263,7 @@ Reading current() {
 
 }  // namespace nvn::thermal_hud
 
+#if defined(MHRISE_OHOS)
 extern "C" void nnsdk_thermal_set(int temp_tenths, int thermal_level) {
     timespec ts{};
     clock_gettime(CLOCK_MONOTONIC, &ts);
@@ -266,3 +271,4 @@ extern "C" void nnsdk_thermal_set(int temp_tenths, int thermal_level) {
     nvn::thermal_hud::g_shell_level.store(thermal_level, std::memory_order_relaxed);
     nvn::thermal_hud::g_shell_at.store(static_cast<long>(ts.tv_sec), std::memory_order_relaxed);
 }
+#endif  // MHRISE_OHOS
