@@ -54,6 +54,22 @@ const char* ZSTD_getErrorName(size_t);
 }
 
 namespace shaderpack {
+static int aoc_index_from_name(const char* name) {
+    const size_t len = strlen(name);
+    bool all_hex = (len == 16);
+    for (size_t i = 0; i < len && all_hex; i++) {
+        const char c = name[i];
+        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'))) all_hex = false;
+    }
+    if (all_hex) {
+        const unsigned long id = strtoul(name, nullptr, 16);
+        return static_cast<int>((id & 0xFFFFul) - 0x3000ul);
+    }
+    char* end = nullptr;
+    const long n = strtol(name, &end, 10);
+    return (end != name && *end == '\0') ? static_cast<int>(n) : -1;
+}
+
 namespace {
 
 constexpr uint32_t kPakMagic = 0x414b504bu;     // "KPKA"
@@ -429,7 +445,7 @@ void collect_folders(const std::string& game_root, const std::string& data_dir, 
                 const std::string p = dir + "/" + e->d_name;
                 struct stat st{};
                 if (stat(p.c_str(), &st) != 0 || !S_ISDIR(st.st_mode)) continue;
-                const int idx = atoi(e->d_name);
+                const int idx = aoc_index_from_name(e->d_name);
                 v.emplace_back(idx, p);
             }
             closedir(d);

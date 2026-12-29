@@ -11,6 +11,7 @@
 #include <sys/mman.h>
 #include <sys/syscall.h>
 #include <sys/prctl.h>
+#include <sys/stat.h>
 
 #include <atomic>
 #include <chrono>
@@ -546,6 +547,39 @@ static void ProbeExecMem() {
     Trace("probe_mem", "prctl(0,1)=" + std::to_string(r));
 }
 
+// DLC folder names are either a plain add-on number ("12") or a 16-digit TitleID
+// ("0100B0401174300C"); the add-on number is the TitleID's low 16 bits minus 0x3000.
+// atoi() on a TitleID parsed its leading "0100" as 100, so every DLC folder in an aoc/
+// dump collapsed to index 100 and the game sat forever on "checking add-on content".
+static int aoc_index_from_name(const char* name) {
+    const size_t len = strlen(name);
+    bool all_hex = (len == 16);
+    for (size_t i = 0; i < len && all_hex; i++) {
+        const char c = name[i];
+        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'))) all_hex = false;
+    }
+    if (all_hex) {
+        const unsigned long id = strtoul(name, nullptr, 16);
+        return static_cast<int>((id & 0xFFFFul) - 0x3000ul);
+    }
+    char* end = nullptr;
+    const long n = strtol(name, &end, 10);
+    return (end != name && *end == '\0') ? static_cast<int>(n) : -1;
+}
+
+// A DLC folder may be the RomFS root itself (has re_dlc_000.pak) or contain a romfs/
+// subfolder (the usual extracted dump). Mount the folder that actually holds the pak;
+// otherwise the game mounts 251 empty DLCs, probes re_dlc_000.pak 251 times and sits on
+// "checking add-on content" (each failed open on the user-file path is very slow).
+static std::string dlc_root_for(const std::string& cand) {
+    struct stat st {};
+    const std::string direct = cand + "/re_dlc_000.pak";
+    if (stat(direct.c_str(), &st) == 0 && S_ISREG(st.st_mode)) return cand;
+    const std::string nested = cand + "/romfs/re_dlc_000.pak";
+    if (stat(nested.c_str(), &st) == 0 && S_ISREG(st.st_mode)) return cand + "/romfs";
+    return std::string();
+}
+
 int MHRiseRunOnce(const std::string& exefs, const std::string& nnsdk,
                   const std::string& surface_id, int width, int height,
                   const std::string& internal_dir) {
@@ -587,9 +621,10 @@ int MHRiseRunOnce(const std::string& exefs, const std::string& nnsdk,
                 struct dirent* e;
                 while ((e = readdir(dd)) != nullptr) {
                     if (e->d_name[0] == '.') continue;
-                    int idx = atoi(e->d_name);
-                    if (idx > 0 && idx < 4096)
-                        fprintf(f, "aoc %d=%s/aoc/%s\n", idx, root.c_str(), e->d_name);
+                    const int idx = aoc_index_from_name(e->d_name);
+                    const std::string dlcRoot = dlc_root_for(root + "/aoc/" + e->d_name);
+                    if (idx > 0 && idx < 4096 && !dlcRoot.empty())
+                        fprintf(f, "aoc %d=%s\n", idx, dlcRoot.c_str());
                 }
                 closedir(dd);
             } else if (DIR* dl = opendir(dlcDir.c_str())) {
@@ -603,8 +638,9 @@ int MHRiseRunOnce(const std::string& exefs, const std::string& nnsdk,
                     const unsigned long id = strtoul(e->d_name, &end, 16);
                     if (end != e->d_name + len) continue;  // not a plain hex TitleID
                     const int idx = static_cast<int>((id & 0xFFFFul) - 0x3000ul);
-                    if (idx > 0 && idx < 4096)
-                        fprintf(f, "aoc %d=%s/%s\n", idx, dlcDir.c_str(), e->d_name);
+                    const std::string dlcRoot = dlc_root_for(dlcDir + "/" + e->d_name);
+                    if (idx > 0 && idx < 4096 && !dlcRoot.empty())
+                        fprintf(f, "aoc %d=%s\n", idx, dlcRoot.c_str());
                 }
                 closedir(dl);
             }
