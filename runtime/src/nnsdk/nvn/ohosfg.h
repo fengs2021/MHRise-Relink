@@ -1,4 +1,5 @@
 #pragma once
+#include <stdint.h>
 // Graphics Accelerate Kit frame generation (华为超帧, Vulkan 内插模式, FG_PRESENT_BY_GAME):
 // ohosfg.cpp. HarmonyOS only, off by default (MHRISE_FRAMEGEN=1). See ohosfg.cpp for what is
 // and is not wired. Port of mhgu's runtime/nvn/vulkan/framegen.c to this renderer's present path.
