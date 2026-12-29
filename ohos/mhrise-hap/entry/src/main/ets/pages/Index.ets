@@ -98,9 +98,15 @@ interface CameraFinger {
   axes: number;  // cameraSwipe 返回的 direct 轴掩码（bit0=x，bit1=y）
 }
 
-const SECTION_NAMES: string[] = ['显示', '图形', '帧生成', '性能', '调试', '多人游戏', 'MOD 与金手指', '存档', '触控', '实体手柄', '组合键'];
+const SECTION_NAMES: string[] = ['显示', '图形', '帧生成', '性能', '调试', '多人游戏', 'MOD 与金手指', '存档', '触控', '实体手柄', '组合键', '滑动组合'];
+interface SectionGroup { label: string; ids: number[]; }
+const SECTION_GROUPS: SectionGroup[] = [
+  { label: '滑动组合', ids: [11] },
+  { label: '操作', ids: [8, 9, 10] },
+  { label: '画面', ids: [0, 1, 2, 3] },
+  { label: '其它', ids: [5, 7, 6, 4] },
+];
 // 显示顺序对齐安卓 SettingsMenu：显示 图形 帧生成 性能 触控 组合键 实体手柄 多人 存档 MOD 调试
-const SECTION_ORDER: number[] = [0, 1, 2, 3, 8, 10, 9, 5, 7, 6, 4];
 
 // 语义对齐安卓 SettingsMenu：inverted=true 即 no_* 族（键存在=关闭）。
 // group 相同的候选构成单选组（exclusive），''=默认全删行。
@@ -114,12 +120,6 @@ const ALL_FLAGS: FlagDef[] = [
   { key: 'no_hud_shaders', help: '仅在后台构建管线时显示其数量：表示正在准备新区域或特效，此时可能出现短暂停顿。', label: '正在编译着色器', section: 0, group: '', inverted: true },
   { key: 'no_hud_power', help: 'EST 为电池端整机估算功耗，单位 W。插电显示 PWR PLUG，读数缺失显示 PWR N/A。', label: '整机功耗', section: 0, group: '', inverted: true },
   { key: 'no_hud_heat', help: 'BATT 为电池温度，可读取芯片传感器时另显示 SOC，单位为摄氏度。', label: '温度', section: 0, group: '', inverted: true },
-    { key: 'touch_gpu', help: '使用 GPU 绘制触控按键（安卓 OpenGL 覆盖层）；OHOS 触控由 ArkUI 绘制，本项仅记录偏好。', label: '使用 GPU 绘制触控按键', section: 0, group: '', inverted: false },
-  { key: 'cutout', help: '允许游戏延伸到摄像头挖孔旁的区域，配合宽屏比例或铺满屏幕可显示到边缘。下次启动生效。', label: '使用摄像头挖孔区域', section: 0, group: '', inverted: false },
-  { key: 'system_bars', help: '显示状态栏和导航栏。关闭后仍可从边缘滑动临时显示。下次返回游戏时生效。', label: '显示 Android 系统栏', section: 0, group: '', inverted: false },
-  { key: 'no_present_grid', help: '向系统请求匹配的刷新率。设备支持时，根据实际呈现时间调整帧间隔。', label: '均匀帧间隔', section: 0, group: '', inverted: true },
-  { key: 'no_idle_fps', help: '没有输入 8 秒后把帧率降到 30（菜单里 2 秒），一有输入立刻恢复。这是本机最有效的省电开关：实测 60fps 约 7.3W、30fps 约 3.8W。', label: '空闲降帧省电', section: 0, group: '', inverted: true },
-{ key: 'dock_mode', help: '使用主机的电视模式（1080p 输出，像素约为掌机的两倍），控制器作为玩家一的 Pro 手柄。GPU 负载较高，下次启动生效。', label: '底座模式', section: 0, group: '', inverted: false },
   { key: 'resolution_240', help: '', label: '240p', section: 0, group: 'res', inverted: false },
   { key: 'resolution_360', help: '', label: '360p', section: 0, group: 'res', inverted: false },
   { key: 'resolution_432', help: '', label: '432p', section: 0, group: 'res', inverted: false },
@@ -131,11 +131,10 @@ const ALL_FLAGS: FlagDef[] = [
   { key: 'aspect_16_10', help: '', label: '16:10', section: 0, group: 'aspect', inverted: false },
   { key: 'aspect_21_9', help: '', label: '21:9', section: 0, group: 'aspect', inverted: false },
   { key: 'aspect_stretch', help: '', label: '铺满', section: 0, group: 'aspect', inverted: false },
+  { key: 'xeg', help: '画面放大至屏幕的方式。XEG 超分（华为 XEngine 空域超分，仅 HarmonyOS/Maleoon GPU 可用）：硬件放大并锐化，直接输出到屏幕。默认开启。', label: 'XEG 超分（华为）', section: 0, group: '', inverted: false, defaultOn: true },
   { key: 'dynres_wide', help: '加载结束后从最低档起步，再逐步升上来。关闭时加载后从满分辨率起步。立即生效。', label: '宽范围', section: 0, group: 'dynres', inverted: false },
   { key: 'resolution_extreme', help: '允许动态分辨率降到 0.44 / 0.40 两档（960p 基线下约 426×240 与 384×216）。再往下降能明显减轻 GPU 负载与发热，但放大到屏幕后会糊。默认关闭，只在你确认 0.5 档仍不够用时打开。立即生效。', label: '极限降分辨率', section: 0, group: 'dynres', inverted: false },
   { key: 'no_dynamic_resolution', help: '', label: '关闭', section: 0, group: 'dynres', inverted: false },
-  { key: 'sgsr', help: '画面放大至屏幕的方式。FSR 1（AMD）：两次处理，最清晰。SGSR 1（高通骁龙游戏超分）：一次处理直接输出到屏幕，GPU 开销更低，适用于所有手机。线性：普通缩放，开销最低。立即生效。', label: 'SGSR 1', section: 0, group: 'upscale', inverted: false },
-  { key: 'no_fsr', help: '画面放大至屏幕的方式。FSR 1（AMD）：两次处理，最清晰。SGSR 1（高通骁龙游戏超分）：一次处理直接输出到屏幕，GPU 开销更低，适用于所有手机。线性：普通缩放，开销最低。立即生效。', label: '线性', section: 0, group: 'upscale', inverted: false },
   { key: 'fps_20', help: '20 至 60 帧之间游戏保持正常速度。限制帧率可降低功耗与发热。游戏默认 30 帧，加载画面请求 60 帧。', label: '20', section: 0, group: 'fpscap', inverted: false },
   { key: 'fps_25', help: '20 至 60 帧之间游戏保持正常速度。限制帧率可降低功耗与发热。游戏默认 30 帧，加载画面请求 60 帧。', label: '25', section: 0, group: 'fpscap', inverted: false },
   { key: 'fps_40', help: '40 帧适合 120 Hz 屏，在 60 Hz 屏上可能轻微抖动。游戏默认 30 帧，加载画面请求 60 帧。', label: '40', section: 0, group: 'fpscap', inverted: false },
@@ -181,21 +180,12 @@ const ALL_FLAGS: FlagDef[] = [
   { key: 'dynamic_state', help: '', label: '扩展动态状态', section: 1, group: '', inverted: false },
   { key: 'vertex_input_state', help: '', label: '动态顶点输入', section: 1, group: '', inverted: false },
   // 帧生成（2）
-  { key: 'lsfg', help: '游戏中可随时开关，与游戏内面板的选项相同。', label: '帧生成', section: 2, group: '', inverted: false },
-  { key: 'fg_target_60', help: '设定目标后按需插帧，例如从 20 帧到 60 帧需插入两帧，最高不超过屏幕刷新率。每多插一帧都会增加 GPU 负载，可能拉低实际帧率。', label: '60 FPS', section: 2, group: 'fgtarget', inverted: false },
-  { key: 'fg_target_90', help: '设定目标后按需插帧，最高不超过屏幕刷新率。每多插一帧都会增加 GPU 负载，可能拉低实际帧率。', label: '90 FPS', section: 2, group: 'fgtarget', inverted: false },
-  { key: 'fg_target_120', help: '设定目标后按需插帧，最高不超过屏幕刷新率。每多插一帧都会增加 GPU 负载，可能拉低实际帧率。', label: '120 FPS', section: 2, group: 'fgtarget', inverted: false },
-  { key: 'lsfg_flow_50', help: '帧生成算法的运动追踪精度。越高越清晰、拖影越少，每升一级 GPU 工作量约翻倍。立即生效。', label: '均衡', section: 2, group: 'fgquality', inverted: false },
-  { key: 'lsfg_flow_100', help: '帧生成算法的运动追踪精度。越高越清晰、拖影越少，每升一级 GPU 工作量约翻倍。立即生效。', label: '清晰', section: 2, group: 'fgquality', inverted: false },
-  { key: 'fg_builtin', help: '', label: '内置 (启动生效)', section: 2, group: 'fgalgo', inverted: false },
-  { key: 'fg_mako', help: '', label: 'MAKO 实验 (启动生效)', section: 2, group: 'fgalgo', inverted: false },
+  { key: 'framegen', help: '华为 GraphicsAccelerateKit 官方超帧（内插模式 + 游戏送显，仅 HarmonyOS 可用）：由系统算法在两帧真实画面之间生成中间帧。默认开启。', label: '官方超帧（华为）', section: 2, group: '', inverted: false, defaultOn: true },
   // 性能（3）
   { key: 'tight_barriers', help: '省略中间没有任务的连续 GPU 屏障，减少等待与发热。默认关闭，若开启后画面异常可关闭。立即生效。', label: '跳过空 GPU 屏障', section: 3, group: '', inverted: false },
   { key: 'barrier_bits', help: '狩猎中游戏的许多 GPU 屏障只要求先画完像素。开启后这些屏障只等待像素部分而不是整个 GPU，等待更少、发热略低。默认关闭，若开启后画面异常可关闭。立即生效。', label: '更轻的 GPU 屏障', section: 3, group: '', inverted: false },
   { key: 'fast_textures', help: '按存放位置查找纹理，减少 CPU 开销。可能出现粒子被放大等画面异常。立即生效。', label: '快速纹理', section: 3, group: '', inverted: false },
   { key: 'no_adpf', help: '向 Android 13+ 报告每帧目标/实际耗时，帮助及时调频。', label: '性能提示', section: 3, group: '', inverted: true },
-  { key: 'adreno_turbo', help: '通过 libadrenotools 保持 Adreno 高频，无需 root（本机非 Adreno，未启用）。', label: 'GPU 加速（Adreno）', section: 3, group: '', inverted: false },
-  { key: 'no_core_tiers', help: '支持分级的 CPU 会将负载最高的关键线程分配给最快的核心。', label: '自动分配 CPU 核心', section: 3, group: '', inverted: true },
   { key: 'thread_priority_map', help: '只降低游戏中最低优先级线程的调度权重。关闭后需重启游戏恢复。', label: '降低后台线程优先级', section: 3, group: '', inverted: false },
   { key: 'async_present', help: '使用独立线程呈现已完成的帧，让渲染器提前开始下一帧。部分设备可提高帧率。若出现抖动或撕裂可关闭，默认关闭。立即生效。', label: '异步呈现', section: 3, group: '', inverted: false },
   { key: 'gpu_unswizzle', help: '使用 GPU 将 Switch 的分块纹理重排为行布局，CPU 只需复制原始数据，可减轻区域或怪物加载时的卡顿。默认关闭，立即生效。', label: 'GPU 纹理重排', section: 3, group: '', inverted: false },
@@ -209,13 +199,7 @@ const ALL_FLAGS: FlagDef[] = [
   { key: 'no_pso_stamp', help: '提交命令时复用未变化的管线状态。', label: '管线状态缓存', section: 3, group: '', inverted: true },
   { key: 'no_compute_skip', help: '连续计算调度时跳过兼容的无绑定描述符集重绑。', label: '计算绑定复用', section: 3, group: '', inverted: true },
   { key: 'no_mirror_memo', help: '复用已校验的 CPU 缓冲副本；若数据异常陈旧可关闭。', label: '缓冲镜像复用', section: 3, group: '', inverted: true },
-  { key: 'hud_horizontal', help: '', label: '性能悬浮窗横向排列', section: 3, group: '', inverted: false },
   { key: 'single_thread_pipelines', help: '关闭后台编译及预热，可能增加卡顿，适用于并行编译会崩溃的驱动。下次启动生效。', label: '单线程管线编译', section: 3, group: '', inverted: false },
-  { key: 'pipeline_threads_1', help: '可用于编译 GPU 管线的线程数。增加线程可加快预热；绘制仍会等待正在构建的管线。下次启动生效。', label: '1', section: 3, group: 'pthreads', inverted: false },
-  { key: 'pipeline_threads_3', help: '可用于编译 GPU 管线的线程数。增加线程可加快预热；绘制仍会等待正在构建的管线。下次启动生效。', label: '3', section: 3, group: 'pthreads', inverted: false },
-  { key: 'pipeline_threads_4', help: '可用于编译 GPU 管线的线程数。增加线程可加快预热；绘制仍会等待正在构建的管线。下次启动生效。', label: '4', section: 3, group: 'pthreads', inverted: false },
-  { key: 'templates', help: '', label: '管线模板', section: 3, group: '', inverted: false },
-  { key: 'parallel_pipelines', help: '', label: 'PowerVR 并行建管线', section: 3, group: '', inverted: false },
   { key: 'fast_pipeline_save', help: '', label: '管线缓存快速保存', section: 3, group: '', inverted: false },
   // 调试（4）
   { key: 'no_audio', help: '把游戏自身音频流音量置 0（只影响本应用，不动系统音量），用于夜间/测试。立即生效。', label: '静音游戏音频', section: 4, group: '', inverted: false },
@@ -239,10 +223,6 @@ const ALL_FLAGS: FlagDef[] = [
   { key: 'no_deferred_clear', help: '游戏请求清除时单独执行，不并入下一次渲染通道的开头。用于排查 Turnip 分块渲染时的闪烁，每项都会增加少许开销。立即生效。', label: '独立执行清除', section: 4, group: '', inverted: false },
   { key: 'no_store_ops', help: '将每次渲染的结果写回，即使预计不会再次读取也保存。用于排查 Turnip 分块渲染时的闪烁，每项都会增加少许开销。立即生效。', label: '保存所有图像', section: 4, group: '', inverted: false },
   { key: 'no_area', help: '每个渲染通道覆盖整张图像，而不是只覆盖实际绘制的部分。用于排查 Turnip 分块渲染时的闪烁，每项都会增加少许开销。立即生效。', label: '使用完整渲染区域', section: 4, group: '', inverted: false },
-  { key: 'no_robust', help: '越界读取返回 0，避免 GPU 故障导致整帧被丢弃、画面变黑或品红。性能开销很小。', label: 'Mali：安全缓冲区读取', section: 4, group: '', inverted: true },
-  { key: 'no_return_qualcomm', help: '在高通驱动上，switch 不可达的分支使用 return，避免猎人面部不显示。', label: '高通：switch 后返回', section: 4, group: '', inverted: true },
-  { key: 'no_shuffle_qualcomm', help: '在高通驱动上模拟动态索引的 shuffle 操作。', label: '高通：模拟 shuffle', section: 4, group: '', inverted: true },
-  { key: 'no_return_mali', help: '在 ARM 和 PanVK 驱动上使用与高通相同的 switch 返回处理。', label: 'Mali：switch 后返回', section: 4, group: '', inverted: true },
   { key: 'int_attribs', help: '将骨骼索引等整数顶点数据以整数传给着色器。关闭可能导致 Mali 上角色拉伸成尖刺。', label: '整数顶点属性', section: 4, group: '', inverted: false }
 ];
 
@@ -443,6 +423,35 @@ const ACTION_BAR_SLOTS: number = 21;
 const ACTION_BAR_IDX: number[] = [0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20];
 // 控制器绑定（controller_bindings）：16 条独立物理绑定，存 'controles'/module_controller_bindings (JSON 数组)
 interface CtlBinding { output: number; pad: number; key: number; }
+
+interface SwipeKeyDef { key: string; label: string; }
+interface SwipeBinding {
+  src: string;   // control key the swipe starts on (runtime DEFS key)
+  dir: number;   // 0 up, clockwise: 0 . 1 /. 2 -> 3 \ 4 down 5 /? 6 <- 7 up-left
+  k1: string;    // first key pressed (runtime DEFS key)
+  k2: string;    // second key pressed after lead ms ('none' = only k1)
+  lead: number;  // ms before k2 joins
+  hold: number;  // ms both held after k2 joins
+  keep: boolean; // keep the base control pressed after the swipe
+}
+interface SwipeProfile { name: string; bindings: SwipeBinding[]; }
+
+const SWIPE_KEYS: SwipeKeyDef[] = [
+  { key: 'a', label: 'A' }, { key: 'x', label: 'X' }, { key: 'dodge', label: 'B' },
+  { key: 'sheathe', label: 'Y' }, { key: 'zl', label: 'ZL' }, { key: 'zr', label: 'ZR' },
+  { key: 'guard', label: 'R' }, { key: 'l', label: 'L' }, { key: 'menu', label: '+' },
+  { key: 'minus', label: '-' }, { key: 'map', label: 'L3' }, { key: 'camup', label: 'R3' },
+];
+const SWIPE_TARGET_KEYS: SwipeKeyDef[] = [
+  { key: 'none', label: '无' }, { key: 'a', label: 'A' }, { key: 'x', label: 'X' },
+  { key: 'dodge', label: 'B' }, { key: 'sheathe', label: 'Y' }, { key: 'zl', label: 'ZL' },
+  { key: 'zr', label: 'ZR' }, { key: 'guard', label: 'R' }, { key: 'l', label: 'L' },
+  { key: 'menu', label: '+' }, { key: 'minus', label: '-' }, { key: 'map', label: 'L3' },
+  { key: 'camup', label: 'R3' },
+];
+const SWIPE_DIRS: string[] = ['↑', '↗', '→', '↘', '↓', '↙', '←', '↖'];
+const SWIPE_DIR_IDX: number[] = [0, 1, 2, 3, 4, 5, 6, 7];
+const SWIPE_PRESETS: string[] = ['通用'];
 const CTL_BINDING_SLOTS: number = 16;
 const CTL_BINDING_TARGETS: ComboTarget[] = COMBO_TARGETS;
 // 布局预设 20 槽（'controles'/layout_preset_<N>）。
@@ -754,7 +763,7 @@ struct Index {
   @State private hudX: number = 0;
   @State private hudY: number = 0;
   @State private hudScale: number = 100;
-  @State private settingsSection: number = 0;
+  @State private settingsSection: number = 11;
   @State private appVersion: string = '';   // 从 bundleInfo 读，见 aboutToAppear
   @State private flagItems: FlagItem[] = [];   // 全部开关与单选候选（数据驱动渲染）
   @State private warmText: string = '';
@@ -897,6 +906,16 @@ struct Index {
   @State private runLockOn: boolean = true;
   @State private wheelSlideOn: boolean = true;
   @State private wireOn: boolean = false;
+  @State private swipeProfiles: SwipeProfile[] = [];
+  @State private swipeProfile: number = 0;
+  @State private swSrc: string = 'a';
+  @State private swDir: number = 0;
+  @State private swK1: string = 'zl';
+  @State private swK2: string = 'a';
+  @State private swLead: number = 70;
+  @State private swHold: number = 100;
+  @State private swKeep: boolean = false;
+  @State private swMsg: string = '';
   @State private vibLevel: number = 2;   // 按键震动反馈：0 关 1 弱 2 中 3 强（安卓默认 2）
   // ---- 游戏震动桥（对齐安卓 RiseGameRumbleModule：16ms 轮询 nativeRead 驱动手机马达）----
   @State private gameRumbleOn: boolean = false;     // 'controles'/game_rumble，默认关
@@ -960,6 +979,8 @@ struct Index {
   // @State: build() runs before the first frame, so a plain field would keep it false forever and the ArkUI layer
   // would stay mounted under the runtime one (both were on screen).
   @State private padRuntimeOn: boolean = false;
+  private padVisPushed: boolean = true;   // 上次推给运行时 overlay 的可见性
+  private touchIniSynced: boolean = false; // touch_* 只在游戏启动（g_data_dir 就绪）后写过一次
   // The runtime overlay only answers once libnnsdk.so is dlopen'd (inside MHRiseRunOnce), which is after
   // aboutToAppear. Poll a handful of times after launch instead of once at startup.
   private touchLayerTimer: number = -1;
@@ -986,7 +1007,7 @@ struct Index {
       const support: boolean = this.padRuntimeSupport();
       if (support) {
         this.padRuntimeOn = true;  // @State: the rebuild unmounts the ArkUI layer
-        try { mhrise.touchOverlay('visible', this.showPad ? 1 : 0); } catch (e2) { /* older runtime */ }
+        this.pushPadVisible(true);
         hilog.info(0x4D485249, 'MHRisePad', 'touch layer: runtime');
       } else if (!this.padRuntimeProbed) {
         this.padRuntimeProbed = true;  // logged once, so the log is not flooded while the game loads
@@ -1098,6 +1119,7 @@ struct Index {
     void this.loadMenuScale();
     void this.loadWindowPrefs();
     void this.loadPadPrefs();
+    void this.loadSwipeProfiles();
     void this.loadLayout();
     void this.loadPresetFlags();
     // Poll native for a pending text request; mount a 1x1 focused TextInput when asked.
@@ -2322,7 +2344,6 @@ struct Index {
       try { mhrise.setIni(r.flag, fast && r.tag === '480' ? '1' : ''); } catch (e0) { /* ignore */ }
     }
     try {
-      mhrise.setIni('fast_textures', fast ? '1' : '');
       mhrise.setIni('effects_lower', fast ? '1' : '');
       mhrise.setIni('shadow_half', fast ? '1' : '');
     } catch (e1) { /* ignore */ }
@@ -2332,8 +2353,8 @@ struct Index {
   // 性能预设：批量写启动期/立即生效的性能键（键名已在 runtime NVN_FLAG 核对存在）。
   // perf = 全部 7 键；balanced = 仅 shader_preload + pipeline_threads_3；reset = 全部写空。
   private applyPerfPreset(kind: string): void {
-    const ALL: string[] = ['shader_preload', 'pipeline_threads_3', 'thread_priority_map',
-                           'async_present', 'gpu_unswizzle', 'fast_textures', 'tight_barriers'];
+    const ALL: string[] = ['shader_preload', 'pipeline_threads_3',
+                           'async_present', 'gpu_unswizzle', 'tight_barriers'];
     const BALANCED: string[] = ['shader_preload', 'pipeline_threads_3'];
     let on: string[] = [];
     if (kind === 'perf') on = ALL;
@@ -2343,11 +2364,11 @@ struct Index {
     }
     this.loadSettings();
     if (kind === 'perf') {
-      this.perfPresetMsg = '已应用「性能优先」（7 项）。启动期读取、下次启动生效：shader_preload、pipeline_threads_3、thread_priority_map；立即生效：async_present、gpu_unswizzle、fast_textures、tight_barriers。';
+      this.perfPresetMsg = '已应用「性能优先」（5 项）。启动期读取、下次启动生效：shader_preload、pipeline_threads_3；立即生效：async_present、gpu_unswizzle、tight_barriers。';
     } else if (kind === 'balanced') {
       this.perfPresetMsg = '已应用「均衡」（shader_preload、pipeline_threads_3）。启动期读取，下次启动生效。';
     } else {
-      this.perfPresetMsg = '已还原默认：性能预设涉及的 7 个键全部清空。启动期开关下次启动生效。';
+      this.perfPresetMsg = '已还原默认：性能预设涉及的 5 个键全部清空。启动期开关下次启动生效。';
     }
   }
 
@@ -3716,6 +3737,12 @@ struct Index {
           try {
             if (mhrise.touchOverlay('pollSettings') === 1) this.openSettings();
           } catch (eP) { /* older runtime */ }
+          try {
+            if (mhrise.touchOverlay('pollVibrate') === 1 && this.vibLevel > 0 &&
+                Date.now() - this.lastGameVib >= 50) {
+              vibrator.startVibration({ type: 'time', duration: VIB_MS[this.vibLevel] }, { id: 0, usage: 'touch' });
+            }
+          } catch (eV) { /* older runtime */ }
           // 温度/热等级：batteryInfo/thermal 是同步系统查询，每 2 秒一次，推给运行时 HUD（XTH 同款）。
           this.devStatsTick++;
           if (this.devStatsTick >= 120) {
@@ -4388,11 +4415,41 @@ struct Index {
     }
   }
 
+  private groupOfSection(sec: number): number {
+    for (let i = 0; i < SECTION_GROUPS.length; i++) {
+      if (SECTION_GROUPS[i].ids.indexOf(sec) >= 0) return i;
+    }
+    return 0;
+  }
+
+  private currentGroupIds(): number[] {
+    const gi: number = this.groupOfSection(this.settingsSection);
+    return SECTION_GROUPS[gi].ids;
+  }
+
+  private openSection(idx: number): void {
+    this.settingsSection = idx;
+    this.restoreArmed = '';
+    this.restoreAllArmed = false;
+    this.helpKey = '';
+    if (idx === 4) void this.loadDebugPrefs();
+    else if (idx === 3) this.refreshShaderPack();
+    else if (idx === 5) this.loadHub();
+    else if (idx === 6) this.loadMods();
+    else if (idx === 7) this.loadSaves();
+    else if (idx === 8) { void this.loadPadPrefs(); void this.loadSwipeProfiles(); void this.loadLayout(); void this.loadPresetFlags(); }
+    else if (idx === 9) this.loadMapping();
+    else if (idx === 11) { void this.loadSwipeProfiles(); }
+  }
+
   openSettings(): void {
     this.loadSettings();
     this.showSettings = true;
     if (this.settingsSection === 6) this.loadMods();
     else if (this.settingsSection === 7) this.loadSaves();
+    else if (this.settingsSection === 8) { void this.loadPadPrefs(); void this.loadSwipeProfiles(); }
+    else if (this.settingsSection === 9) this.loadMapping();
+    else if (this.settingsSection === 11) void this.loadSwipeProfiles();
   }
 
   // 开关翻转；inverted 时实际写入取反。
@@ -4641,10 +4698,6 @@ struct Index {
   private radioLabel(group: string, items: FlagItem[]): string {
     const cur = this.radioCurrent(group);
     if (cur === '') {
-      if (group === 'upscale') return 'FSR 1';
-      if (group === 'fgtarget') return '关闭（2 倍）';
-      if (group === 'fgquality') return '轻量';
-      if (group === 'fgalgo') return 'Lossless Scaling';
       return '默认';
     }
     for (const it of items) {
@@ -4788,6 +4841,9 @@ struct Index {
     else if (which === 'wireLead') { this.wireLead = v; this.padPref('wireLead', '' + v); }
     else if (which === 'sprintDistance') { this.sprintDistance = v; this.padPref('sprintDistance', '' + v); }
     else if (which === 'cancelRadius') { this.cancelRadius = v; this.padPref('cancelRadius', '' + v); }
+    else if (which === 'padDead') { this.padDead = v; this.padPref('zona_tactil', '' + v); }
+    else if (which === 'swipeLead') { this.swLead = v; }
+    else if (which === 'swipeHold') { this.swHold = v; }
     else if (which === 'padDeadzone') { this.padDeadzone = v; this.padPref('zona_mando', '' + v); }
     else if (which === 'trigger') { this.trigger = v; this.padPref('gatillo', '' + v); }
     else if (which === 'hudX') { this.hudX = v; this.setIniValue('hud_x', '' + v); }
@@ -4850,30 +4906,18 @@ struct Index {
         // 左列：分类（安卓：宽 176dp，padding 10/8/6/10，每项 topMargin 4；ScrollView 保证可滑动）
         Scroll() {
         Column({ space: this.mdp(4) }) {
-          ForEach(SECTION_ORDER, (idx: number) => {
-            Text(SECTION_NAMES[idx])
+          ForEach(SECTION_GROUPS, (g: SectionGroup, gi: number) => {
+            Text(g.label)
               .fontSize(this.msp(15))
-              .fontColor(this.settingsSection === idx ? '#E2B65C' : '#F0E4C8')
-              .backgroundColor(this.settingsSection === idx ? '#FF3E2616' : '#FF2C1614')
+              .fontColor(this.groupOfSection(this.settingsSection) === gi ? '#E2B65C' : '#F0E4C8')
+              .backgroundColor(this.groupOfSection(this.settingsSection) === gi ? '#FF3E2616' : '#FF2C1614')
               .borderRadius(this.mdp(2))
-              .borderWidth(this.mdp(this.settingsSection === idx ? 2 : 1))
+              .borderWidth(this.mdp(this.groupOfSection(this.settingsSection) === gi ? 2 : 1))
               .borderColor('#C49646')
               .padding({ left: this.mdp(12), right: this.mdp(8), top: this.mdp(11), bottom: this.mdp(11) })
               .width('100%')
-              .onClick(() => {
-                this.settingsSection = idx;
-                this.restoreArmed = '';
-                this.restoreAllArmed = false;
-                this.helpKey = '';
-                if (idx === 4) void this.loadDebugPrefs();
-                else if (idx === 3) this.refreshShaderPack();
-                else if (idx === 5) this.loadHub();
-                else if (idx === 6) this.loadMods();
-                else if (idx === 7) this.loadSaves();
-                else if (idx === 8) { void this.loadPadPrefs(); void this.loadLayout(); void this.loadPresetFlags(); }
-                else if (idx === 9) this.loadMapping();
-              })
-          }, (idx: number) => '' + idx)
+              .onClick(() => { this.openSection(g.ids[0]); })
+          }, (g: SectionGroup, gi: number) => g.label + gi)
         }
         .width('100%')
         .padding({ left: this.mdp(10), right: this.mdp(6), top: this.mdp(8), bottom: this.mdp(10) })
@@ -4887,6 +4931,13 @@ struct Index {
 
         // 右侧：当前分类内容（安卓：padding 12/6/12/12）
         Column() {
+          if (this.currentGroupIds().length > 1) {
+            Flex({ wrap: FlexWrap.Wrap }) {
+              ForEach(this.currentGroupIds(), (sid: number) => {
+                this.Chip(SECTION_NAMES[sid], this.settingsSection === sid, () => { this.openSection(sid); })
+              }, (sid: number) => 'sub-' + sid)
+            }.width('100%').padding({ left: this.mdp(12), right: this.mdp(12), top: this.mdp(8) })
+          }
           Scroll() {
             Column({ space: this.mdp(4) }) {
             if (this.settingsSection === 0) {
@@ -4930,15 +4981,11 @@ struct Index {
               this.NoteRow('掌机模式原本以 960×540 绘制 3D 场景，再将 720p 输出缩放至屏幕。提高分辨率会让画面更清晰，也会增加 GPU 负载。', '')
               this.RadioGroup('基础分辨率', 'res', this.groupItems('res'))
               this.RadioGroup('宽高比', 'aspect', this.groupItems('aspect'))
-              ForEach(this.flagItems, (f: FlagItem) => {
-                if (f.key === 'cutout' || f.key === 'system_bars' || f.key === 'touch_gpu') { this.FlagRow(f) }
-              }, (f: FlagItem) => f.key + (f.on ? '1' : '0'))
               this.ChoiceRow('虚拟手柄刷新率', 'touch_fps', TOUCH_FPS_VALUES)
-              ForEach(this.flagItems, (f: FlagItem) => {
-                if (f.key === 'dock_mode') { this.FlagRow(f) }
-              }, (f: FlagItem) => f.key + (f.on ? '1' : '0'))
               this.NoteRow('V6.6 固定使用所选基础分辨率，不随负载降低。', '')
-              this.RadioGroup('超分辨率', 'upscale', this.groupItems('upscale'))
+              ForEach(this.flagItems, (f: FlagItem) => {
+                if (f.key === 'xeg') { this.FlagRow(f) }
+              }, (f: FlagItem) => f.key + (f.on ? '1' : '0'))
               this.ChoiceRow('画面滤镜', 'filter', FILTER_VALUES)
               this.ChoiceRow('滤镜强度', 'filter_strength', FILTER_STRENGTH)
 
@@ -4948,10 +4995,6 @@ struct Index {
                 if (f.key === 'no_fps') { this.FlagRow(f) }
               }, (f: FlagItem) => f.key + (f.on ? '1' : '0'))
 
-              // 省电是日常项，常驻
-              ForEach(this.flagItems, (f: FlagItem) => {
-                if (f.key === 'no_idle_fps') { this.FlagRow(f) }
-              }, (f: FlagItem) => f.key + (f.on ? '1' : '0'))
 
               this.AdvToggle()
               if (this.advOpen) {
@@ -4964,97 +5007,58 @@ struct Index {
                 }, (f: FlagItem) => f.key + (f.on ? '1' : '0'))
                 this.SecTitle('动态分辨率（OHOS 扩展）')
                 this.RadioGroup('动态分辨率', 'dynres', this.groupItems('dynres'))
-                ForEach(this.flagItems, (f: FlagItem) => {
-                  if (f.key === 'no_present_grid') { this.FlagRow(f) }
-                }, (f: FlagItem) => f.key + (f.on ? '1' : '0'))
               }
             } else if (this.settingsSection === 1) {
-              this.SecTitle('特效')
+              this.SecTitle('画质')
               ForEach(this.flagItems, (f: FlagItem) => {
                 if (f.key === 'no_shadows') { this.FlagRow(f) }
               }, (f: FlagItem) => f.key + (f.on ? '1' : '0'))
               this.RadioGroup('阴影质量', 'shadowq', this.groupItems('shadowq'))
+              ForEach(this.flagItems, (f: FlagItem) => {
+                if (f.key === 'no_dynamic_shadows') { this.FlagRow(f) }
+              }, (f: FlagItem) => f.key + (f.on ? '1' : '0'))
               this.RadioGroup('曲面细分', 'tess', this.groupItems('tess'))
+              this.RadioGroup('特效分辨率', 'effects', this.groupItems('effects'))
               ForEach(this.flagItems, (f: FlagItem) => {
-                if (f.key === 'no_dynamic_shadows' || f.key === 'no_foliage_sway') { this.FlagRow(f) }
+                if (f.key === 'no_ao') { this.FlagRow(f) }
               }, (f: FlagItem) => f.key + (f.on ? '1' : '0'))
-              this.RadioGroup('特效分辨率（实验性）', 'effects', this.groupItems('effects'))
+              this.SecTitle('细节与距离')
+              this.RadioGroup('模型细节', 'model', this.groupItems('model'))
+              this.RadioGroup('渲染距离', 'drawdist', this.groupItems('drawdist'))
               ForEach(this.flagItems, (f: FlagItem) => {
-                if (f.key === 'no_ao' || f.key === 'fast_depth') { this.FlagRow(f) }
-              }, (f: FlagItem) => f.key + (f.on ? '1' : '0'))
-              this.SecTitle('细节')
-              ForEach(this.flagItems, (f: FlagItem) => {
-                if (f.key === 'no_readback_copies' || f.key === 'bc_astc') { this.FlagRow(f) }
+                if (f.key === 'no_af' || f.key === 'bc_astc') { this.FlagRow(f) }
               }, (f: FlagItem) => f.key + (f.on ? '1' : '0'))
               this.ActionRow('清除 ASTC 缓存', '清除', '删除应用内已编码的纹理（下次加载重新编码）。',
                 () => { this.clearAstcCache(); })
-              this.RadioGroup('模型细节', 'model', this.groupItems('model'))
-              this.RadioGroup('纹理流送', 'texture', this.groupItems('texture'))
-              this.SecTitle('纹理')
-              ForEach(this.flagItems, (f: FlagItem) => {
-                if (f.key === 'no_af') { this.FlagRow(f) }
-              }, (f: FlagItem) => f.key + (f.on ? '1' : '0'))
-              this.SecTitle('扩展')
-              ForEach(this.flagItems, (f: FlagItem) => {
-                if (f.key === 'dynamic_state' || f.key === 'vertex_input_state') { this.FlagRow(f) }
-              }, (f: FlagItem) => f.key + (f.on ? '1' : '0'))
-              // 以下为 OHOS 附加调试开关（Android SettingsMenu 无对应行）
-              ForEach(this.flagItems, (f: FlagItem) => {
-                if (f.key === 'precise_trig' || f.key === 'finite_colors'
-                  || f.key === 'pack_half_fix' || f.key === 'demote_reorder') { this.FlagRow(f) }
-              }, (f: FlagItem) => f.key + (f.on ? '1' : '0'))
-              // Android 图形页的模块注入项（SettingsMenu buildGraphics 之后 cfg.optional().settings(page=1)）
-              this.RadioGroup('渲染距离', 'drawdist', this.groupItems('drawdist'))
-              this.RadioGroup('无绑定纹理数组', 'bindless', this.groupItems('bindless'))
+              this.SecTitle('多人')
               this.RadioGroup('其他玩家猎人／随从显示', 'otherhunters', this.groupItems('otherhunters'))
-              ForEach(this.flagItems, (f: FlagItem) => {
-                if (f.key === 'widescreen_menu_map_disabled' || f.key === 'hud_stretch') { this.FlagRow(f) }
-              }, (f: FlagItem) => f.key + (f.on ? '1' : '0'))
             } else if (this.settingsSection === 2) {
               this.SecTitle('帧生成')
-              this.NoteRow('在相邻两帧之间生成中间帧，例如将 30 帧提升至 60 帧。可从自己的 Lossless Scaling 程序导入 Lossless.dll；也可选择随应用提供的 MAKO-FG V1.24；否则使用内置算法。', '')
+              this.NoteRow('华为 GraphicsAccelerateKit 官方超帧（内插模式 + 游戏送显）：在相邻两帧之间生成中间帧，例如将 30 帧提升至 60 帧。默认开启。', '')
               ForEach(this.flagItems, (f: FlagItem) => {
-                if (f.section === 2 && f.group === '') { this.FlagRow(f) }
+                if (f.key === 'framegen') { this.FlagRow(f) }
               }, (f: FlagItem) => f.key + (f.on ? '1' : '0'))
-              this.RadioGroup('目标帧率', 'fgtarget', this.groupItems('fgtarget'))
-              this.RadioGroup('质量预设', 'fgquality', this.groupItems('fgquality'))
-              this.RadioGroup('帧生成算法', 'fgalgo', this.groupItems('fgalgo'))
-              this.ActionRow('导入 Lossless.dll', '说明',
-                '从自己的 Lossless Scaling 目录选择 Lossless.dll，下次启动生效。请手动放到数据目录的 lossless/Lossless.dll。',
-                () => { this.helpKey = this.helpKey === 'act:导入 Lossless.dll' ? '' : 'act:导入 Lossless.dll'; })
-              this.ActionRow('移除 Lossless.dll', '说明',
-                '删除导入副本，之后用内置帧生成算法。请手动删除数据目录中的 lossless/Lossless.dll。',
-                () => { this.helpKey = this.helpKey === 'act:移除 Lossless.dll' ? '' : 'act:移除 Lossless.dll'; })
             } else if (this.settingsSection === 3) {
               this.SecTitle('GPU 负载')
               ForEach(this.flagItems, (f: FlagItem) => {
-                if (f.key === 'tight_barriers' || f.key === 'barrier_bits' || f.key === 'fast_textures') { this.FlagRow(f) }
+                if (f.key === 'tight_barriers' || f.key === 'barrier_bits') { this.FlagRow(f) }
               }, (f: FlagItem) => f.key + (f.on ? '1' : '0'))
-              this.RadioGroup('管线编译线程数', 'pthreads', this.groupItems('pthreads'))
               ForEach(this.flagItems, (f: FlagItem) => {
-                if (f.key === 'no_core_tiers' || f.key === 'thread_priority_map'
-                  || f.key === 'async_present' || f.key === 'gpu_unswizzle') { this.FlagRow(f) }
+                if (f.key === 'async_present' || f.key === 'gpu_unswizzle') { this.FlagRow(f) }
               }, (f: FlagItem) => f.key + (f.on ? '1' : '0'))
-              this.SecTitle('GPU')
+              this.SecTitle('CPU 与内存')
               ForEach(this.flagItems, (f: FlagItem) => {
-                if (f.key === 'adreno_turbo') { this.FlagRow(f) }
+                if (f.key === 'no_affinity' || f.key === 'low_memory' || f.key === 'memory_saver') { this.FlagRow(f) }
               }, (f: FlagItem) => f.key + (f.on ? '1' : '0'))
-              this.SecTitle('CPU')
+              this.SecTitle('着色器')
               ForEach(this.flagItems, (f: FlagItem) => {
-                if (f.key === 'no_adpf' || f.key === 'no_affinity') { this.FlagRow(f) }
+                if (f.key === 'no_warmup' || f.key === 'no_async_shaders') { this.FlagRow(f) }
               }, (f: FlagItem) => f.key + (f.on ? '1' : '0'))
-              this.SecTitle('内存与着色器')
-              ForEach(this.flagItems, (f: FlagItem) => {
-                if (f.key === 'low_memory' || f.key === 'memory_saver' || f.key === 'no_warmup'
-                  || f.key === 'no_async_shaders' || f.key === 'sync_spirv_opt'
-                  || f.key === 'single_thread_pipelines') { this.FlagRow(f) }
-              }, (f: FlagItem) => f.key + (f.on ? '1' : '0'))
-
               // 扩展：保留原有预设按钮
               Divider().color('#55C49646')
               this.SecTitle('预设')
               Row({ space: 6 }) {
-                this.Chip('流畅 (480p+快速贴图+减阴影)', false, () => { this.applyPreset(true); })
+                this.Chip('流畅 (480p+低特效+半阴影)', false, () => { this.applyPreset(true); })
                 this.Chip('还原画质', false, () => { this.applyPreset(false); })
               }.width('100%')
               Divider().color('#55C49646')
@@ -5072,19 +5076,10 @@ struct Index {
               this.SecTitle('性能悬浮窗')
               this.ChoiceRowDef('性能悬浮窗位置', 'hud_pos', HUD_POS_VALUES, '0')
               this.ChoiceRowDef('性能悬浮窗字号', 'hud_size', HUD_SIZE_VALUES, '1')
-              ForEach(this.flagItems, (f: FlagItem) => {
-                if (f.key === 'hud_horizontal') { this.FlagRow(f) }
-              }, (f: FlagItem) => f.key + (f.on ? '1' : '0'))
               this.StepperRow('性能悬浮窗背景透明度', this.hudOpacity, 0, 100, 5, '%', 'hudOpacity')
               ForEach(this.flagItems, (f: FlagItem) => {
                 if (f.key === 'no_hud_power' || f.key === 'no_hud_heat') { this.FlagRow(f) }
               }, (f: FlagItem) => f.key + (f.on ? '1' : '0'))
-              this.SecTitle('CPU 工作')
-              ForEach(this.flagItems, (f: FlagItem) => {
-                if (f.key === 'no_cmd_thread' || f.key === 'no_pso_stamp' || f.key === 'no_compute_skip'
-                  || f.key === 'no_mirror_memo') { this.FlagRow(f) }
-              }, (f: FlagItem) => f.key + (f.on ? '1' : '0'))
-
               this.SecTitle('着色器包')
               if (this.shaderPackMsg.length > 0) {
                 this.NoteRow(this.shaderPackMsg, '')
@@ -5164,9 +5159,7 @@ struct Index {
               this.SecTitle('驱动兼容选项')
               this.NoteRow('用于排查 Turnip 分块渲染时的闪烁等驱动问题。仅 Adreno 生效。', '')
               ForEach(this.flagItems, (f: FlagItem) => {
-                if (f.key === 'no_deferred_clear' || f.key === 'no_store_ops' || f.key === 'no_area'
-                  || f.key === 'no_return_qualcomm' || f.key === 'no_shuffle_qualcomm'
-                  || f.key === 'no_robust' || f.key === 'no_return_mali') { this.FlagRow(f) }
+                if (f.key === 'no_deferred_clear' || f.key === 'no_store_ops' || f.key === 'no_area') { this.FlagRow(f) }
               }, (f: FlagItem) => f.key + (f.on ? '1' : '0'))
 
               this.SecTitle('驱动环境变量')
@@ -5443,7 +5436,7 @@ struct Index {
                   .onChange((v: boolean) => {
                     this.showPad = v;
                     this.padPref('tactil', v ? '1' : '0');
-                    try { mhrise.touchOverlay('visible', v ? 1 : 0); } catch (e) { /* older runtime */ }
+                    this.pushPadVisible();
                   })
               }.width('100%').height(34)
               this.StepperRow('不透明度', this.padOpacity, 20, 100, 5, '%', 'padOpacity')
@@ -5649,6 +5642,68 @@ struct Index {
               if (this.layoutMsg.length > 0) {
                 Text(this.layoutMsg).fontSize(10).opacity(0.7).fontColor('#C49646').width('100%')
               }
+            } else if (this.settingsSection === 11) {
+              this.SecTitle('滑动组合（8 向）')
+              this.NoteRow('点按 / 长按原键不变；按下后 300ms 内朝 8 个方向之一滑出 24vp，触发绑定的组合键。默认组合键1先按，lead 毫秒后组合键2加入，再按住 hold 毫秒。', '')
+              Row({ space: 6 }) {
+                this.Chip('◀', false, () => { this.swSelectProfile(-1); })
+                Text(this.swipeProfiles.length > 0 && this.swipeProfile < this.swipeProfiles.length
+                  ? '方案 ' + (this.swipeProfile + 1) + ' · ' + this.swipeProfiles[this.swipeProfile].name : '方案')
+                  .fontSize(15).fontColor('#E2B65C').layoutWeight(1).textAlign(TextAlign.Center)
+                this.Chip('▶', false, () => { this.swSelectProfile(1); })
+              }.width('100%')
+              Flex({ wrap: FlexWrap.Wrap }) {
+                this.Chip('新建（复制当前）', false, () => { this.swAddProfile(); })
+                this.Chip('加一套默认', false, () => { this.swAddDefaultProfile(); })
+                this.Chip('删除当前', false, () => { this.swDeleteProfile(); })
+              }.width('100%')
+              if (this.swMsg.length > 0) {
+                Text(this.swMsg).fontSize(11).fontColor('#E2B65C').width('100%')
+              }
+              ForEach(this.swActiveBindings(), (b: SwipeBinding, idx: number) => {
+                Row({ space: 6 }) {
+                  Text(this.swKeyLabel(b.src) + ' ' + SWIPE_DIRS[b.dir] + ' → ' +
+                    this.swKeyLabel(b.k1) + (b.k2 === 'none' ? '' : '+' + this.swKeyLabel(b.k2)) +
+                    '  lead ' + b.lead + ' / hold ' + b.hold + (b.keep ? ' / 原键保持' : ''))
+                    .fontSize(13).fontColor('#F0E4C8').layoutWeight(1)
+                  this.Chip('删', false, () => { this.swDeleteBinding(idx); })
+                }.width('100%')
+              }, (b: SwipeBinding, idx: number) => b.src + ':' + b.dir + ':' + idx)
+              Divider().color('#55C49646')
+              Text('编辑绑定').fontSize(13).fontColor('#E2B65C').width('100%')
+              Text('源键（从哪个键起滑）').fontSize(11).fontColor('#B09C84').width('100%')
+              Flex({ wrap: FlexWrap.Wrap }) {
+                ForEach(SWIPE_KEYS, (k: SwipeKeyDef) => {
+                  this.Chip(k.label, this.swSrc === k.key, () => { this.swSrc = k.key; })
+                }, (k: SwipeKeyDef) => k.key)
+              }.width('100%')
+              Text('方向').fontSize(11).fontColor('#B09C84').width('100%')
+              Flex({ wrap: FlexWrap.Wrap }) {
+                ForEach(SWIPE_DIR_IDX, (d: number) => {
+                  this.Chip(SWIPE_DIRS[d], this.swDir === d, () => { this.swDir = d; })
+                }, (d: number) => '' + d)
+              }.width('100%')
+              Text('组合键 1（先按）').fontSize(11).fontColor('#B09C84').width('100%')
+              Flex({ wrap: FlexWrap.Wrap }) {
+                ForEach(SWIPE_KEYS, (k: SwipeKeyDef) => {
+                  this.Chip(k.label, this.swK1 === k.key, () => { this.swK1 = k.key; })
+                }, (k: SwipeKeyDef) => 'k1-' + k.key)
+              }.width('100%')
+              Text('组合键 2（可选，lead 后加入）').fontSize(11).fontColor('#B09C84').width('100%')
+              Flex({ wrap: FlexWrap.Wrap }) {
+                ForEach(SWIPE_TARGET_KEYS, (k: SwipeKeyDef) => {
+                  this.Chip(k.label, this.swK2 === k.key, () => { this.swK2 = k.key; })
+                }, (k: SwipeKeyDef) => 'k2-' + k.key)
+              }.width('100%')
+              this.StepperRow('组合引线（按键2延迟）', this.swLead, 0, 300, 10, 'ms', 'swipeLead')
+              this.StepperRow('组合按住时长', this.swHold, 40, 400, 20, 'ms', 'swipeHold')
+              Row() {
+                Text('触发后保持源键按住').fontSize(13).fontColor('#F0E4C8').layoutWeight(1)
+                Toggle({ type: ToggleType.Switch, isOn: this.swKeep })
+                  .selectedColor('#C49646')
+                  .onChange((v: boolean) => { this.swKeep = v; })
+              }.width('100%').height(34)
+              this.ActionRow('添加 / 更新绑定', '保存', '同一源键 + 方向会替换旧绑定。', () => { this.swAddBinding(); })
             } else if (this.settingsSection === 9) {
               this.SecTitle('实体手柄')
               this.StepperRow('死区', this.padDeadzone, 0, 40, 1, '%', 'padDeadzone')
@@ -5938,6 +5993,19 @@ struct Index {
 
   private stateTick(): void {
     try { this.gameStateNow = mhrise.gameTouchState(); } catch (e) { /* ignore */ }
+    if (!this.touchIniSynced && this.cfgDir.length > 0) {
+      // 游戏启动（g_data_dir 就绪）后再写：以真实数据目录的 mhr.ini 是否已含 touch_ 键为准。
+      let written: boolean = false;
+      try {
+        const iniPath: string = this.cfgDir + '/mhr.ini';
+        written = fs.accessSync(iniPath) && fs.readTextSync(iniPath).indexOf('touch_opacity') >= 0;
+      } catch (eI) { written = false; }
+      if (written) {
+        this.touchIniSynced = true;
+        this.writeSwipeFile();
+      } else this.syncTouchIni();
+    }
+    this.pushPadVisible();
     // TEMP: report why the pad may be hidden. Remove once the display chain is confirmed.
     if (this.padDebugTick++ % 8 === 0) {
       console.info('MHRisePad probe playing=' + this.playing + ' showPad=' + this.showPad +
@@ -6047,7 +6115,217 @@ struct Index {
       const store = await preferences.getPreferences(this.ctx, 'controles');
       await store.put(key, v);
       await store.flush();
+      const iniName: string = this.touchIniName(key);
+      if (iniName.length > 0) this.pushTouchIniValue(iniName, v);
     } catch (e) { /* ignore */ }
+  }
+
+  // ---- 运行时触控 overlay（ImGui 绘制）的设置通道：写 mhr.ini 的 touch_* 键，runtime 250ms 内热更新 ----
+  private touchIniName(key: string): string {
+    if (key === 'opacidad') return 'touch_opacity';
+    if (key === 'tamano') return 'touch_scale';
+    if (key === 'zona_tactil') return 'touch_deadzone';
+    if (key === 'show_dpad') return 'touch_show_dpad';
+    if (key === 'floating_left_stick') return 'touch_floating';
+    if (key === 'toque_stick') return 'touch_stick_tap';
+    if (key === 'slide') return 'touch_slide';
+    if (key === 'touch_sprint') return 'touch_sprint';
+    if (key === 'touch_runlock') return 'touch_runlock';
+    if (key === 'sprintDistance') return 'touch_sprint_dist';
+    if (key === 'auto_run_enabled') return 'touch_auto_run';
+    if (key === 'auto_zr') return 'touch_auto_zr';
+    if (key === 'touch_wire') return 'touch_wire';
+    if (key === 'wireLead') return 'touch_wire_lead';
+    return '';
+  }
+
+  private pushTouchIniValue(name: string, value: string): void {
+    if (name.length === 0) return;
+    try { mhrise.setIni(name, value); } catch (e) { /* older runtime */ }
+  }
+
+  private syncTouchIni(): void {
+    this.pushTouchIniValue('touch_opacity', '' + this.padOpacity);
+    this.pushTouchIniValue('touch_scale', '' + this.padScale);
+    this.pushTouchIniValue('touch_deadzone', '' + this.padDead);
+    this.pushTouchIniValue('touch_show_dpad', this.showDpad ? '1' : '0');
+    this.pushTouchIniValue('touch_floating', this.floatingStickOn ? '1' : '0');
+    this.pushTouchIniValue('touch_stick_tap', this.stickTapOn ? '1' : '0');
+    this.pushTouchIniValue('touch_slide', this.slideSwitchOn ? '1' : '0');
+    this.pushTouchIniValue('touch_sprint', this.sprintOn ? '1' : '0');
+    this.pushTouchIniValue('touch_runlock', this.runLockOn ? '1' : '0');
+    this.pushTouchIniValue('touch_sprint_dist', '' + this.sprintDistance);
+    this.pushTouchIniValue('touch_auto_run', this.autoRunOn ? '1' : '0');
+    this.pushTouchIniValue('touch_auto_zr', this.autoZr ? '1' : '0');
+    this.pushTouchIniValue('touch_wire', this.wireOn ? '1' : '0');
+    this.pushTouchIniValue('touch_wire_lead', '' + this.wireLead);
+    this.pushTouchIniValue('touch_profile', '' + this.swipeProfile);
+  }
+
+  // 显示虚拟手柄 + 加载中隐藏常规虚拟键（module_loading_controls）：合成后推给 runtime overlay。
+  private pushPadVisible(force: boolean = false): void {
+    let on: boolean = this.showPad;
+    if (on && this.loadingControlsOn && (this.gameStateNow & 64) !== 0) on = false;
+    if (!force && on === this.padVisPushed) return;
+    this.padVisPushed = on;
+    try { mhrise.touchOverlay('visible', on ? 1 : 0); } catch (e) { /* older runtime */ }
+  }
+
+  // ---- 滑动组合（8 向、多套方案）：保存在 controles/swipe_profiles，写成 <cfgDir>/touch_combos.txt ----
+  private swKeyLabel(key: string): string {
+    for (const k of SWIPE_TARGET_KEYS) {
+      if (k.key === key) return k.label;
+    }
+    return key;
+  }
+
+  private defaultSwipeProfiles(): SwipeProfile[] {
+    const b: SwipeBinding[] = [
+      { src: 'a', dir: 0, k1: 'zl', k2: 'a', lead: 70, hold: 100, keep: false },
+      { src: 'x', dir: 0, k1: 'zl', k2: 'x', lead: 70, hold: 100, keep: false },
+      { src: 'dodge', dir: 0, k1: 'zl', k2: 'dodge', lead: 70, hold: 100, keep: false },
+    ];
+    const p: SwipeProfile = { name: '通用', bindings: b };
+    return [p];
+  }
+
+  private swActiveBindings(): SwipeBinding[] {
+    if (this.swipeProfiles.length === 0 || this.swipeProfile < 0 ||
+        this.swipeProfile >= this.swipeProfiles.length) return [];
+    return this.swipeProfiles[this.swipeProfile].bindings;
+  }
+
+  private async loadSwipeProfiles(): Promise<void> {
+    if (this.ctx === null) return;
+    let arr: SwipeProfile[] = [];
+    let act: number = 0;
+    try {
+      const store = await preferences.getPreferences(this.ctx, 'controles');
+      const raw: string = await store.get('swipe_profiles', '') as string;
+      const actRaw: string = await store.get('swipe_active', '0') as string;
+      if (raw.length > 0) {
+        try { arr = JSON.parse(raw) as SwipeProfile[]; } catch (eJ) { arr = []; }
+      }
+      const n: number = Number(actRaw);
+      if (!Number.isNaN(n)) act = Math.round(n);
+    } catch (e) { arr = []; }
+    if (!Array.isArray(arr) || arr.length === 0) arr = this.defaultSwipeProfiles();
+    this.swipeProfiles = arr;
+    this.swipeProfile = (act >= 0 && act < arr.length) ? act : 0;
+    this.writeSwipeFile();
+  }
+
+  private writeSwipeFile(): void {
+    if (this.swipeProfiles.length === 0) this.swipeProfiles = this.defaultSwipeProfiles();
+    if (this.swipeProfile < 0) this.swipeProfile = 0;
+    if (this.swipeProfile >= this.swipeProfiles.length) this.swipeProfile = this.swipeProfiles.length - 1;
+    this.pushTouchIniValue('touch_profile', '' + this.swipeProfile);
+    if (this.cfgDir.length === 0) return;
+    const out: string[] = ['# combos1'];
+    for (let i = 0; i < this.swipeProfiles.length; i++) {
+      const p: SwipeProfile = this.swipeProfiles[i];
+      out.push('profile ' + i + ' ' + p.name);
+      for (const b of p.bindings) {
+        const k2: string = b.k2.length > 0 ? b.k2 : 'none';
+        out.push('b ' + i + ' ' + b.src + ' ' + b.dir + ' ' + b.k1 + ' ' + k2 + ' ' +
+          b.lead + ' ' + b.hold + ' ' + (b.keep ? '1' : '0'));
+      }
+    }
+    try {
+      const path: string = this.cfgDir + '/touch_combos.txt';
+      const f: fs.File = fs.openSync(path, fs.OpenMode.CREATE | fs.OpenMode.READ_WRITE | fs.OpenMode.TRUNC);
+      try { fs.writeSync(f.fd, out.join('\n') + '\n'); } finally { fs.closeSync(f.fd); }
+    } catch (e) { /* ignore */ }
+  }
+
+  private async saveSwipeProfiles(): Promise<void> {
+    this.writeSwipeFile();
+    if (this.ctx === null) return;
+    try {
+      const store = await preferences.getPreferences(this.ctx, 'controles');
+      await store.put('swipe_profiles', JSON.stringify(this.swipeProfiles));
+      await store.put('swipe_active', '' + this.swipeProfile);
+      await store.flush();
+    } catch (e) { /* ignore */ }
+  }
+
+  private swSelectProfile(delta: number): void {
+    if (this.swipeProfiles.length === 0) return;
+    let i: number = this.swipeProfile + delta;
+    if (i < 0) i = this.swipeProfiles.length - 1;
+    if (i >= this.swipeProfiles.length) i = 0;
+    this.swipeProfile = i;
+    void this.saveSwipeProfiles();
+  }
+
+  private swAddProfile(): void {
+    if (this.swipeProfiles.length === 0) this.swipeProfiles = this.defaultSwipeProfiles();
+    let bindings: SwipeBinding[] = [];
+    if (this.swipeProfile >= 0 && this.swipeProfile < this.swipeProfiles.length) {
+      bindings = this.swipeProfiles[this.swipeProfile].bindings.slice();
+    }
+    const all: SwipeProfile[] = this.swipeProfiles.slice();
+    all.push({ name: '方案 ' + (all.length + 1), bindings: bindings });
+    this.swipeProfiles = all;
+    this.swipeProfile = all.length - 1;
+    this.swMsg = '已新建方案 ' + (all.length);
+    void this.saveSwipeProfiles();
+  }
+
+  private swAddDefaultProfile(): void {
+    const def: SwipeProfile = this.defaultSwipeProfiles()[0];
+    const all: SwipeProfile[] = this.swipeProfiles.slice();
+    all.push({ name: '通用 ' + (all.length + 1), bindings: def.bindings.slice() });
+    this.swipeProfiles = all;
+    this.swipeProfile = all.length - 1;
+    this.swMsg = '已添加默认方案';
+    void this.saveSwipeProfiles();
+  }
+
+  private swDeleteProfile(): void {
+    if (this.swipeProfiles.length <= 1) { this.swMsg = '至少保留一套方案'; return; }
+    const all: SwipeProfile[] = this.swipeProfiles.slice();
+    all.splice(this.swipeProfile, 1);
+    this.swipeProfiles = all;
+    if (this.swipeProfile >= all.length) this.swipeProfile = all.length - 1;
+    this.swMsg = '已删除当前方案';
+    void this.saveSwipeProfiles();
+  }
+
+  private swAddBinding(): void {
+    if (this.swipeProfiles.length === 0) this.swipeProfiles = this.defaultSwipeProfiles();
+    if (this.swipeProfile < 0 || this.swipeProfile >= this.swipeProfiles.length) this.swipeProfile = 0;
+    if (this.swK1 === 'none') { this.swMsg = '请选择组合键 1'; return; }
+    const prof: SwipeProfile = this.swipeProfiles[this.swipeProfile];
+    const list: SwipeBinding[] = prof.bindings.slice();
+    const nb: SwipeBinding = {
+      src: this.swSrc, dir: this.swDir, k1: this.swK1, k2: this.swK2,
+      lead: this.swLead, hold: this.swHold, keep: this.swKeep
+    };
+    let replaced: boolean = false;
+    for (let i = 0; i < list.length; i++) {
+      if (list[i].src === nb.src && list[i].dir === nb.dir) { list[i] = nb; replaced = true; break; }
+    }
+    if (!replaced) list.push(nb);
+    const all: SwipeProfile[] = this.swipeProfiles.slice();
+    all[this.swipeProfile] = { name: prof.name, bindings: list };
+    this.swipeProfiles = all;
+    this.swMsg = (replaced ? '已更新 ' : '已添加 ') + this.swKeyLabel(nb.src) + ' ' + SWIPE_DIRS[nb.dir] + ' 绑定';
+    void this.saveSwipeProfiles();
+  }
+
+  private swDeleteBinding(idx: number): void {
+    if (this.swipeProfiles.length === 0 || this.swipeProfile < 0 ||
+        this.swipeProfile >= this.swipeProfiles.length) return;
+    const prof: SwipeProfile = this.swipeProfiles[this.swipeProfile];
+    const list: SwipeBinding[] = prof.bindings.slice();
+    if (idx < 0 || idx >= list.length) return;
+    list.splice(idx, 1);
+    const all: SwipeProfile[] = this.swipeProfiles.slice();
+    all[this.swipeProfile] = { name: prof.name, bindings: list };
+    this.swipeProfiles = all;
+    this.swMsg = '已删除绑定';
+    void this.saveSwipeProfiles();
   }
 
   private async loadPadPrefs(): Promise<void> {
@@ -6173,6 +6451,7 @@ struct Index {
         const tg = await store.get( curBar === 0 ? ('combo_trig' + i) : ('combo_trig_bar_' + curBar + '_' + i), '') as string;
         this.combos[i] = { bits: this.parseBits(bs), trigger: tg };
       }
+      this.syncTouchIni();
     } catch (e) { /* ignore */ }
   }
 
@@ -6647,7 +6926,7 @@ struct Index {
     if (claimed) {
       if (!this.padRuntimeOn) {
         this.padRuntimeOn = true;  // @State：重建后卸掉 ArkUI 层
-        try { mhrise.touchOverlay('visible', this.showPad ? 1 : 0); } catch (e0) { /* older runtime */ }
+        this.pushPadVisible(true);
         hilog.info(0x4D485249, 'MHRisePad', 'touch layer: runtime (finger claimed)');
       }
       return;

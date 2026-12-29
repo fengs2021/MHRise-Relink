@@ -84,6 +84,8 @@ add_library(nnsdk SHARED
   src/nnsdk/nvn/hud.cpp
   src/nnsdk/nvn/filters.cpp
   src/nnsdk/nvn/fsr.cpp
+  src/nnsdk/nvn/ohosfg.cpp
+  src/nnsdk/nvn/ohosxeg.cpp
   src/nnsdk/os.cpp
   src/nnsdk/qos.cpp
   src/nnsdk/gperf.cpp

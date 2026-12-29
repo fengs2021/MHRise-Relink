@@ -309,6 +309,8 @@ void perf_hint_frame(int64_t period_ns);
 void game_tweaks();
 // Copia la textura de la ventana a la imagen del swapchain (la llama window.cpp al presentar).
 // Con FSR 1 (fsr.cpp) si el formato lo permite; si no, un blit lineal.
+// Frame generation HUD exclusion: restore the UI pixels onto the window texture before the real frame's blit.
+
 bool blit_to_swapchain(Texture& texture, const VkRect2D& crop, VkImage swapchain_image, VkFormat format, VkExtent2D extent,
                        VkCommandBuffer cmd);
 // Where the picture goes on a screen of that size (the aspect ratio setting): its size and top-left corner

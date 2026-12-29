@@ -16,4 +16,6 @@ void nnsdk_touch_edit_begin(void);
 // 1 once (and clears) when a gear tap requested the shell's settings; the shell polls it.
 int nnsdk_touch_poll_settings(void);
 int nnsdk_touch_editing(void);
+// 1 once (and clears) when a control press should give the shell's touch vibration.
+int nnsdk_touch_poll_vibrate(void);
 }

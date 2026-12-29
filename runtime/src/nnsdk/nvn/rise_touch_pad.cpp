@@ -29,6 +29,7 @@
 
 #include "nnsdk/diag.h"
 #include "nnsdk/host.h"
+#include "nnsdk/ini.h"
 
 namespace nvn::touchpad {
 namespace {
@@ -42,6 +43,27 @@ constexpr uint64_t NA = 1ull << 0, NB = 1ull << 1, NX = 1ull << 2, NY = 1ull << 
                    NRSTICK = 1ull << 5, NL = 1ull << 6, NR = 1ull << 7, NZL = 1ull << 8, NZR = 1ull << 9,
                    NPLUS = 1ull << 10, NMINUS = 1ull << 11, NLEFT = 1ull << 12, NUP = 1ull << 13,
                    NRIGHT = 1ull << 14, NDOWN = 1ull << 15;
+
+// Settings -> Touch, mirrored into mhr.ini by the shell (touch_*): these used to feed only the ArkUI canvas pad,
+// which is gone whenever this overlay draws. Values are refreshed from the ini at most twice a second.
+struct PadCfg {
+    std::atomic<float> opacity{0.70f};        // touch_opacity   20..100 %
+    std::atomic<float> scale{1.0f};           // touch_scale     60..160 %
+    std::atomic<float> deadzone{0.08f};       // touch_deadzone  0..30 %
+    std::atomic<float> sprint_dist{1.70f};    // touch_sprint_dist 110..240 % -> 1.10..2.40
+    std::atomic<float> wire_lead{70.f};       // touch_wire_lead 0..180 ms
+    std::atomic<bool> show_dpad{true};        // touch_show_dpad
+    std::atomic<bool> floating{false};        // touch_floating
+    std::atomic<bool> stick_tap{true};        // touch_stick_tap
+    std::atomic<bool> slide{true};            // touch_slide
+    std::atomic<bool> sprint{true};           // touch_sprint
+    std::atomic<bool> runlock{true};          // touch_runlock
+    std::atomic<bool> auto_run{false};        // touch_auto_run
+    std::atomic<bool> auto_zr{false};         // touch_auto_zr
+    std::atomic<bool> wire{false};            // touch_wire
+};
+PadCfg g_cfg;
+float g_alpha = 1.f;  // opacity multiplier used by fade() while drawing the controls
 
 enum Ctl {
     C_LSTICK, C_A, C_X, C_DODGE, C_GUARD, C_ZR, C_ZL, C_L, C_MENU, C_MAP, C_SETTINGS, C_SHEATHE, C_CAMUP,
@@ -84,6 +106,39 @@ const Def DEFS[C_COUNT] = {
     // No macro/combo keys: MHGU's charge-blade X+A is not an MHRise input, and four unexplained buttons on the
     // pad only confuse. Multi-button presses stay possible via the editor's codes field later if ever needed.
 };
+
+// ---- Swipe combos (Settings -> Touch -> 滑动组合): 8 directions per control, several profiles in a file ----
+struct ComboBinding {
+    int src = -1;        // control index (Ctl) the swipe starts on
+    int dir = 0;         // 0 up, 1 up-right, 2 right ... clockwise
+    uint64_t k1 = 0, k2 = 0;  // virtual-pad bit masks pressed by the macro
+    int lead = 70;       // ms before k2 joins
+    int hold = 100;      // ms k1/k2 are held after k2 joins
+    bool keep = false;   // keep the base control held (default: release it once the swipe is recognized)
+};
+struct ComboMacro {
+    long start = 0;
+    uint64_t k1 = 0, k2 = 0;
+    int lead = 70;
+    int hold = 100;
+};
+std::vector<ComboBinding> g_bindings;  // active profile (g_mu)
+unsigned char g_dir_mask[C_COUNT] = {}; // bound directions per control (g_mu)
+std::vector<ComboMacro> g_macros;       // running macros (g_macro_mu)
+std::mutex g_macro_mu;
+int g_combo_profile = 0;
+constexpr int SWIPE_WINDOW_MS = 300;
+constexpr float SWIPE_THRESHOLD_VP = 24.f;
+
+int ctl_of_key(const char* key) {
+    for (int i = 0; i < C_COUNT; i++)
+        if (strcmp(DEFS[i].key, key) == 0) return i;
+    return -1;
+}
+uint64_t key_mask(const char* key) {
+    const int i = ctl_of_key(key);
+    return i >= 0 ? DEFS[i].buttons : 0;
+}
 
 // ---- shared state -------------------------------------------------------------------------------------------
 std::mutex g_mu;
@@ -188,7 +243,7 @@ void save_layout_locked() {
 Geo place(const Layout& l, int i, float w, float h) {
     const Def& d = DEFS[i];
     Geo g{};
-    g.r = d.r * l.scale[i] * h;
+    g.r = d.r * l.scale[i] * h * g_cfg.scale.load();
     g.c.x = d.right ? w - l.x[i] * h : l.x[i] * h;
     g.c.y = h - l.y[i] * h;
     // Keep a control on screen even with a wild layout file (the editor clamps too, this is the drawing's guard).
@@ -249,7 +304,7 @@ const ImU32 WINE = IM_COL32(50, 25, 24, 255), MOSS = IM_COL32(80, 142, 54, 255);
 const ImU32 PANEL_LIT = IM_COL32(96, 52, 30, 255);
 
 ImU32 fade(ImU32 c, float a) {
-    return (c & 0x00ffffffu) | ((ImU32)std::clamp(((c >> 24) & 0xff) * a, 0.0f, 255.0f) << 24);
+    return (c & 0x00ffffffu) | ((ImU32)std::clamp(((c >> 24) & 0xff) * a * g_alpha, 0.0f, 255.0f) << 24);
 }
 ImVec2 P(ImVec2 c, float s, float x, float y) { return ImVec2(c.x + x * s, c.y + y * s); }
 ImVec2 add(ImVec2 a, ImVec2 b, float k) { return ImVec2(a.x + b.x * k, a.y + b.y * k); }
@@ -416,7 +471,7 @@ void stick_body(ImDrawList* dl, ImVec2 base, ImVec2 knob, float r, bool on, bool
     if (selected) dl->AddCircle(base, r * 1.08f, fade(GLOW, a), 48, r * .04f);
 }
 
-void dpad_draw(ImDrawList* dl, Geo g, bool selected) {
+void dpad_draw(ImDrawList* dl, Geo g, int part, bool selected) {
     ImVec2 c = g.c;
     const float r = g.r;
     dl->AddCircleFilled(ImVec2(c.x, c.y + r * .07f), r * 1.05f, IM_COL32(0, 0, 0, 120), 40);
@@ -436,21 +491,38 @@ void dpad_draw(ImDrawList* dl, Geo g, bool selected) {
                           ImVec2(std::max(p0.x, p1.x), std::max(p0.y, p1.y)), col, wdt * .3f, tip);
     };
     const ImU32 face = fade(IM_COL32(60, 43, 28, 255), .95f);
+    // MHGU-XX's lit sector: the held arm's face brightens, the sector fills with a warm glow,
+    // and two gold halo arcs ring the pad.
+    const ImU32 pressed = fade(IM_COL32(128, 88, 32, 255), .95f);
+    const ImU32 sector = fade(IM_COL32(92, 62, 22, 255), .9f);
+    // dir order is (right, left, up, down); dpad_part numbers 1 up, 2 right, 3 down, 4 left.
+    static const int pnum[4] = {2, 4, 1, 3};
     const float out = hw + edge;
-    for (int i = 0; i < 4; i++) arm_rect(dir[i], out, len + edge, out, fade(BRONZE, 1.f));
+    for (int i = 0; i < 4; i++) {
+        const bool on = part == pnum[i];
+        arm_rect(dir[i], out, len + edge, out, fade(BRONZE, 1.f));
+        if (on) {  // the sector fill + halo arcs, drawn with the seat so they sit under the arm face
+            const float a0 = i == 0 ? -45.f : i == 1 ? 135.f : i == 2 ? 225.f : 45.f;
+            dl->PathArcTo(c, r * 1.05f, a0 * PI / 180.f, (a0 + 90.f) * PI / 180.f, 20);
+            dl->PathFillConvex(sector);
+            dl->AddCircle(c, r * 1.1f, fade(GLOW, .8f), 40, r * .035f);
+            dl->AddCircle(c, r * 1.2f, fade(GLOW, .4f), 40, r * .03f);
+        }
+    }
     dl->AddRectFilled(ImVec2(c.x - out, c.y - out), ImVec2(c.x + out, c.y + out), fade(BRONZE, 1.f));
-    for (int i = 0; i < 4; i++) arm_rect(dir[i], hw, len, hw, face);
+    for (int i = 0; i < 4; i++) arm_rect(dir[i], hw, len, hw, part == pnum[i] ? pressed : face);
     dl->AddRectFilled(ImVec2(c.x - hw, c.y - hw), ImVec2(c.x + hw, c.y + hw), face);
     dl->AddCircleFilled(c, hw * .68f, fade(DEEP, 1.f), 20);
     const float dmd = hw * .36f;
     ImVec2 q[4] = {ImVec2(c.x, c.y - dmd), ImVec2(c.x + dmd, c.y), ImVec2(c.x, c.y + dmd), ImVec2(c.x - dmd, c.y)};
     dl->AddConvexPolyFilled(q, 4, fade(GOLD, 1.f));
-    for (int i = 0; i < 4; i++) {  // the arrows
-        const float dx = dir[i][0], dy = dir[i][1], px = -dy, py = dx, sw = hw * .62f, at = r * .72f;
+    for (int i = 0; i < 4; i++) {  // the arrows; the held one turns gold and shifts outward
+        const bool on = part == pnum[i];
+        const float dx = dir[i][0], dy = dir[i][1], px = -dy, py = dx, sw = hw * .62f, at = on ? r * .75f : r * .72f;
         const ImVec2 tip(c.x + dx * at, c.y + dy * at),
             b0(tip.x - dx * sw * 1.25f + px * sw, tip.y - dy * sw * 1.25f + py * sw),
             b1(tip.x - dx * sw * 1.25f - px * sw, tip.y - dy * sw * 1.25f - py * sw);
-        dl->AddTriangleFilled(tip, b0, b1, fade(INK, 1.f));
+        dl->AddTriangleFilled(tip, b0, b1, fade(on ? GLOW : INK, 1.f));
     }
     if (selected) {
         dl->AddCircle(c, r * 1.16f, fade(GLOW, 1.f), 40, r * .05f);
@@ -525,16 +597,110 @@ struct Finger {
     int part = 0;       // d-pad sector / pill half
     float ox = 0, oy = 0;  // for the stick: the thumb relative to the centre, at this frame
     long t0 = 0;        // ms clock at down (the gear: tap vs long press)
+    bool float_stick = false;  // floating left stick spawned by this finger
+    float fcx = 0, fcy = 0;    // its centre (canvas px)
+    float sx = 0, sy = 0;      // down position, for the tap / stick-tap test
+    bool moved = false;
+    bool gesture_done = false; // swipe-combo gesture already resolved for this finger
+    bool suppress = false;     // the base control's bits are dropped (a swipe combo took over)
 };
 long ms_now() {
     timespec ts{};
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return static_cast<long>(ts.tv_sec) * 1000 + ts.tv_nsec / 1000000;
 }
+
+// Settings are written by the shell into mhr.ini (touch_*), which is the one channel both sides already use.
+// Re-read at most every 250 ms and only when the file changed (stat on the SD is not free).
+void refresh_cfg() {
+    static long last_check = -1;
+    static long long last_stamp = -1;
+    const long now = ms_now();
+    if (last_check >= 0 && now - last_check < 250) return;
+    last_check = now;
+    int prof = g_combo_profile;
+    const long long st = nnsdk::ini::stamp();
+    if (st != last_stamp) {
+        last_stamp = st;
+        const nnsdk::ini::Values v = nnsdk::ini::read();
+        const auto num = [&](const char* k, float def) {
+            const auto it = v.find(k);
+            return it != v.end() ? strtof(it->second.c_str(), nullptr) : def;
+        };
+        const auto on = [&](const char* k, bool def) {
+            const auto it = v.find(k);
+            return it != v.end() ? nnsdk::ini::truthy(it->second) : def;
+        };
+        g_cfg.opacity.store(std::clamp(num("touch_opacity", 70.f) / 100.f, .05f, 1.f));
+        g_cfg.scale.store(std::clamp(num("touch_scale", 100.f) / 100.f, .5f, 2.f));
+        g_cfg.deadzone.store(std::clamp(num("touch_deadzone", 8.f) / 100.f, 0.f, .5f));
+        g_cfg.sprint_dist.store(std::clamp(num("touch_sprint_dist", 170.f) / 100.f, 1.1f, 2.4f));
+        g_cfg.wire_lead.store(std::clamp(num("touch_wire_lead", 70.f), 0.f, 180.f));
+        g_cfg.show_dpad.store(on("touch_show_dpad", true));
+        g_cfg.floating.store(on("touch_floating", false));
+        g_cfg.stick_tap.store(on("touch_stick_tap", true));
+        g_cfg.slide.store(on("touch_slide", true));
+        g_cfg.sprint.store(on("touch_sprint", true));
+        g_cfg.runlock.store(on("touch_runlock", true));
+        g_cfg.auto_run.store(on("touch_auto_run", false));
+        g_cfg.auto_zr.store(on("touch_auto_zr", false));
+        g_cfg.wire.store(on("touch_wire", false));
+        const int np = static_cast<int>(num("touch_profile", 0.f));
+        if (np >= 0 && np != prof) prof = np;
+    }
+    // Swipe-combo file: <NIER_DATA>/touch_combos.txt (written by the shell). Reload on change or profile switch.
+    static long long last_combo_stamp = -1;
+    const std::string cpath = nnsdk::ini::data_dir() + "/touch_combos.txt";
+    struct stat stc{};
+    long long cs = -1;
+    if (stat(cpath.c_str(), &stc) == 0)
+        cs = static_cast<long long>((static_cast<unsigned long long>(stc.st_mtim.tv_sec) * 1000000000ull +
+                                     static_cast<unsigned long long>(stc.st_mtim.tv_nsec)) ^
+                                    static_cast<unsigned long long>(stc.st_size));
+    if (cs != last_combo_stamp || prof != g_combo_profile) {
+        last_combo_stamp = cs;
+        g_combo_profile = prof;
+        g_bindings.clear();
+        memset(g_dir_mask, 0, sizeof g_dir_mask);
+        if (FILE* f = fopen(cpath.c_str(), "r")) {
+            char line[512];
+            while (fgets(line, sizeof line, f)) {
+                if (line[0] != 'b' || line[1] != ' ') continue;
+                int pnum = 0, dir = 0, lead = 70, hold = 100, keep = 0;
+                char src[32], k1[32], k2[32];
+                const int n = sscanf(line, "b %d %31s %d %31s %31s %d %d %d",
+                                     &pnum, src, &dir, k1, k2, &lead, &hold, &keep);
+                if (n < 8) continue;
+                if (pnum != g_combo_profile) continue;
+                const int si = ctl_of_key(src);
+                const uint64_t m1 = key_mask(k1), m2 = key_mask(k2);
+                if (si < 0 || dir < 0 || dir > 7 || (m1 == 0 && m2 == 0)) continue;
+                ComboBinding b;
+                b.src = si;
+                b.dir = dir;
+                b.k1 = m1;
+                b.k2 = m2;
+                b.lead = std::clamp(lead, 0, 500);
+                b.hold = std::clamp(hold, 20, 1000);
+                b.keep = keep != 0;
+                g_bindings.push_back(b);
+                g_dir_mask[si] |= static_cast<unsigned char>(1u << dir);
+            }
+            fclose(f);
+        }
+    }
+}
+
 // One-shot requests the pad hands to the shell / the draw loop (finger() runs under g_mu, so it cannot call
 // edit_begin directly; pump() and the NAPI poll consume these).
 std::atomic<int> g_edit_request{0};
 std::atomic<int> g_settings_request{0};
+std::atomic<int> g_vibrate_request{0};
+std::atomic<uint64_t> g_pulse_bits{0};
+std::atomic<long> g_pulse_until{0};
+std::atomic<long> g_wire_t0{0};
+std::atomic<uint64_t> g_wire_key{0};
+
 Finger g_fingers[10];
 
 // What the pad is sending this frame: the buttons the fingers hold, and the two sticks' axes.
@@ -569,6 +735,7 @@ int hit(const Layout& l, float px, float py, float w, float h, int* part, bool e
                                 C_L, C_SHEATHE, C_CAMUP, C_DPAD, C_LSTICK, C_RSTICK};
     for (int c : order) {
         if (!l.shown[c] && !editing) continue;
+        if (c == C_DPAD && !editing && !g_cfg.show_dpad.load()) continue;
         const Geo g = place(l, c, w, h);
         const float dx = px - g.c.x, dy = py - g.c.y;
         const float dist2 = dx * dx + dy * dy;
@@ -594,8 +761,24 @@ void stick_axes(float ox, float oy, float r, float* ax, float* ay) {
         return;
     }
     float x = ox / r, y = -oy / r;  // screen y down, the game's y up
-    const float len = std::sqrt(x * x + y * y);
-    if (len > 1.f) x /= len, y /= len;
+    float len = std::sqrt(x * x + y * y);
+    if (len > 1.f) {
+        x /= len;
+        y /= len;
+        len = 1.f;
+    }
+    // Touch dead zone (Settings -> Touch, touch_deadzone): rescale so the edge still reaches 1.
+    const float zone = g_cfg.deadzone.load();
+    if (zone > 0.f) {
+        if (len <= zone) {
+            x = 0;
+            y = 0;
+        } else {
+            const float k = (len - zone) / (1.f - zone) / len;
+            x *= k;
+            y *= k;
+        }
+    }
     *ax = x;
     *ay = y;
 }
@@ -605,17 +788,78 @@ void recompute_locked() {
     uint64_t bits = 0;
     float lx = 0, ly = 0, rx = 0, ry = 0;
     bool lt = false, rt = false;
+    float lraw_x = 0, lraw_y = 0;  // left stick, raw (before clamp) — the sprint threshold is in those units
+    bool left_found = false;
     for (const Finger& f : g_fingers) {
         if (f.id < 0 || f.ctl < 0) continue;
+        if (f.suppress) continue;  // swipe combo took over this finger (base key released)
+        // ZL lead combo (touch_wire): the A/X/B controls drive the timed ZL pulse in pump() instead of their bit.
+        if (g_cfg.wire.load() && g_dir_mask[f.ctl] == 0 &&
+            (f.ctl == C_A || f.ctl == C_X || f.ctl == C_DODGE)) continue;
         bits |= ctl_buttons(f.ctl, f.part);
         if (f.ctl == C_LSTICK || f.ctl == C_RSTICK) {
             float ax = 0, ay = 0;
             const Geo g = place(l, f.ctl, g_w, g_h);
             stick_axes(f.ox, f.oy, g.r * .78f, &ax, &ay);
-            if (f.ctl == C_LSTICK) lx = ax, ly = ay, lt = true;
-            else rx = ax, ry = ay, rt = true;
+            if (f.ctl == C_LSTICK) {
+                lx = ax, ly = ay, lt = true;
+                const float rr = g.r * .8f;
+                if (rr > 0) {
+                    lraw_x = f.ox / rr;
+                    lraw_y = -f.oy / rr;
+                }
+                left_found = true;
+            } else {
+                rx = ax, ry = ay, rt = true;
+            }
         }
     }
+    // One-finger sprint / auto run / auto ZR (Settings -> Touch): these were only implemented in the ArkUI pad.
+    static bool sprint = false, armed = false, locked = false, auto_run = false, auto_zr = false, had_left = false;
+    if (left_found) {
+        locked = false;
+        if (g_cfg.sprint.load()) {
+            const float th = g_cfg.sprint_dist.load();
+            const float travel = lraw_y * 0.8f;
+            const bool next = sprint ? (travel >= th * .68f && std::fabs(lraw_x) < lraw_y * 1.75f)
+                                     : (travel >= th && std::fabs(lraw_x) < lraw_y * 0.80f);
+            armed = g_cfg.runlock.load() && next && travel >= th + .5f && std::fabs(lraw_x) < lraw_y * .40f;
+            sprint = next;
+        } else {
+            sprint = false;
+            armed = false;
+        }
+        if (g_cfg.auto_run.load()) {
+            const float push = ly;
+            if (!auto_run && push > .30f) auto_run = true;
+            else if (auto_run && push < .20f) auto_run = false;
+        } else {
+            auto_run = false;
+        }
+        const uint64_t interrupts = NA | NB | NX | NY | NL | NR | NZL | NZR | NPLUS | NMINUS;
+        if (g_cfg.auto_zr.load() && (bits & interrupts) == 0) {
+            const float m = std::hypot(lx, ly);
+            auto_zr = m >= (auto_zr ? .20f : .30f);
+        } else {
+            auto_zr = false;
+        }
+    } else {
+        if (had_left) locked = g_cfg.runlock.load() && armed;  // run lock: keep the stick pushed forward
+        sprint = false;
+        armed = false;
+        auto_run = false;
+        auto_zr = false;
+    }
+    had_left = left_found;
+    if (sprint || auto_run) bits |= NR;
+    if (auto_zr) bits |= NZR;
+    if (locked && !left_found) {
+        lx = 0;
+        ly = 1.f;
+        lt = true;
+    }
+    // Timed L3 / R3 pulse (stick tap).
+    if (ms_now() < g_pulse_until.load()) bits |= g_pulse_bits.load();
     std::lock_guard lock(g_out_mu);
     g_out.buttons = bits;
     g_out.lx = lx, g_out.ly = ly, g_out.rx = rx, g_out.ry = ry;
@@ -667,19 +911,36 @@ void edit_button_apply(int b) {
 
 // ---- public API ---------------------------------------------------------------------------------------------
 
+void draw_dir_hints(ImDrawList* dl, Geo g, unsigned mask) {
+    for (int d = 0; d < 8; d++) {
+        if (!(mask & (1u << d))) continue;
+        const float a = (d * 45.f - 90.f) * PI / 180.f;
+        const float cx = g.c.x + std::cos(a) * g.r * 1.16f;
+        const float cy = g.c.y + std::sin(a) * g.r * 1.16f;
+        const float s = g.r * 0.11f;
+        const float nx = -std::sin(a), ny = std::cos(a);
+        dl->AddTriangleFilled(ImVec2(cx + std::cos(a) * s * 1.2f, cy + std::sin(a) * s * 1.2f),
+                              ImVec2(cx + nx * s, cy + ny * s), ImVec2(cx - nx * s, cy - ny * s),
+                              fade(GOLD, .85f));
+    }
+}
+
 void draw(float w, float h) {
     std::lock_guard lock(g_mu);
     if (!g_pad.loaded) load_layout_locked();
     if (w <= 0 || h <= 0) return;
     g_w = w;
     g_h = h;
+    refresh_cfg();
+    g_alpha = g_pad.editing ? 1.f : g_cfg.opacity.load();
     // While hidden the gear has to stay: MHGU-XX keeps it alone on screen (touch_drawn: g_gear_only).
     // A gamepad in hand hides even the gear (MHGU-XX's TOUCH_AUTO with a controller connected).
-    if (g_gamepad_hidden && !g_pad.editing) return;
+    if (g_gamepad_hidden && !g_pad.editing) { g_alpha = 1.f; return; }
     const bool all = g_pad.visible;
     if (!all && !g_pad.editing) {
         const Geo g = place(g_pad.layout, C_SETTINGS, w, h);
         disc(ImGui::GetBackgroundDrawList(), g.c, g.r, false, I_GEAR, "", false);
+        g_alpha = 1.f;
         return;
     }
     ImDrawList* dl = ImGui::GetBackgroundDrawList();
@@ -699,10 +960,22 @@ void draw(float w, float h) {
         std::lock_guard olock(g_out_mu);
         o = g_out;
     }
+    // Floating left stick: it replaces the fixed left stick's centre while a finger owns it.
+    const Finger* fl = nullptr;
+    for (const Finger& f : g_fingers)
+        if (f.id >= 0 && f.ctl == C_LSTICK && f.float_stick) fl = &f;
     for (int c = 0; c < C_COUNT; c++) {
         // Editing shows every control (a hidden one at reduced alpha), so it can be found and turned back on.
         if (!l.shown[c] && !g_pad.editing) continue;
-        const Geo g = place(l, c, w, h);
+        if (c == C_DPAD && !g_pad.editing && !g_cfg.show_dpad.load()) continue;
+        Geo g = place(l, c, w, h);
+        if (!g_pad.editing && c != C_LSTICK && c != C_RSTICK && c != C_DPAD && c != C_SETTINGS &&
+            g_dir_mask[c] != 0)
+            draw_dir_hints(dl, g, g_dir_mask[c]);
+        if (c == C_LSTICK && fl && !g_pad.editing) {
+            g.c.x = fl->fcx;
+            g.c.y = fl->fcy;
+        }
         if (g.c.x < -g.r || g.c.x > w + g.r || g.c.y < -g.r || g.c.y > h + g.r) continue;
         const bool sel = g_pad.editing && g_pad.sel == c;
         const bool lit = !g_pad.editing && DEFS[c].buttons != 0 && (o.buttons & DEFS[c].buttons) == DEFS[c].buttons;
@@ -718,7 +991,10 @@ void draw(float w, float h) {
             continue;
         }
         if (c == C_DPAD) {
-            dpad_draw(dl, g, sel);
+            // the held direction, back from the button bits: 1 up, 2 right, 3 down, 4 left
+            const int part = (o.buttons & NUP) ? 1 : (o.buttons & NRIGHT) ? 2
+                           : (o.buttons & NDOWN) ? 3 : (o.buttons & NLEFT) ? 4 : 0;
+            dpad_draw(dl, g, part, sel);
             continue;
         }
         // == not !=: a combo (A+X) must light only when BOTH are held — with != it lit whenever the player
@@ -727,7 +1003,11 @@ void draw(float w, float h) {
         const float a = dim ? .33f : 1.f;
         disc(dl, g.c, g.r, on, DEFS[c].icon, DEFS[c].letter, sel, a);
     }
-    if (g_pad.editing) draw_editor_panel(dl, w, h, g_pad);
+    if (g_pad.editing) {
+        g_alpha = 1.f;
+        draw_editor_panel(dl, w, h, g_pad);
+    }
+    g_alpha = 1.f;
 }
 
 bool editor_finger(int32_t id, float x, float y, int state) {
@@ -747,6 +1027,7 @@ bool editor_finger(int32_t id, float x, float y, int state) {
 bool finger(int32_t id, float x, float y, int state) {
     std::lock_guard lock(g_mu);
     if (!g_pad.loaded) load_layout_locked();
+    refresh_cfg();
     if (g_gamepad_hidden) return false;  // the controller owns the input; every touch goes to the game
     if (!g_pad.visible && !g_pad.editing) {
         // Only the gear is on screen: it alone can take the finger.
@@ -756,9 +1037,21 @@ bool finger(int32_t id, float x, float y, int state) {
                         (px2 - g.c.x) * (px2 - g.c.x) + (py2 - g.c.y) * (py2 - g.c.y) <= g.r * g.r * 1.15f;
         if (on) {
             Finger* fs = finger_slot(id, true);
-            if (fs) fs->ctl = C_SETTINGS;
-        } else if (state != 1) {
-            finger_slot(id, false);
+            if (fs) {
+                fs->ctl = C_SETTINGS;
+                fs->t0 = ms_now();
+            }
+            g_vibrate_request.store(1);
+        } else if (state == 0 || state == 2) {
+            Finger* fs = finger_slot(id, false);
+            if (fs) {
+                if (fs->ctl == C_SETTINGS && fs->t0 > 0) {
+                    if (ms_now() - fs->t0 >= 800) g_edit_request.store(1);
+                    else g_settings_request.store(1);
+                }
+                *fs = Finger{};
+                recompute_locked();
+            }
         }
         nnsdk::diag::touchpad::finger(on, on ? C_SETTINGS : -1, x, y, state);
         return on;
@@ -816,30 +1109,112 @@ bool finger(int32_t id, float x, float y, int state) {
     if (state == 1) {
         if (!f) return false;
         int part = 0;
-        const int c = hit(g_pad.layout, px, py, w, h, &part, false);
+        int c = hit(g_pad.layout, px, py, w, h, &part, false);
+        f->float_stick = false;
+        if (c < 0 && g_cfg.floating.load() && px < w * .40f && py > h * .55f) {
+            // Floating left stick: the down point becomes the stick's centre.
+            c = C_LSTICK;
+            f->float_stick = true;
+            f->fcx = px;
+            f->fcy = py;
+        }
         f->ctl = c;
         f->part = part;
+        f->sx = px;
+        f->sy = py;
+        f->moved = false;
+        f->gesture_done = false;
+        f->suppress = false;
+        f->t0 = ms_now();
         nnsdk::diag::touchpad::finger(c >= 0, c, x, y, state);
         if (c == C_LSTICK || c == C_RSTICK) {
-            const Geo g = place(g_pad.layout, c, w, h);
-            f->ox = px - g.c.x;
-            f->oy = py - g.c.y;
-        } else if (c == C_SETTINGS) {
-            f->t0 = ms_now();  // tap: shell settings; held >= 800 ms: this layout editor
+            if (f->float_stick) {
+                f->ox = 0;
+                f->oy = 0;
+            } else {
+                const Geo g = place(g_pad.layout, c, w, h);
+                f->ox = px - g.c.x;
+                f->oy = py - g.c.y;
+            }
+        }
+        if (c >= 0 && (DEFS[c].buttons != 0 || c == C_DPAD)) g_vibrate_request.store(1);
+        // ZL lead keeps working on A/X/B that have no swipe binding; a swipe-bound control stays a normal key.
+        if (g_cfg.wire.load() && g_dir_mask[c] == 0 && (c == C_A || c == C_X || c == C_DODGE)) {
+            g_wire_key.store(DEFS[c].buttons);
+            g_wire_t0.store(ms_now());
         }
         recompute_locked();
     } else if (state == 3) {
         if (!f || f->ctl < 0) return false;
+        // Swipe combo: from a button control, a short flick in one of 8 directions plays the bound macro.
+        if (!f->gesture_done && DEFS[f->ctl].buttons != 0) {
+            const long age = ms_now() - f->t0;
+            if (age > SWIPE_WINDOW_MS) {
+                f->gesture_done = true;
+            } else {
+                const float dx = px - f->sx, dy = py - f->sy;
+                const float dist = std::sqrt(dx * dx + dy * dy);
+                if (dist >= h * (SWIPE_THRESHOLD_VP / 352.f)) {
+                    f->gesture_done = true;
+                    const float ang = std::atan2(dy, dx) * 180.f / PI;
+                    int dir = static_cast<int>(std::lround((ang + 90.f) / 45.f));
+                    dir = ((dir % 8) + 8) % 8;
+                    const ComboBinding* hit = nullptr;
+                    for (const ComboBinding& b : g_bindings)
+                        if (b.src == f->ctl && b.dir == dir) { hit = &b; break; }
+                    if (hit) {
+                        {
+                            std::lock_guard ml(g_macro_mu);
+                            if (g_macros.size() < 16) {
+                                ComboMacro m;
+                                m.start = ms_now();
+                                m.k1 = hit->k1;
+                                m.k2 = hit->k2;
+                                m.lead = hit->lead;
+                                m.hold = hit->hold;
+                                g_macros.push_back(m);
+                            }
+                        }
+                        if (!hit->keep) f->suppress = true;
+                        g_vibrate_request.store(1);
+                        recompute_locked();
+                        return true;
+                    }
+                }
+            }
+        }
+        if (f->suppress) {  // gesture fired on an earlier move: keep the base control released
+            recompute_locked();
+            return true;
+        }
         if (f->ctl == C_LSTICK || f->ctl == C_RSTICK) {
             const Geo g = place(g_pad.layout, f->ctl, w, h);
-            f->ox = px - g.c.x;
-            f->oy = py - g.c.y;
+            const float cx = f->float_stick ? f->fcx : g.c.x;
+            const float cy = f->float_stick ? f->fcy : g.c.y;
+            f->ox = px - cx;
+            f->oy = py - cy;
+            if (std::hypot(px - f->sx, py - f->sy) > h * (8.f / 352.f)) f->moved = true;
+        } else if (g_cfg.slide.load() && f->ctl != C_SETTINGS && f->ctl != C_DPAD) {
+            // Slide switch: dragging across the pad hands the finger to the control under it.
+            int np = 0;
+            const int nc = hit(g_pad.layout, px, py, w, h, &np, false);
+            if (nc >= 0 && nc != f->ctl && nc != C_SETTINGS && nc != C_LSTICK && nc != C_RSTICK && nc != C_DPAD) {
+                f->ctl = nc;
+                f->part = np;
+                g_vibrate_request.store(1);
+            }
         }
         recompute_locked();
     } else if (state == 0 || state == 2) {
         if (f && f->ctl == C_SETTINGS && f->t0 > 0) {
             if (ms_now() - f->t0 >= 800) g_edit_request.store(1);
             else g_settings_request.store(1);
+        }
+        if (f && (f->ctl == C_LSTICK || f->ctl == C_RSTICK) && g_cfg.stick_tap.load() && !f->moved &&
+            ms_now() - f->t0 < 600) {
+            g_pulse_bits.store(f->ctl == C_LSTICK ? NLSTICK : NRSTICK);
+            g_pulse_until.store(ms_now() + 70);
+            g_vibrate_request.store(1);
         }
         if (f) *f = Finger{};
         recompute_locked();
@@ -850,10 +1225,46 @@ bool finger(int32_t id, float x, float y, int state) {
 void pump(NnsdkInput* input) {
     if (!input) return;
     if (g_edit_request.exchange(0)) edit_begin();
+    // The stick-tap L3/R3 pulse expires here (recompute also ORs it while it lasts).
+    if (g_pulse_bits.load() != 0 && ms_now() >= g_pulse_until.load()) {
+        std::lock_guard lock(g_mu);
+        g_pulse_bits.store(0);
+        recompute_locked();
+    }
     Out o;
     {
         std::lock_guard lock(g_out_mu);
         o = g_out;
+    }
+    // Swipe-combo macros: press k1, join k2 after lead ms, release both after hold ms.
+    {
+        uint64_t mb = 0;
+        std::lock_guard ml(g_macro_mu);
+        const long mnow = ms_now();
+        for (size_t i = 0; i < g_macros.size();) {
+            ComboMacro& m = g_macros[i];
+            const long dt = mnow - m.start;
+            if (dt >= m.lead + m.hold) {
+                g_macros.erase(g_macros.begin() + static_cast<long>(i));
+                continue;
+            }
+            mb |= m.k1;
+            if (dt >= m.lead) mb |= m.k2;
+            ++i;
+        }
+        o.buttons |= mb;
+    }
+    // ZL lead combo (touch_wire): ZL now, the A/X/B bit after wire_lead ms, released 100 ms later.
+    {
+        const long t0 = g_wire_t0.load();
+        if (t0 > 0) {
+            const long dt = ms_now() - t0;
+            const long lead = static_cast<long>(g_cfg.wire_lead.load());
+            if (dt < lead) o.buttons |= NZL;
+            else if (dt < lead + 100) o.buttons |= NZL | g_wire_key.load();
+            else if (dt < lead + 145) o.buttons |= NZL;
+            else g_wire_t0.store(0);
+        }
     }
     // The pad OWNS the bits its fingers hold: set them while held, and — this is the half that shipped missing —
     // clear exactly those bits on lift. OR-only left the first pressed key stuck down forever and the game
@@ -934,7 +1345,9 @@ void edit_cancel() {
 
 bool consume_settings_request() { return g_settings_request.exchange(0) == 1; }
 
-float opacity() { return 1.f; }
-void set_opacity(float) {}
+bool consume_vibrate_request() { return g_vibrate_request.exchange(0) == 1; }
+
+float opacity() { return g_cfg.opacity.load(); }
+void set_opacity(float a) { g_cfg.opacity.store(std::clamp(a, 0.0f, 1.0f)); }
 
 }  // namespace nvn::touchpad

@@ -66,9 +66,10 @@ inline bool truthy(const std::string& v) {
 }
 
 // The switch's value in the file if it has one, else whether the old empty file is there.
-inline bool on(const Values& values, const std::string& name, bool file_there) {
+inline bool on(const Values& values, const std::string& name, bool file_there, bool fallback = false) {
     const auto it = values.find(name);
-    return it != values.end() ? truthy(it->second) : file_there;
+    if (it != values.end()) return truthy(it->second);
+    return file_there || fallback;
 }
 
 inline bool on(const char* name) {

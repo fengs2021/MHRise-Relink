@@ -28,9 +28,10 @@ namespace nvn {
 
 class LiveFlag {
 public:
-    explicit LiveFlag(const char* name);
+    explicit LiveFlag(const char* name, bool fallback = false);
     bool get() const { return value_.load(std::memory_order_relaxed); }
     const char* name() const { return name_; }
+    bool fallback() const { return fallback_; }
     // Desde el hilo de los interruptores.
     void set(bool v) {
         if (v != value_.exchange(v, std::memory_order_relaxed)) NVN_LOG("switch %s: %s\n", name_, v ? "on" : "off");
@@ -38,6 +39,7 @@ public:
 
 private:
     const char* name_;
+    bool fallback_ = false;
     std::atomic<bool> value_{false};
 };
 
@@ -84,7 +86,8 @@ private:
                 std::lock_guard lock(mutex_);
                 flags = flags_;
             }
-            for (LiveFlag* f : flags) f->set(::nnsdk::ini::on(values, f->name(), present.count(f->name()) != 0));
+            for (LiveFlag* f : flags)
+                f->set(::nnsdk::ini::on(values, f->name(), present.count(f->name()) != 0, f->fallback()));
         }
     }
 
@@ -93,8 +96,9 @@ private:
     bool started_ = false;
 };
 
-inline LiveFlag::LiveFlag(const char* name) : name_(name) {
-    const bool v = ::nnsdk::ini::on(name_);
+inline LiveFlag::LiveFlag(const char* name, bool fallback) : name_(name), fallback_(fallback) {
+    const bool v = ::nnsdk::ini::on(::nnsdk::ini::read(), name_, access((::nnsdk::ini::data_dir() + "/" + name_).c_str(), F_OK) == 0,
+                                    fallback_);
     value_.store(v, std::memory_order_relaxed);
     NVN_LOG("switch %s: %s\n", name_, v ? "on" : "off");
     LiveFlags::instance().add(this);
@@ -108,4 +112,10 @@ inline LiveFlag::LiveFlag(const char* name) : name_(name) {
     ([]() -> bool {                          \
         static ::nvn::LiveFlag flag(nombre); \
         return flag.get();                   \
+    }())
+// Same, but on when neither mhr.ini nor the empty file says anything (the default-on switches).
+#define NVN_FLAG_DEF(nombre)                        \
+    ([]() -> bool {                                 \
+        static ::nvn::LiveFlag flag(nombre, true);  \
+        return flag.get();                          \
     }())

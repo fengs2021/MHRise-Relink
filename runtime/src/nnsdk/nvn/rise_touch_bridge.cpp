@@ -26,4 +26,6 @@ int nnsdk_touch_poll_settings(void) { return nvn::touchpad::consume_settings_req
 
 int nnsdk_touch_editing(void) { return nvn::touchpad::editing() ? 1 : 0; }
 
+int nnsdk_touch_poll_vibrate(void) { return nvn::touchpad::consume_vibrate_request() ? 1 : 0; }
+
 }  // extern "C"

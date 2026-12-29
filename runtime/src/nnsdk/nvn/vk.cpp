@@ -290,6 +290,29 @@ bool create(VkContext& c, bool system_driver) {
         dci.pNext = &float16;
         device_ext.push_back(VK_KHR_SHADER_FLOAT16_INT8_EXTENSION_NAME);
     }
+    // XEngine adaptive VRS (doc §4): VK_KHR_fragment_shading_rate, attachment feature only (the game's
+    // own pipelines need nothing). A device without it just keeps plain shading (c.fsr_rate_att false).
+    {
+        bool ext_found = false;
+        for (const VkExtensionProperties& e : exts)
+            if (strcmp(e.extensionName, VK_KHR_FRAGMENT_SHADING_RATE_EXTENSION_NAME) == 0) ext_found = true;
+        if (ext_found) {
+            VkPhysicalDeviceFragmentShadingRateFeaturesKHR fsr{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_SHADING_RATE_FEATURES_KHR};
+            VkPhysicalDeviceFeatures2 f2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
+            f2.pNext = &fsr;
+            vkGetPhysicalDeviceFeatures2(c.gpu, &f2);
+            NVN_LOG("fragment_shading_rate: attachment %d, pipeline %d, primitive %d\n",
+                    fsr.attachmentFragmentShadingRate, fsr.pipelineFragmentShadingRate, fsr.primitiveFragmentShadingRate);
+            if (fsr.attachmentFragmentShadingRate) {
+                fsr.pipelineFragmentShadingRate = VK_FALSE;
+                fsr.primitiveFragmentShadingRate = VK_FALSE;
+                fsr.pNext = const_cast<void*>(dci.pNext);
+                dci.pNext = &fsr;
+                device_ext.push_back(VK_KHR_FRAGMENT_SHADING_RATE_EXTENSION_NAME);
+                c.fsr_rate_att = true;
+            }
+        }
+    }
     // Con <datos>/robusto, también robustBufferAccess2 (VK_EXT_robustness2): los índices leídos fuera del buffer de
     // índices (robustBufferAccess no los cubre) dan 0 en vez de un fallo de página.
     VkPhysicalDeviceRobustness2FeaturesEXT robust2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_FEATURES_EXT};
@@ -428,6 +451,7 @@ bool create(VkContext& c, bool system_driver) {
     if (r != VK_SUCCESS && device_ext.size() > 1) {  // sin las opcionales, antes que no arrancar
         NVN_LOG("vkCreateDevice con extensiones opcionales: %s; sin ellas\n", vk_result_name(r));
         c.store_op_none = c.display_timing = c.push_descriptor = false;
+        c.fsr_rate_att = false;
         c.nonuniform_sampled = c.custom_border_color = c.filter_minmax = c.image_format_list = false;
         float16.shaderFloat16 = VK_FALSE;
         draw_indirect_count = false;

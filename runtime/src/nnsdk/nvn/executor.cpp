@@ -51,6 +51,8 @@
 #include "nnsdk/nvn/filters.h"
 #include "nnsdk/nvn/fsr.h"
 #include "nnsdk/nvn/hud.h"
+#include "nnsdk/nvn/ohosfg.h"
+#include "nnsdk/nvn/ohosxeg.h"
 #include "nnsdk/nvn/lsfg/framegen.h"
 #include "nnsdk/nvn/flags.h"
 #include "nnsdk/runtime.h"
@@ -1076,6 +1078,7 @@ struct PipelineKey {
     ChannelMaskState masks;
     BlendState blend[8];
     uint32_t color_count, samples;
+    uint8_t rate_pass;  // VRS rate attachment on this pass (key must differ: pipelines are not compatible)
     uint8_t alpha_to_coverage;  // estaba en el pipeline pero no en la clave
     uint8_t skip_gs;            // pre-pase sin su geometry shader de compactación
     uint8_t primitive_restart;  // solo en las topologías de tiras y abanicos (las de listas no lo admiten)
@@ -1099,7 +1102,7 @@ constexpr uint32_t kRecordMagic = 0x54534550;  // "PEST"
 // Se guarda tal cual (bytes): sin punteros ni nada que no se pueda copiar con memcpy.
 static_assert(std::is_trivially_copyable_v<PipelineRecord> && std::is_standard_layout_v<PipelineRecord>);
 // Sube si cambia el significado de un campo de PipelineKey o cómo se crea una pipeline a partir de ella.
-constexpr uint32_t kRecordFormat = 1;
+constexpr uint32_t kRecordFormat = 2;
 
 uint64_t record_sum(const PipelineRecord& r) {
     const auto* p = reinterpret_cast<const uint8_t*>(&r);
@@ -1359,6 +1362,8 @@ private:
     VkSampler sampler(Sampler* s);
     VkRenderPass render_pass(const VkFormat* colors, uint32_t count, VkFormat depth, VkSampleCountFlagBits samples,
                              const PassOps& ops = default_pass_ops());
+    VkRenderPass render_pass_rate(const VkFormat* colors, uint32_t count, VkFormat depth, VkSampleCountFlagBits samples,
+                                  const PassOps& ops);
     Layout& layout(const ProgramStage* const* stages);
     // El último layout devuelto y las identidades con las que se pidió: los draws seguidos con los mismos programas no pasan
     // por layout_for (mutex, clave y búsqueda). Mismas identidades, mismo layout: layouts_ nunca borra.
@@ -1777,6 +1782,8 @@ private:
     void finish(bool wait);
     QueueState st_;
     bool in_render_pass_ = false;
+    bool rp_rate_used_ = false;   // this pass declared the VRS rate attachment (doc §4)
+    VkImage rp_rate_image_ = VK_NULL_HANDLE;
     VkExtent2D rp_extent_{};
     VkRenderPass rp_ = VK_NULL_HANDLE;  // el de LOAD/STORE (compatible con el empezado): pipelines y framebuffers
     uint32_t rp_color_count_ = 0;
@@ -4002,6 +4009,22 @@ void Executor::run(const std::vector<const CommandList*>& lists) {
 }
 
 void Executor::read_flags() {
+    // One-time (u22): mhr.ini still carried breadcrumbs=1 & verbose_log=1 from earlier crash debugging, which
+    // serializes all GPU work and slows the game down (HUD "DEBUG ON SLOW"). Marker so user toggles later stick.
+    {
+        static const bool done_once = []() {
+            const std::string mark = nnsdk::ini::data_dir() + "/debug_slow_cleaned_u22";
+            if (access(mark.c_str(), F_OK) == 0) return false;
+            nnsdk::ini::set("breadcrumbs", "0");
+            nnsdk::ini::set("breadcrumbs_compute", "0");
+            nnsdk::ini::set("breadcrumbs_light", "0");
+            nnsdk::ini::set("verbose_log", "0");
+            if (FILE* f = fopen(mark.c_str(), "w")) { fputs("1\n", f); fclose(f); }
+            return true;
+        }();
+        static bool logged_clear = false;
+        if (done_once && !logged_clear) { logged_clear = true; NVN_LOG("flags: cleared leftover breadcrumbs/verbose_log slowdowns from mhr.ini\n"); }
+    }
     opt_.clear_diferido = !NVN_FLAG("no_deferred_clear");
     opt_.rt_igual = !NVN_FLAG("no_same_rt");
     opt_.barrera_perezosa = !NVN_FLAG("no_lazy_barrier");
@@ -4084,6 +4107,8 @@ void Executor::read_flags() {
 void Executor::apply_render_targets(const cmd::SetRenderTargets& v) {
     // Los mismos targets con las mismas vistas: el pase abierto sigue (NieR vuelve a enlazar los suyos).
     const bool same = opt_.rt_igual && same_targets(v, st_.rt);
+    if (v.depth && v.depth->desc.width == 1280 && v.depth->desc.height == 720)
+        ohosfg::note_depth(v.depth);  // the scene depth
     if (same && in_render_pass_ && !st_.rt_dirty) prof_rt_kept_++;
     // merged_passes: otros targets cuyos adjuntos están todos en el pase abierto: sigue, con las máscaras de los
     // que no son suyos a cero.
@@ -5923,6 +5948,71 @@ VkRenderPass Executor::render_pass(const VkFormat* colors, uint32_t count, VkFor
     return rp;
 }
 
+// 带 VRS 速率附件的 render pass（文档 §4 四件套 ④）：rate image 作为最后一个附件，用
+// FRAGMENT_SHADING_RATE_ATTACHMENT_OPTIMAL 布局；texel = adaptiveTileSize(16)。VkSubpassDescription2
+// 才带 pNext（VkFragmentShadingRateAttachmentInfoKHR），所以走 CreateInfo2 一路。
+VkRenderPass Executor::render_pass_rate(const VkFormat* colors, uint32_t count, VkFormat depth,
+                                        VkSampleCountFlagBits samples, const PassOps& ops) {
+    std::string key = std::string("rate:") + std::string(reinterpret_cast<const char*>(colors), count * sizeof(VkFormat)) +
+                      key_of(depth) + key_of(samples) + key_of(ops);
+    std::lock_guard lock(objects_mutex_);
+    if (auto it = render_passes_.find(key); it != render_passes_.end()) return it->second;
+    VkAttachmentDescription2 atts2[10] = {};
+    VkAttachmentReference2 color_refs2[8] = {};
+    uint32_t na = 0;
+    for (uint32_t k = 0; k < count; k++) {
+        if (colors[k] == VK_FORMAT_UNDEFINED) {
+            color_refs2[k] = {VK_STRUCTURE_TYPE_ATTACHMENT_REFERENCE_2, nullptr, VK_ATTACHMENT_UNUSED, VK_IMAGE_LAYOUT_GENERAL, 0};
+            continue;
+        }
+        atts2[na] = {VK_STRUCTURE_TYPE_ATTACHMENT_DESCRIPTION_2, nullptr, 0, colors[k], samples, ops.color_load[k],
+                     ops.color_store[k], VK_ATTACHMENT_LOAD_OP_DONT_CARE, VK_ATTACHMENT_STORE_OP_DONT_CARE,
+                     VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL};
+        color_refs2[k] = {VK_STRUCTURE_TYPE_ATTACHMENT_REFERENCE_2, nullptr, na++, VK_IMAGE_LAYOUT_GENERAL, 0};
+    }
+    VkAttachmentReference2 depth_ref2{VK_STRUCTURE_TYPE_ATTACHMENT_REFERENCE_2, nullptr, VK_ATTACHMENT_UNUSED, VK_IMAGE_LAYOUT_GENERAL, 0};
+    if (depth != VK_FORMAT_UNDEFINED) {
+        atts2[na] = {VK_STRUCTURE_TYPE_ATTACHMENT_DESCRIPTION_2, nullptr, 0, depth, samples, ops.depth_load, ops.depth_store,
+                     ops.stencil_load, ops.depth_store, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL};
+        depth_ref2.attachment = na++;
+    }
+    VkAttachmentReference2 rate_ref2{VK_STRUCTURE_TYPE_ATTACHMENT_REFERENCE_2, nullptr, na,
+                                     VK_IMAGE_LAYOUT_FRAGMENT_SHADING_RATE_ATTACHMENT_OPTIMAL_KHR, 0};
+    atts2[na] = {VK_STRUCTURE_TYPE_ATTACHMENT_DESCRIPTION_2, nullptr, 0, VK_FORMAT_R8_UINT, VK_SAMPLE_COUNT_1_BIT,
+                 VK_ATTACHMENT_LOAD_OP_DONT_CARE, VK_ATTACHMENT_STORE_OP_DONT_CARE, VK_ATTACHMENT_LOAD_OP_DONT_CARE,
+                 VK_ATTACHMENT_STORE_OP_DONT_CARE, VK_IMAGE_LAYOUT_FRAGMENT_SHADING_RATE_ATTACHMENT_OPTIMAL_KHR,
+                 VK_IMAGE_LAYOUT_FRAGMENT_SHADING_RATE_ATTACHMENT_OPTIMAL_KHR};
+    na++;
+    VkFragmentShadingRateAttachmentInfoKHR fsra{VK_STRUCTURE_TYPE_FRAGMENT_SHADING_RATE_ATTACHMENT_INFO_KHR};
+    fsra.pFragmentShadingRateAttachment = &rate_ref2;
+    fsra.shadingRateAttachmentTexelSize = {16, 16};
+    VkSubpassDescription2 sub2{VK_STRUCTURE_TYPE_SUBPASS_DESCRIPTION_2};
+    sub2.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
+    sub2.colorAttachmentCount = count;
+    sub2.pColorAttachments = color_refs2;
+    sub2.pDepthStencilAttachment = depth != VK_FORMAT_UNDEFINED ? &depth_ref2 : nullptr;
+    sub2.pNext = &fsra;
+    VkSubpassDependency2 deps2[2] = {
+        {VK_STRUCTURE_TYPE_SUBPASS_DEPENDENCY_2, nullptr, VK_SUBPASS_EXTERNAL, 0, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+         VK_PIPELINE_STAGE_ALL_GRAPHICS_BIT, VK_ACCESS_MEMORY_WRITE_BIT,
+         VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT, 0, 0},
+        {VK_STRUCTURE_TYPE_SUBPASS_DEPENDENCY_2, nullptr, 0, VK_SUBPASS_EXTERNAL, VK_PIPELINE_STAGE_ALL_GRAPHICS_BIT,
+         VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_MEMORY_WRITE_BIT,
+         VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT, 0, 0}};
+    VkRenderPassCreateInfo2 ri2{VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO_2};
+    ri2.attachmentCount = na;
+    ri2.pAttachments = atts2;
+    ri2.subpassCount = 1;
+    ri2.pSubpasses = &sub2;
+    ri2.dependencyCount = 2;
+    ri2.pDependencies = deps2;
+    VkRenderPass rp = VK_NULL_HANDLE;
+    if (VkResult r = vkCreateRenderPass2(vk()->device, &ri2, nullptr, &rp); r != VK_SUCCESS)
+        NVN_LOG("vkCreateRenderPass2(rate): %s\n", vk_result_name(r));
+    render_passes_[key] = rp;
+    return rp;
+}
+
 // Mirada adelante (ver PassScan): recorre los comandos desde el que pide el pase con una copia del estado que importa.
 // pass: los adjuntos del pase (st_.rt, o más con merged_passes: entonces sigue por los targets que caben en él, y lo que
 // escribe cada draw o borrado es de los targets de su tramo).
@@ -6164,6 +6254,61 @@ bool Executor::ensure_render_pass(bool full_area) {
     // compatibilidad, así que valen para el que se empiece de verdad).
     VkRenderPass rp = render_pass(formats, static_cast<uint32_t>(rt.count), depth, samples);
     if (!rp) return false;
+    // XEngine adaptive VRS (doc §4): only the game's full-size single-sample scene pass (the one with
+    // the 1280x720 depth) gets the rate attachment; everything else keeps the plain pass and pays nothing.
+    rp_rate_used_ = false;
+    rp_rate_image_ = VK_NULL_HANDLE;
+    VkImage rate_img = VK_NULL_HANDLE;
+    VkImageView rate_view = VK_NULL_HANDLE;
+    if (vk()->fsr_rate_att && ohosxeg::vrs_available() && samples == VK_SAMPLE_COUNT_1_BIT && depth != VK_FORMAT_UNDEFINED &&
+        width == 1280 && height == 720 && rt.count >= 1 && views.size() >= 2 &&
+        ohosxeg::vrs_rate_image(width, height, &rate_img, &rate_view) && rate_view) {
+        // dispatch: previous frame's colour (views[0], still holds last frame -> LOAD) + this frame's
+        // depth (views.back(), written by earlier passes) -> rate image
+        if (!ohosxeg::vrs_rate_initialized()) {
+            // first use: UNDEFINED -> GENERAL (mhgu's vk_image_init_layout), before the kit writes it.
+            VkImageMemoryBarrier ib{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+            ib.srcAccessMask = 0;
+            ib.dstAccessMask = VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
+            ib.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+            ib.newLayout = VK_IMAGE_LAYOUT_GENERAL;
+            ib.srcQueueFamilyIndex = ib.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            ib.image = rate_img;
+            ib.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+            vkCmdPipelineBarrier(cmd_, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 0,
+                                 nullptr, 0, nullptr, 1, &ib);
+            ohosxeg::vrs_rate_mark_initialized();
+        }
+        VkMemoryBarrier mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+        mb.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;
+        mb.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
+        vkCmdPipelineBarrier(cmd_, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 1, &mb, 0,
+                             nullptr, 0, nullptr);
+        Texture* ctex = rt.colors[0] ? rt.colors[0] : targets[0];
+        VkImageView vc = ctex ? view(*ctex, rt.colors[0] ? rt.color_views[0] : TextureViewDesc{}, false) : views[0];
+        VkImageView vd = rt.depth ? view(*rt.depth, rt.depth_view, false) : views.back();
+        if (!vc || !vd) { vc = views[0]; vd = views.back(); }
+        if (ohosxeg::vrs_dispatch(cmd_, width, height, vc, vd, rate_view)) {
+            // rate image: kit wrote it from compute (GENERAL) -> attachment read in the FSR stage
+            VkImageMemoryBarrier rb{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+            rb.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+            rb.dstAccessMask = VK_ACCESS_FRAGMENT_SHADING_RATE_ATTACHMENT_READ_BIT_KHR;
+            rb.oldLayout = VK_IMAGE_LAYOUT_GENERAL;
+            rb.newLayout = VK_IMAGE_LAYOUT_FRAGMENT_SHADING_RATE_ATTACHMENT_OPTIMAL_KHR;
+            rb.srcQueueFamilyIndex = rb.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            rb.image = rate_img;
+            rb.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+            vkCmdPipelineBarrier(cmd_, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                                 VK_PIPELINE_STAGE_FRAGMENT_SHADING_RATE_ATTACHMENT_BIT_KHR, 0, 0, nullptr, 0, nullptr, 1, &rb);
+            VkRenderPass rp_rate = render_pass_rate(formats, static_cast<uint32_t>(rt.count), depth, samples, default_pass_ops());
+            if (rp_rate) {
+                rp = rp_rate;
+                views.push_back(rate_view);
+                rp_rate_used_ = true;
+                rp_rate_image_ = rate_img;
+            }
+        }
+    }
     std::string fb_key = key_of(rp) + std::string(reinterpret_cast<const char*>(views.data()), views.size() * sizeof(VkImageView)) +
                          key_of(width) + key_of(height);
     VkFramebuffer fb;
@@ -6188,7 +6333,10 @@ bool Executor::ensure_render_pass(bool full_area) {
         }
         framebuffers_[fb_key] = fb;
     }
-    const uint32_t n = static_cast<uint32_t>(views.size());
+    // views holds the game's attachments and (with VRS) the rate view appended last; n counts only the
+    // game's own attachments (targets[]/clears[]/clear_aspects[] are 9 long) - the framebuffer uses
+    // views.size() itself below.
+    const uint32_t n = static_cast<uint32_t>(views.size()) - (rp_rate_used_ ? 1u : 0u);
     // Cargas: el borrado diferido de un adjunto se hace con loadOp CLEAR si es de esa misma vista y el pase cubre el
     // adjunto entero (el área será todo el framebuffer); si no, ahora, antes de empezar.
     PassOps ops = default_pass_ops();
@@ -6244,7 +6392,10 @@ bool Executor::ensure_render_pass(bool full_area) {
             area = {{static_cast<int32_t>(x0), static_cast<int32_t>(y0)}, {static_cast<uint32_t>(x1 - x0), static_cast<uint32_t>(y1 - y0)}};
     }
     const PassOps defaults = default_pass_ops();
-    VkRenderPass begun = memcmp(&ops, &defaults, sizeof ops) == 0 ? rp : render_pass(formats, static_cast<uint32_t>(rt.count), depth, samples, ops);
+    VkRenderPass begun = memcmp(&ops, &defaults, sizeof ops) == 0
+                             ? rp
+                             : (rp_rate_used_ ? render_pass_rate(formats, static_cast<uint32_t>(rt.count), depth, samples, ops)
+                                              : render_pass(formats, static_cast<uint32_t>(rt.count), depth, samples, ops));
     const bool fallback = !begun;  // sin esa variante: el de siempre, y los borrados dentro del pase
     VkRenderPassBeginInfo bi{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
     bi.renderPass = fallback ? rp : begun;
@@ -6350,6 +6501,20 @@ void Executor::end_render_pass() {
     last_end_extent_ = rp_extent_;
     last_end_samples_ = rp_samples_;
     vkCmdEndRenderPass(cmd_);
+    if (rp_rate_used_ && rp_rate_image_) {
+        VkImageMemoryBarrier rb{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+        rb.srcAccessMask = VK_ACCESS_FRAGMENT_SHADING_RATE_ATTACHMENT_READ_BIT_KHR;
+        rb.dstAccessMask = VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
+        rb.oldLayout = VK_IMAGE_LAYOUT_FRAGMENT_SHADING_RATE_ATTACHMENT_OPTIMAL_KHR;
+        rb.newLayout = VK_IMAGE_LAYOUT_GENERAL;
+        rb.srcQueueFamilyIndex = rb.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        rb.image = rp_rate_image_;
+        rb.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        vkCmdPipelineBarrier(cmd_, VK_PIPELINE_STAGE_FRAGMENT_SHADING_RATE_ATTACHMENT_BIT_KHR,
+                             VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 0, nullptr, 0, nullptr, 1, &rb);
+        rp_rate_used_ = false;
+        rp_rate_image_ = VK_NULL_HANDLE;
+    }
     in_render_pass_ = false;
     work_after_pass_ = false;  // lo grabado hasta aquí, ordenado con lo que venga por la dependencia externa del pase
     if (crumbs_passes_) crumb_end();
@@ -7675,7 +7840,9 @@ struct GuardNote {
 // tessellation in its domain; 4: a run swiped away or killed for memory mid-build was counted as a driver crash, and
 // its pipelines left out for good: black textures), so an older list is dropped and those pipelines are tried again, with the crash the
 // last run left marked (it was the older translation too).
-constexpr const char* kSkipHeader = "pipeline_skip 4";
+constexpr const char* kSkipHeader = "pipeline_skip 5";  // 5: VRS cmd_thread race crashes (u19/u20) killed async
+//   pipeline workers mid-build; 6 innocent pipelines (id + vertex hashes) got blacklisted and skipped every
+//   pipeline sharing those vertex shaders -> false "rejected pipeline -3" and black/missing geometry.
 struct Guard {
     std::atomic<uint64_t>* slots = nullptr;  // in the mapped file: the pipeline of each build in progress
     char* notes = nullptr;
@@ -7900,7 +8067,13 @@ VkResult make_graphics_pipeline(const PipelineKey& key, const VkShaderModule* mo
     if (!g->skip.empty()) {
         std::lock_guard lock(g->skip_mutex);
         // (their draws are skipped like any failed pipeline's)
-        if (g->skip.count(id) || (vertex && g->skip.count(vertex))) return VK_ERROR_INITIALIZATION_FAILED;
+        if (g->skip.count(id) || (vertex && g->skip.count(vertex))) {
+            static std::atomic<int> skip_logged{0};
+            if (skip_logged++ < 8)
+                NVN_LOG("pipeline %016llx skipped by Guard list (not compiled by the driver)\n",
+                        static_cast<unsigned long long>(id));
+            return VK_ERROR_INITIALIZATION_FAILED;
+        }
     }
     int slot = -1;
     if (g->slots)
@@ -7991,6 +8164,7 @@ VkPipeline Executor::pipeline(const cmd::Draw& d, VkRenderPass rp, Layout& l, ui
     memcpy(key.blend, st_.blend, sizeof key.blend);
     key.color_count = color_count;
     key.samples = samples;
+    key.rate_pass = rp_rate_used_ ? 1 : 0;
     // El geometry shader de la compactación cuesta mucho en el Adreno (traducido por Eden como passthrough emulado: el
     // pre-pase de profundidad se llevaba ~5,5 ms de GPU en las Ruinas) y lo que produce ya no se usa: sin él, el vertex
     // shader va directo al fragment (mismas posiciones, la misma profundidad). no_gs_skip: con él, como antes.
@@ -8638,6 +8812,10 @@ void Executor::move_hud_element(const cmd::Draw& d) {
         hud_other_prints_.size() < 64)
         hud_other_prints_[vs->print]++;
     if (!vs || vs->print != hud::kUiVertexPrint || st_.rt.depth || st_.rt.count < 1 || !st_.rt.colors[0]) return;
+    // Frame generation: on the first UI draw of the frame, snapshot the 3D-only target into clean_image
+    // and publish it for the kit. The game then draws its UI onto the original target untouched, so the
+    // real frame keeps its HUD and only the kit's input has no UI.
+    // (disabled: the window-snapshot experiment found the UI render target, not the 3D picture)
     // The game's own interface target: 1280x720 handheld, 1920x1080 docked (TV mode), and wider at another aspect
     // ratio: 1600x720 handheld, and docked 1920 wide with fewer lines (1920x864 at 20:9), as the game's window is never
     // wider than 1920. Its UI shader also draws into smaller ones (icons and the minimap put together off the screen):
@@ -9591,6 +9769,8 @@ void Executor::draw_unmoved(const cmd::Draw& in) {
             st_.depth_stencil.depth_func = kDepthGequal;
         }
     }
+    if (st_.rt.depth && st_.rt.depth->desc.width == 1280 && st_.rt.depth->desc.height == 720)
+        ohosfg::note_depth_draw(st_.rt.depth, st_.depth_stencil.depth_write);  // frame generation: which depth is the scene's
     VkPipeline p = pipeline(d, rp_, l, rp_color_count_, rp_samples_);
     st_.color.blend_enable = saved_blend;
     st_.depth_stencil = saved_depth;
@@ -12490,13 +12670,37 @@ bool Executor::blit(Texture& t, const VkRect2D& crop, VkImage dst, VkFormat form
     VkExtent2D out;
     VkOffset2D at;
     picture_rect(extent, &out, &at);
+    // With frame generation on, the real frame must reach the screen through the SAME linear path as the
+    // predicted one (ohosfg.cpp). XEG's sharpening on every real frame and a plain blit on every predicted
+    // frame alternated at 30 Hz: measured 2.4 gray levels of luma and 2.8 % of sharpness between the two
+    // pictures, which reads as flicker. A raw dump shows the kit's own output has no luma bias (0.02) and is
+    // 7.3 % softer, so equalising the two paths removes the pulse and leaves only the kit's softness; it also
+    // saves one XEG pass per real frame (GPU was at 87 % of a 33.3 ms frame). mhr.ini fg_same_blit = 0: XEG back.
+    const bool fg_same = NVN_FLAG_DEF("fg_same_blit") && ohosfg::enabled();
+    {
+        static int logged_path = -1;
+        if (static_cast<int>(fg_same) != logged_path) {
+            logged_path = static_cast<int>(fg_same);
+            const char* what = fg_same ? "linear, same as the predicted frame (fg_same_blit)" : "XEG/filters as before";
+            NVN_LOG("[blit] real frame path: %s\n", what);
+        }
+    }
+    // XEngine spatial upscale (<datos>/xeg): the crop area straight into the swapchain image at the
+    // screen's extent - hardware scaling and sharpening instead of the linear blit / FSR. Before
+    // filters::apply: the kit wants the game's own picture, not a filtered copy.
+    {
+        VkRect2D region{{x0, y0}, {static_cast<uint32_t>(x1 - x0), static_cast<uint32_t>(y1 - y0)}};
+        if (!fg_same && ohosxeg::run(cmd, t, region, dst, format, extent)) return true;
+    }
     // The picture filter (filters.h), when one is chosen: FSR and the blit then take its copy.
     VkImage src = t.image;
     VkImageView src_view = view(t, TextureViewDesc{}, false);
-    filters::apply(cmd, src_view, t.vk_format, size, src, src_view);
-    // (FSR fills the whole swapchain image, the black around the picture included)
-    if (fsr_ok && x0 == 0 && y0 == 0 && fsr::record(cmd, src_view, size, viewport, dst, format, out, at, extent))
-        return true;
+    if (!fg_same) {
+        filters::apply(cmd, src_view, t.vk_format, size, src, src_view);
+        // (FSR fills the whole swapchain image, the black around the picture included)
+        if (fsr_ok && x0 == 0 && y0 == 0 && fsr::record(cmd, src_view, size, viewport, dst, format, out, at, extent))
+            return true;
+    }
     if (out.width != extent.width || out.height != extent.height) {
         const VkClearColorValue black{};
         const VkImageSubresourceRange range{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
@@ -14120,6 +14324,9 @@ bool Executor::read_photo(uint8_t* out, uint32_t width, uint32_t height) {
 Executor g_executor;
 
 }  // namespace
+
+// window.cpp's show() lives in ::nvn (we are already inside namespace nvn here); declare its present for the queue.
+void present(Window& w, int index);
 
 std::string describe_memory(const void* p, size_t size) {
     return g_executor.describe_memory(reinterpret_cast<uint64_t>(p), size);

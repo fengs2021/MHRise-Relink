@@ -756,6 +756,8 @@ void stop_if_mine(VkCommandBuffer cb) {
 
 }  // namespace
 
+void cmd_thread_direct(VkCommandBuffer cb) { order(cb); }
+
 void cmd_thread_install() {
     if (g_up.load()) return;
 #define CMD_SAVE(f)                                                                                                        \

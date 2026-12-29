@@ -43,6 +43,8 @@ struct VkContext {
     bool tessellation = false;         // the tessellationShader feature
     bool multi_draw_indirect = false;  // the multiDrawIndirect feature: more than one draw per indirect call
     bool fill_non_solid = true;        // the fillModeNonSolid feature: point and line polygon modes
+    // XEG adaptive VRS: VK_KHR_fragment_shading_rate with attachmentFragmentShadingRate only (doc §4)
+    bool fsr_rate_att = false;
 };
 
 // Se crea en la primera llamada; nullptr si Vulkan no arranca.

@@ -212,6 +212,7 @@ bool g_gp_hidden = false;
 TouchFlagFn g_touch_edit_begin = nullptr;
 TouchGetFn g_touch_editing = nullptr;
 TouchGetFn g_touch_poll_settings = nullptr;
+TouchGetFn g_touch_poll_vibrate = nullptr;
 using ThermalSetFn = void (*)(int32_t, int32_t);
 ThermalSetFn g_thermal_set = nullptr;
 using PowerSetFn = void (*)(int32_t, int32_t);
@@ -232,6 +233,7 @@ void ResolveTouchControls() {
     g_touch_edit_begin = reinterpret_cast<TouchFlagFn>(dlsym(lib, "nnsdk_touch_edit_begin"));
     g_touch_editing = reinterpret_cast<TouchGetFn>(dlsym(lib, "nnsdk_touch_editing"));
     g_touch_poll_settings = reinterpret_cast<TouchGetFn>(dlsym(lib, "nnsdk_touch_poll_settings"));
+    g_touch_poll_vibrate = reinterpret_cast<TouchGetFn>(dlsym(lib, "nnsdk_touch_poll_vibrate"));
     g_thermal_set = reinterpret_cast<ThermalSetFn>(dlsym(lib, "nnsdk_thermal_set"));
     g_power_set = reinterpret_cast<PowerSetFn>(dlsym(lib, "nnsdk_power_set"));
     LOGI("touch controls: %{public}s (finger=%{public}d visible=%{public}d editing=%{public}d)",
@@ -252,6 +254,7 @@ void ResolveTouchControls() {
             g_touch_edit_begin = reinterpret_cast<TouchFlagFn>(dlsym(late, "nnsdk_touch_edit_begin"));
             g_touch_editing = reinterpret_cast<TouchGetFn>(dlsym(late, "nnsdk_touch_editing"));
             g_touch_poll_settings = reinterpret_cast<TouchGetFn>(dlsym(late, "nnsdk_touch_poll_settings"));
+            g_touch_poll_vibrate = reinterpret_cast<TouchGetFn>(dlsym(late, "nnsdk_touch_poll_vibrate"));
             g_thermal_set = reinterpret_cast<ThermalSetFn>(dlsym(late, "nnsdk_thermal_set"));
             g_power_set = reinterpret_cast<PowerSetFn>(dlsym(late, "nnsdk_power_set"));
             Trace("touch", std::string("retry dlopen: overlay=") + (g_touch_finger ? "yes" : "no"));
@@ -1108,6 +1111,11 @@ napi_value TouchOverlay(napi_env env, napi_callback_info info) {
     if (action == "pollSettings") {
         napi_value r = nullptr;
         napi_create_int32(env, g_touch_poll_settings ? g_touch_poll_settings() : 0, &r);
+        return r;
+    }
+    if (action == "pollVibrate") {
+        napi_value r = nullptr;
+        napi_create_int32(env, g_touch_poll_vibrate ? g_touch_poll_vibrate() : 0, &r);
         return r;
     }
     if (action == "visible" && has_value && g_touch_set_visible) g_touch_set_visible(value != 0 ? 1 : 0);

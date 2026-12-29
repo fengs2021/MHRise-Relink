@@ -15,6 +15,9 @@ void cmd_thread_start(VkCommandBuffer cb);
 // The count draws the context gets from vkGetDeviceProcAddr (vk.cpp): the same, through the thread
 PFN_vkCmdDrawIndexedIndirectCountKHR cmd_thread_wrap_indexed_count(PFN_vkCmdDrawIndexedIndirectCountKHR real);
 PFN_vkCmdDrawIndirectCountKHR cmd_thread_wrap_count(PFN_vkCmdDrawIndirectCountKHR real);
+// For an external kit (XEngine FG/SR/VRS) that records Vulkan commands itself into cb: waits until every
+// deferred call on cb has been made by the recording thread, so cb is only touched by this thread from here on.
+void cmd_thread_direct(VkCommandBuffer cb);
 void cmd_thread_stop();
 // Since the last call: calls deferred, calls made directly in order, the submit thread's waits and their time
 void cmd_thread_stats(uint64_t* calls, uint64_t* direct, uint64_t* waits, uint64_t* wait_ns);

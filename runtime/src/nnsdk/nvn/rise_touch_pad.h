@@ -37,6 +37,9 @@ bool editor_finger(int32_t id, float x, float y, int state);
 // A quick tap on the (hidden-by-default) gear asked for the shell's settings; consumed by the NAPI poll.
 bool consume_settings_request();
 
+// A button press asked for the shell's touch vibration; consumed by the NAPI poll (touchOverlay('pollVibrate')).
+bool consume_vibrate_request();
+
 // Where the controls are drawn and the layout's size step (Settings -> Touch): the same numbers the editor edits.
 float opacity();
 void set_opacity(float a);

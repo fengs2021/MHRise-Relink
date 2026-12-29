@@ -37,6 +37,7 @@
 #include "nnsdk/nvn/lsfg/framegen.h"
 #include "nnsdk/nvn/nvn.h"
 #include "nnsdk/nvn/objects.h"
+#include "nnsdk/nvn/ohosfg.h"
 #include "nnsdk/runtime.h"
 
 namespace {
@@ -125,7 +126,8 @@ bool create_swapchain(nvn::Window& w) {
             caps.currentTransform, transform);
     VkSwapchainCreateInfoKHR info{VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR};
     info.surface = w.surface;
-    info.minImageCount = std::max(nvn::lsfg::swapchain_images(caps), caps.minImageCount);  // 4 con LSFG posible
+    info.minImageCount = std::max(std::max(nvn::lsfg::swapchain_images(caps), nvn::ohosfg::min_swapchain_images(caps)),
+                                  caps.minImageCount);  // 4 con generación de frames posible
     info.imageFormat = format.format;
     w.format = format.format;
     info.imageColorSpace = format.colorSpace;
@@ -401,6 +403,7 @@ private:
     uint32_t last_seen_g_ = 0, dropped_ = 0;
     int64_t latency_ns_ = 12000000;
 };
+
 LsfgPacer g_lsfg_pacer;
 
 // El reloj de MH Rise (16.0.1), en el objeto de via.Application (App = *(main+0x12950348)). Su bucle principal
@@ -1014,15 +1017,30 @@ namespace {
 // NvnSubmit after the pacing, or with asynchronous presentation on the Presenter thread (see nvn::present).
 void show(nvn::Window& w, nvn::Texture* t) {
     using namespace nvn;
+    // Frame generation HUD exclusion: the executor recorded the game's HUD into its UI target and kept a
+    // 3D-only copy for the kit. Put the UI pixels back on the window texture before the real frame's blit.
     VkContext* c = vk();
     std::lock_guard present_lock(g_present_mutex);
     if (!w.swapchain || w.rebuild) return;
     hud::real_frame(std::chrono::duration_cast<std::chrono::nanoseconds>(
         std::chrono::steady_clock::now().time_since_epoch()).count());
-    // LSFG 2x encendido: antes del real, el frame intermedio (lsfg/framegen.cpp).
+    // Frame generation: antes del real, la predicción del kit oficial (ohosfg.cpp); si no, la de LSFG
+    // (lsfg/framegen.cpp). Los dos se excluyen: el primero activo se queda con el hueco.
+    int64_t generated_ns = 0;
     uint32_t generated_id = 0;
-    const int64_t generated_ns = lsfg::present_generated(w, t, &generated_id);
-    if (generated_ns) g_lsfg_pacer.queued_generated(generated_id, generated_ns);
+    const bool official_fg = ohosfg::enabled();
+    int64_t fg_queued_ns = 0;
+    uint32_t fg_id = 0;
+    if (official_fg) {
+        fg_queued_ns = ohosfg::predicted_present(w, t);  // its own acquire/submit/present; odd presentID
+        if (fg_queued_ns) {
+            fg_id = ohosfg::last_id();
+            g_lsfg_pacer.queued_generated(fg_id, fg_queued_ns);  // LsfgPacer calibrates L from these odd/even ids
+        }
+    } else {
+        generated_ns = lsfg::present_generated(w, t, &generated_id);
+        if (generated_ns) g_lsfg_pacer.queued_generated(generated_id, generated_ns);
+    }
     PresentSlot& slot = g_presenter.slots[g_presenter.next];
     g_presenter.next = (g_presenter.next + 1) % kPresentSlots;
 
@@ -1123,7 +1141,28 @@ void show(nvn::Window& w, nvn::Texture* t) {
     // <datos>/lsfg_margen (ms) añade margen en vivo por si el generado aún no está en pantalla a esa hora.
     VkPresentTimeGOOGLE when{};
     VkPresentTimesInfoGOOGLE times{VK_STRUCTURE_TYPE_PRESENT_TIMES_INFO_GOOGLE};
-    if (generated_ns && c->display_timing) {
+    if (official_fg) {
+        // With official FG on HarmonyOS, two presents landing in the same refresh window cause the compositor
+        // to keep the newer and drop the predicted one. Schedule the real frame one refresh + latency margin
+        // after the predicted's queue time (same timing mechanism LSFG uses here). FIFO order also holds.
+        if (fg_queued_ns && fg_id && c->display_timing) {
+            static int64_t refresh_ns = 16'666'667;
+            auto get_cycle = reinterpret_cast<PFN_vkGetRefreshCycleDurationGOOGLE>(
+                vkGetDeviceProcAddr(c->device, "vkGetRefreshCycleDurationGOOGLE"));
+            if (get_cycle) {
+                VkRefreshCycleDurationGOOGLE d{};
+                if (get_cycle(c->device, w.swapchain, &d) == VK_SUCCESS && d.refreshDuration >= 4'000'000 &&
+                    d.refreshDuration <= 50'000'000)
+                    refresh_ns = static_cast<int64_t>(d.refreshDuration);
+            }
+            when.presentID = fg_id + 1;  // even id right after the predicted's odd id
+            when.desiredPresentTime = static_cast<uint64_t>(
+                fg_queued_ns + refresh_ns + g_lsfg_pacer.margin_ns(c->device, w.swapchain));
+            times.swapchainCount = 1;
+            times.pTimes = &when;
+            pi.pNext = &times;
+        }
+    } else if (generated_ns && c->display_timing) {
         when.presentID = generated_id + 1;  // par: el real detrás del generado generated_id
         when.desiredPresentTime =
             static_cast<uint64_t>(generated_ns + lsfg::spacing_ns() + g_lsfg_pacer.margin_ns(c->device, w.swapchain));
@@ -1213,8 +1252,19 @@ void nvn::present(Window& w, int index) {
         const float game_fps = game_max_fps(cap);
         // Con límite, el frame dura lo que pide (lo que el juego tenga de MaxFps; sin su reloj, el límite tal cual); sin él,
         // el intervalo de NVN que pide el juego (x 16,7 ms)
-        const float fps = cap ? (game_fps > 0.0f ? game_fps : static_cast<float>(cap)) : 0.0f;
-        const int64_t period_ns = fps > 0.0f ? static_cast<int64_t>(1e9 / fps) : 16'666'667LL * std::max(w.present_interval, 1);
+        float fps = cap ? (game_fps > 0.0f ? game_fps : static_cast<float>(cap)) : 0.0f;
+        int64_t period_ns = fps > 0.0f ? static_cast<int64_t>(1e9 / fps) : 16'666'667LL * std::max(w.present_interval, 1);
+        // 官方超帧：真有预测帧送显时游戏渲染率减半（显示率不变），预测帧填另一个 vsync。
+        // 文档 §0.7 / #17：只在 pacing() 为真时减半，否则白半速。
+        const bool half = ohosfg::pacing();
+        if (half) period_ns *= 2;
+        static bool half_logged = false;
+        if (half != half_logged) {
+            half_logged = half;
+            char line[160];
+            snprintf(line, sizeof line, "[pacing] half-rate %s (period %.1f ms)\n", half ? "on" : "off", period_ns / 1e6);
+            NVN_LOG("%s", line);
+        }
         g_frame_period_ns.store(period_ns, std::memory_order_relaxed);
         // The budget the resolution works to: the game asks for 60 fps (interval 1) in loads and for a few frames after
         // them, and against 16.7 ms the title screen's GPU time stepped the resolution down for nothing. Only the menu's

@@ -40,6 +40,7 @@ struct Camera {
     uintptr_t main_view = 0, view_camera = 0;  // native getters
     uint32_t set_aspect = 0, single = 0;       // the setter's TDB row, System.Single's type
     uint32_t get_fov = 0, set_fov = 0;
+    uint32_t get_view = 0;                     // via.Camera.get_ViewMatrix, for the frame generation
     float base_fov = 0, our_fov = 0;           // the game's field of view, and the one we last set
     float (*picture_aspect)() = nullptr;       // libnnsdk's: the shape the picture is shown at
     float (*output_aspect)() = nullptr;        // and the shape of the game's own frame
@@ -117,6 +118,7 @@ void resolve_camera() {
         if (!g_camera.picture_aspect || !g_camera.output_aspect || !g_camera.set_aspect || !g_camera.single)
             throw std::runtime_error("no via.Camera.set_AspectRatio");
         g_get_projection = g_tdb->lookup_method(camera, "get_ProjectionMatrix", 0);
+        g_camera.get_view = g_tdb->lookup_method(camera, "get_ViewMatrix", 0);
         g_camera.get_fov = g_tdb->lookup_method(camera, "get_FOV", 0);
         g_camera.set_fov = g_tdb->lookup_method(camera, "set_FOV", 1);
         if (!g_camera.get_fov || !g_camera.set_fov) printf("[wide] no via.Camera FOV: the picture keeps its width, not its height\n");
@@ -163,9 +165,36 @@ void widen_fov(uintptr_t context, uintptr_t camera, float factor) {
 }
 
 // The picture's shape for the camera when it isn't the game's 16:9, put back to 16:9 once when it returns
+// Every frame, for the frame generation (libnnsdk's ohosfg.cpp): the main camera's view and projection,
+// the same boxed Matrix4x4f read log_projection makes. Missing getter / no camera / a throw: nothing is
+// published and the kit's feed goes stale for that frame (its own gap handling).
+void capture_camera(uintptr_t context) {
+    static void (*publish)(const float*, const float*) = nullptr;
+    static bool tried = false;
+    if (!tried) tried = true, publish = reinterpret_cast<void (*)(const float*, const float*)>(nnsdk_symbol("nngame_framegen_camera"));
+    if (!publish || !g_camera.get_view || !g_get_projection) return;
+    using Get = uintptr_t (*)(uintptr_t, uintptr_t);
+    const uintptr_t slot = *reinterpret_cast<const uintptr_t*>(g_main->addr(rise::build::kSceneSlot));
+    const uintptr_t scene = slot ? *reinterpret_cast<const uintptr_t*>(slot) : 0;
+    const uintptr_t view = scene ? reinterpret_cast<Get>(g_camera.main_view)(context, scene) : 0;
+    const uintptr_t camera = view ? reinterpret_cast<Get>(g_camera.view_camera)(context, view) : 0;
+    if (!camera) return;
+    uintptr_t view_box = 0, proj_box = 0;
+    if (!invoke(context, g_camera.get_view, camera, nullptr, 0, &view_box) ||
+        !invoke(context, g_get_projection, camera, nullptr, 0, &proj_box))
+        return;
+    const uintptr_t vp = box_payload(view_box), pp = box_payload(proj_box);
+    if (!vp || !pp) return;
+    float m[16], p[16];
+    memcpy(m, reinterpret_cast<const void*>(vp), sizeof m);
+    memcpy(p, reinterpret_cast<const void*>(pp), sizeof p);
+    publish(m, p);
+}
+
 void update_camera(uintptr_t context) {
     if (!g_camera.tried) resolve_camera();
     if (!g_camera.ok) return;
+    capture_camera(context);
     // Two ways to a wider picture: the game rendering at that shape itself (its window patched: game_window.cpp), or its
     // 16:9 frame stretched wider. Only the second needs the camera's shape set (the game's own follows its window). Both
     // need the field of view widened: Rise's is across the width, so with the window alone a wider frame kept the same
