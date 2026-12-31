@@ -50,7 +50,7 @@ struct PadCfg {
     std::atomic<float> opacity{0.70f};        // touch_opacity   20..100 %
     std::atomic<float> scale{1.0f};           // touch_scale     60..160 %
     std::atomic<float> deadzone{0.08f};       // touch_deadzone  0..30 %
-    std::atomic<float> sprint_dist{1.70f};    // touch_sprint_dist 110..240 % -> 1.10..2.40
+    std::atomic<float> sprint_dist{1.60f};    // touch_sprint_dist 110..240 % -> 1.10..2.40
     std::atomic<float> wire_lead{70.f};       // touch_wire_lead 0..180 ms
     std::atomic<bool> show_dpad{true};        // touch_show_dpad
     std::atomic<bool> floating{false};        // touch_floating
@@ -603,6 +603,13 @@ struct Finger {
     bool moved = false;
     bool gesture_done = false; // swipe-combo gesture already resolved for this finger
     bool suppress = false;     // the base control's bits are dropped (a swipe combo took over)
+    // XTH-style button drag (latest MHGU-Xth 0.2.9 touch.cpp): holding a button and dragging turns the
+    // camera while the button stays pressed. The drag is an angle gesture: the right-stick deflection is
+    // derived from the movement speed and fades out in pump() when the thumb stops.
+    bool cam = false;
+    float cam_dx = 0, cam_dy = 0;   // drag delta (canvas px) at the previous move event
+    float cam_vx = 0, cam_vy = 0;   // smoothed right-stick deflection -1..1
+    long cam_t = 0;                 // ms clock at the previous move event
 };
 long ms_now() {
     timespec ts{};
@@ -634,7 +641,7 @@ void refresh_cfg() {
         g_cfg.opacity.store(std::clamp(num("touch_opacity", 70.f) / 100.f, .05f, 1.f));
         g_cfg.scale.store(std::clamp(num("touch_scale", 100.f) / 100.f, .5f, 2.f));
         g_cfg.deadzone.store(std::clamp(num("touch_deadzone", 8.f) / 100.f, 0.f, .5f));
-        g_cfg.sprint_dist.store(std::clamp(num("touch_sprint_dist", 170.f) / 100.f, 1.1f, 2.4f));
+        g_cfg.sprint_dist.store(std::clamp(num("touch_sprint_dist", 160.f) / 100.f, 1.1f, 2.4f));
         g_cfg.wire_lead.store(std::clamp(num("touch_wire_lead", 70.f), 0.f, 180.f));
         g_cfg.show_dpad.store(on("touch_show_dpad", true));
         g_cfg.floating.store(on("touch_floating", false));
@@ -790,9 +797,12 @@ void recompute_locked() {
     bool lt = false, rt = false;
     float lraw_x = 0, lraw_y = 0;  // left stick, raw (before clamp) — the sprint threshold is in those units
     bool left_found = false;
+    bool cam_any = false;
+    float camx = 0, camy = 0;
     for (const Finger& f : g_fingers) {
         if (f.id < 0 || f.ctl < 0) continue;
-        if (f.suppress) continue;  // swipe combo took over this finger (base key released)
+        if (f.suppress) continue;  // swipe combo took over this finger
+        if (f.cam) { cam_any = true; camx += f.cam_vx; camy += f.cam_vy; }  // XTH button-drag camera (base key released)
         // ZL lead combo (touch_wire): the A/X/B controls drive the timed ZL pulse in pump() instead of their bit.
         if (g_cfg.wire.load() && g_dir_mask[f.ctl] == 0 &&
             (f.ctl == C_A || f.ctl == C_X || f.ctl == C_DODGE)) continue;
@@ -814,6 +824,11 @@ void recompute_locked() {
             }
         }
     }
+    if (cam_any) {
+        rx = std::clamp(rx + camx, -1.f, 1.f);
+        ry = std::clamp(ry + camy, -1.f, 1.f);
+        rt = true;
+    }
     // One-finger sprint / auto run / auto ZR (Settings -> Touch): these were only implemented in the ArkUI pad.
     static bool sprint = false, armed = false, locked = false, auto_run = false, auto_zr = false, had_left = false;
     if (left_found) {
@@ -821,7 +836,9 @@ void recompute_locked() {
         if (g_cfg.sprint.load()) {
             const float th = g_cfg.sprint_dist.load();
             const float travel = lraw_y * 0.8f;
-            const bool next = sprint ? (travel >= th * .68f && std::fabs(lraw_x) < lraw_y * 1.75f)
+            // XTH rim-run hysteresis: past 1.60x the stick radius starts the run, falling back under
+            // 1.45x stops it (touch_sprint_dist is the start threshold, the release is 0.15 below it).
+            const bool next = sprint ? (travel >= th - 0.15f && std::fabs(lraw_x) < lraw_y * 1.75f)
                                      : (travel >= th && std::fabs(lraw_x) < lraw_y * 0.80f);
             armed = g_cfg.runlock.load() && next && travel >= th + .5f && std::fabs(lraw_x) < lraw_y * .40f;
             sprint = next;
@@ -1146,41 +1163,62 @@ bool finger(int32_t id, float x, float y, int state) {
         recompute_locked();
     } else if (state == 3) {
         if (!f || f->ctl < 0) return false;
-        // Swipe combo: from a button control, a short flick in one of 8 directions plays the bound macro.
-        if (!f->gesture_done && DEFS[f->ctl].buttons != 0) {
-            const long age = ms_now() - f->t0;
-            if (age > SWIPE_WINDOW_MS) {
+        // ---- XTH-style button drag (MHGU-Xth 0.2.9): hold a button and drag turns the camera while
+        // the button stays held. A short flick inside SWIPE_WINDOW_MS in a bound direction still plays the
+        // swipe combo; an unbound direction, a control with no bindings, or a drag after the window
+        // becomes a camera drag instead.
+        if (DEFS[f->ctl].buttons != 0) {
+            const long nowms = ms_now();
+            const long age = nowms - f->t0;
+            const float dx = px - f->sx, dy = py - f->sy;
+            const float dist = std::sqrt(dx * dx + dy * dy);
+            const bool bound = g_dir_mask[f->ctl] != 0;
+            if (!f->gesture_done && bound && age <= SWIPE_WINDOW_MS &&
+                dist >= h * (SWIPE_THRESHOLD_VP / 352.f)) {
                 f->gesture_done = true;
-            } else {
-                const float dx = px - f->sx, dy = py - f->sy;
-                const float dist = std::sqrt(dx * dx + dy * dy);
-                if (dist >= h * (SWIPE_THRESHOLD_VP / 352.f)) {
-                    f->gesture_done = true;
-                    const float ang = std::atan2(dy, dx) * 180.f / PI;
-                    int dir = static_cast<int>(std::lround((ang + 90.f) / 45.f));
-                    dir = ((dir % 8) + 8) % 8;
-                    const ComboBinding* hit = nullptr;
-                    for (const ComboBinding& b : g_bindings)
-                        if (b.src == f->ctl && b.dir == dir) { hit = &b; break; }
-                    if (hit) {
-                        {
-                            std::lock_guard ml(g_macro_mu);
-                            if (g_macros.size() < 16) {
-                                ComboMacro m;
-                                m.start = ms_now();
-                                m.k1 = hit->k1;
-                                m.k2 = hit->k2;
-                                m.lead = hit->lead;
-                                m.hold = hit->hold;
-                                g_macros.push_back(m);
-                            }
+                const float ang = std::atan2(dy, dx) * 180.f / PI;
+                int dir = static_cast<int>(std::lround((ang + 90.f) / 45.f));
+                dir = ((dir % 8) + 8) % 8;
+                const ComboBinding* hit = nullptr;
+                for (const ComboBinding& b : g_bindings)
+                    if (b.src == f->ctl && b.dir == dir) { hit = &b; break; }
+                if (hit) {
+                    {
+                        std::lock_guard ml(g_macro_mu);
+                        if (g_macros.size() < 16) {
+                            ComboMacro m;
+                            m.start = ms_now();
+                            m.k1 = hit->k1;
+                            m.k2 = hit->k2;
+                            m.lead = hit->lead;
+                            m.hold = hit->hold;
+                            g_macros.push_back(m);
                         }
-                        if (!hit->keep) f->suppress = true;
-                        g_vibrate_request.store(1);
-                        recompute_locked();
-                        return true;
                     }
+                    if (!hit->keep) f->suppress = true;
+                    g_vibrate_request.store(1);
+                    recompute_locked();
+                    return true;
                 }
+            }
+            if (!f->suppress && !f->cam && (age > SWIPE_WINDOW_MS || !bound) && dist >= h * 0.03f) {
+                f->cam = true;
+                f->gesture_done = true;
+                f->cam_dx = dx; f->cam_dy = dy;
+                f->cam_vx = 0; f->cam_vy = 0;
+                f->cam_t = nowms;
+            }
+            if (f->cam) {
+                const long dt = std::clamp(nowms - f->cam_t, 1L, 50L);
+                const float mdx = dx - f->cam_dx, mdy = dy - f->cam_dy;
+                const float nvx = std::clamp(mdx / static_cast<float>(dt) * 0.9f, -1.f, 1.f);
+                const float nvy = std::clamp(mdy / static_cast<float>(dt) * 0.9f, -1.f, 1.f);
+                f->cam_vx = f->cam_vx * 0.35f + nvx * 0.65f;
+                f->cam_vy = f->cam_vy * 0.35f + nvy * 0.65f;
+                f->cam_dx = dx; f->cam_dy = dy;
+                f->cam_t = nowms;
+                recompute_locked();
+                return true;
             }
         }
         if (f->suppress) {  // gesture fired on an earlier move: keep the base control released
@@ -1194,15 +1232,6 @@ bool finger(int32_t id, float x, float y, int state) {
             f->ox = px - cx;
             f->oy = py - cy;
             if (std::hypot(px - f->sx, py - f->sy) > h * (8.f / 352.f)) f->moved = true;
-        } else if (g_cfg.slide.load() && f->ctl != C_SETTINGS && f->ctl != C_DPAD) {
-            // Slide switch: dragging across the pad hands the finger to the control under it.
-            int np = 0;
-            const int nc = hit(g_pad.layout, px, py, w, h, &np, false);
-            if (nc >= 0 && nc != f->ctl && nc != C_SETTINGS && nc != C_LSTICK && nc != C_RSTICK && nc != C_DPAD) {
-                f->ctl = nc;
-                f->part = np;
-                g_vibrate_request.store(1);
-            }
         }
         recompute_locked();
     } else if (state == 0 || state == 2) {
@@ -1230,6 +1259,20 @@ void pump(NnsdkInput* input) {
         std::lock_guard lock(g_mu);
         g_pulse_bits.store(0);
         recompute_locked();
+    }
+    // XTH button-drag camera: the deflection fades while the thumb rests, so the view stops when the
+    // finger stops moving (an angle gesture, not a held right stick).
+    {
+        std::lock_guard lock(g_mu);
+        bool cam_any = false;
+        for (Finger& f : g_fingers) {
+            if (f.id < 0 || !f.cam) continue;
+            cam_any = true;
+            f.cam_vx *= 0.86f; f.cam_vy *= 0.86f;
+            if (std::fabs(f.cam_vx) < 0.02f) f.cam_vx = 0;
+            if (std::fabs(f.cam_vy) < 0.02f) f.cam_vy = 0;
+        }
+        if (cam_any) recompute_locked();
     }
     Out o;
     {

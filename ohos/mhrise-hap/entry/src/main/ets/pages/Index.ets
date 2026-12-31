@@ -102,7 +102,7 @@ const SECTION_NAMES: string[] = ['显示', '图形', '帧生成', '性能', '调
 interface SectionGroup { label: string; ids: number[]; }
 const SECTION_GROUPS: SectionGroup[] = [
   { label: '滑动组合', ids: [11] },
-  { label: '操作', ids: [8, 9, 10] },
+  { label: '操作', ids: [8, 9] },
   { label: '画面', ids: [0, 1, 2, 3] },
   { label: '其它', ids: [5, 7, 6, 4] },
 ];
@@ -878,7 +878,7 @@ struct Index {
 
   private autoRunPressed: boolean = false;          // 自动奔跑当前是否按住 R
   @State private wireLead: number = 70;            // 'controles'/wireLead，0-180ms
-  @State private sprintDistance: number = 170;     // 'controles'/sprintDistance，110-240%
+  @State private sprintDistance: number = 160;     // 'controles'/sprintDistance，110-240%
   @State private cancelRadius: number = 24;        // 'controles'/cancelRadius，15-40%
   @State private showDpad: boolean = true;
   @State private dpadDirs: number = 0;   // 十字键按下的臂位：bit0 上 1 下 2 左 3 右
@@ -5428,7 +5428,7 @@ struct Index {
                 '选择 Steam 或 Switch 存档 ZIP 转换到另一平台，然后选择 ZIP 的保存位置。',
                 () => { void this.convertSaveZip(); })
             } else if (this.settingsSection === 8) {
-              this.SecTitle('触控')
+              this.SecTitle('触控 · 外观')
               Row() {
                 Text('显示虚拟手柄').fontSize(13).fontColor('#F0E4C8').layoutWeight(1)
                 Toggle({ type: ToggleType.Switch, isOn: this.showPad })
@@ -5450,26 +5450,9 @@ struct Index {
                   })
                 }, (c: ChoiceVal) => c.value)
               }.width('100%').height(34)
-              Row() {
-                Text('安卓返回键打开设置').fontSize(13).fontColor('#F0E4C8').layoutWeight(1)
-                Toggle({ type: ToggleType.Switch, isOn: this.androidBackSettings })
-                  .selectedColor('#C49646')
-                  .onChange((v: boolean) => { this.androidBackSettings = v; this.padPref('android_back_settings', v ? '1' : '0'); })
-              }.width('100%').height(34)
-              Row() {
-                Text('滑动切换按键').fontSize(13).fontColor('#F0E4C8').layoutWeight(1)
-                Toggle({ type: ToggleType.Switch, isOn: this.slideSwitchOn })
-                  .selectedColor('#C49646')
-                  .onChange((v: boolean) => { this.slideSwitchOn = v; this.padPref('slide', v ? '1' : '0'); })
-              }.width('100%').height(34)
               // 翔虫组合键（Controls.java:48 WIREBUG_A/X/B/XA）：安卓由可选模块开关，默认开
               Row() {
-                Text('翔虫组合键').fontSize(13).fontColor('#F0E4C8').layoutWeight(1)
-                Toggle({ type: ToggleType.Switch, isOn: this.wirebugControlsOn })
-                  .selectedColor('#C49646')
-                  .onChange((v: boolean) => { this.wirebugControlsOn = v; this.padPref('wirebug_controls', v ? '1' : '0'); })
-              }.width('100%').height(34)
-              Row() {
+              this.SecTitle('手势')
                 Text('显示十字键').fontSize(13).fontColor('#F0E4C8').layoutWeight(1)
                 Toggle({ type: ToggleType.Switch, isOn: this.showDpad })
                   .selectedColor('#C49646')
@@ -5506,12 +5489,7 @@ struct Index {
                   .onChange((v: boolean) => { this.loadingControlsOn = v; this.padPref('module_loading_controls', v ? '1' : '0'); })
               }.width('100%').height(34)
               Row() {
-                Text('任务中空白区域触发 A').fontSize(13).fontColor('#F0E4C8').layoutWeight(1)
-                Toggle({ type: ToggleType.Switch, isOn: this.questTouchAOn })
-                  .selectedColor('#C49646')
-                  .onChange((v: boolean) => { this.questTouchAOn = v; this.padPref('module_quest_touch_a', v ? '1' : '0'); })
-              }.width('100%').height(34)
-              Row() {
+              this.SecTitle('道具栏')
                 Text('道具栏滑动方式').fontSize(13).fontColor('#F0E4C8').layoutWeight(1)
                 ForEach(ITEM_BAR_MODE_VALUES, (c: ChoiceVal) => {
                   this.Chip(c.label, this.itemBarSwipeMode === c.value, () => {
@@ -5527,11 +5505,13 @@ struct Index {
                   .onChange((v: boolean) => { this.itemBarTapUse = v; this.padPref('item_bar_touch_tap_use', v ? '1' : '0'); })
               }.width('100%').height(34)
               Row() {
+              this.SecTitle('布局')
                 Text('村庄 / 任务自动切换布局').fontSize(13).fontColor('#F0E4C8').layoutWeight(1)
                 Toggle({ type: ToggleType.Switch, isOn: this.sceneLayoutOn })
                   .selectedColor('#C49646')
                   .onChange((v: boolean) => { this.sceneLayoutOn = v; this.padPref('module_scene_layout', v ? '1' : '0'); })
               }.width('100%').height(34)
+              this.SecTitle('参数')
               this.StepperRow('滑动速度', this.swipeSpeed, 25, 500, 25, '%', 'swipeSpeed')
               this.StepperRow('翔虫组合键 ZL 提前量', this.wireLead, 0, 180, 10, 'ms', 'wireLead')
               this.StepperRow('奔跑触发距离', this.sprintDistance, 110, 240, 5, '%', 'sprintDistance')
@@ -5541,7 +5521,7 @@ struct Index {
                   .selectedColor('#C49646')
                   .onChange((v: boolean) => { this.runLockOn = v; this.padPref('touch_runlock', v ? '1' : '0'); })
               }.width('100%').height(34)
-              this.StepperRow('道具轮盘取消半径', this.cancelRadius, 15, 40, 1, '%', 'cancelRadius')
+              this.SecTitle('摇杆')
               this.StepperRow('摇杆死区', this.padDead, 0, 30, 1, '%', 'padDead')
               Row() {
                 Text('轻点摇杆触发 L3 / R3').fontSize(13).fontColor('#F0E4C8').layoutWeight(1)
@@ -5558,41 +5538,12 @@ struct Index {
                   .onChange((v: boolean) => { this.sprintOn = v; this.padPref('touch_sprint', v ? '1' : '0'); })
               }.width('100%').height(34)
               Row() {
-                Text('滑动道具轮盘（按住 L 滑动）').fontSize(13).fontColor('#F0E4C8').layoutWeight(1)
-                Toggle({ type: ToggleType.Switch, isOn: this.wheelSlideOn })
-                  .selectedColor('#C49646')
-                  .onChange((v: boolean) => { this.wheelSlideOn = v; this.padPref('touch_wheel', v ? '1' : '0'); })
-              }.width('100%').height(34)
-              Row() {
                 Text('ZL 引线组合（A/X/B 一键组合技）').fontSize(13).fontColor('#F0E4C8').layoutWeight(1)
                 Toggle({ type: ToggleType.Switch, isOn: this.wireOn })
                   .selectedColor('#C49646')
                   .onChange((v: boolean) => { this.wireOn = v; this.padPref('touch_wire', v ? '1' : '0'); })
               }.width('100%').height(34)
 
-              this.SecTitle('动作轮盘')
-              this.NoteRow('点一下主键展开轮盘，再直接点按分支使用组合键。最后一次松手 4 秒后自动收起。', '')
-              ForEach([0,1,2], (w: number) => {
-                Row({ space: 6 }) {
-                  Text(['A 轮盘','X 轮盘','ZR 轮盘'][w]).fontSize(13).fontColor('#F0E4C8').layoutWeight(1)
-                  Toggle({ type: ToggleType.Switch, isOn: this.wheelEnabled[w] })
-                    .selectedColor('#C49646')
-                    .onChange((v: boolean) => {
-                      const arr: boolean[] = this.wheelEnabled.slice(); arr[w] = v; this.wheelEnabled = arr;
-                      this.padPref('wheel_enabled', arr.map((b: boolean) => b ? '1' : '0').join(','));
-                    })
-                }.width('100%').height(34)
-                Row({ space: 4 }) {
-                  ForEach([0,1,2,3], (d: number) => {
-                    this.Chip(['上','右','下','左'][d] + ':' + this.wheelComboLabel(w, d), false, () => {
-                      const arr: number[][] = this.wheelCombo.map((r: number[]) => r.slice());
-                      arr[w][d] = (arr[w][d] + 1) % 9;
-                      this.wheelCombo = arr;
-                      this.padPref('wheel_combo', JSON.stringify(arr));
-                    })
-                  }, (d: number) => '' + d)
-                }.width('100%')
-              }, (w: number) => '' + w)
               this.ActionRow('编辑布局', '打开',
                 '在游戏画面里直接拖动触屏按键、调大小、显隐；长按齿轮同样可进入。',
                 () => {
@@ -6350,7 +6301,7 @@ struct Index {
       const az = await store.get('auto_zr', '0') as string;
       const ar = await store.get('auto_run_enabled', '0') as string;
       const wl = await store.get('wireLead', '70') as string;
-      const sd = await store.get('sprintDistance', '170') as string;
+      const sd = await store.get('sprintDistance', '160') as string;
       const cr = await store.get('cancelRadius', '24') as string;
       const pdz = await store.get('zona_mando', '12') as string;
       const trg = await store.get('gatillo', '35') as string;
@@ -6588,7 +6539,8 @@ struct Index {
 
   // 右半屏空白处按下 → 归滑动镜头；返回 false 表示该触点仍走面板触控通道
   private camFingerDown(id: number, x: number, y: number, t: number): boolean {
-    if (!this.cameraSwipeOn || this.surfW <= 0 || x <= this.surfW * 0.5) return false;
+    // XTH-style: outside the controls a drag anywhere turns the camera (not only the right half).
+    if (!this.cameraSwipeOn || this.surfW <= 0) return false;
     this.camFingers.set(id, { lastX: x, lastY: y, lastT: t, axes: 0 });
     return true;
   }
@@ -6902,12 +6854,10 @@ struct Index {
   }
 
   // 任务中空白区域触发 A（module_quest_touch_a / RiseDshGesture）：轻点或长按空白处发 A。
+  // XTH-style pad has no blank-area A gesture: an unclaimed touch around the stick must never press A.
+  // (The old ArkUI blank-A path was the source of the accidental long-press A while moving the left stick.)
   private blankAEnabled(): boolean {
-    if (!this.questTouchAOn) return false;
-    const st: number = this.gameStateNow;
-    const quest: boolean = (st & 6) === 6;   // HUNT_HUD(2) | CAN_RUN(4)
-    const other: boolean = (st & (1 | 16 | 64)) !== 0;  // MENU | ITEM_POUCH | LOADING
-    return !quest || other;
+    return false;
   }
 
   private onTouchPoint(t: TouchObject, now: number, kind: number): void {
