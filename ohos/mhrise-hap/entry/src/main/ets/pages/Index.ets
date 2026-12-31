@@ -5471,18 +5471,6 @@ struct Index {
                   .onChange((v: boolean) => { this.cameraSwipeOn = v; this.padPref('camera_swipe', v ? '1' : '0'); })
               }.width('100%').height(34)
               Row() {
-                Text('自动 ZR').fontSize(13).fontColor('#F0E4C8').layoutWeight(1)
-                Toggle({ type: ToggleType.Switch, isOn: this.autoZr })
-                  .selectedColor('#C49646')
-                  .onChange((v: boolean) => { this.autoZr = v; this.padPref('auto_zr', v ? '1' : '0'); })
-              }.width('100%').height(34)
-              Row() {
-                Text('自动奔跑').fontSize(13).fontColor('#F0E4C8').layoutWeight(1)
-                Toggle({ type: ToggleType.Switch, isOn: this.autoRunOn })
-                  .selectedColor('#C49646')
-                  .onChange((v: boolean) => { this.autoRunOn = v; this.padPref('auto_run_enabled', v ? '1' : '0'); })
-              }.width('100%').height(34)
-              Row() {
                 Text('加载时隐藏常规虚拟键').fontSize(13).fontColor('#F0E4C8').layoutWeight(1)
                 Toggle({ type: ToggleType.Switch, isOn: this.loadingControlsOn })
                   .selectedColor('#C49646')
@@ -5514,13 +5502,6 @@ struct Index {
               this.SecTitle('参数')
               this.StepperRow('滑动速度', this.swipeSpeed, 25, 500, 25, '%', 'swipeSpeed')
               this.StepperRow('翔虫组合键 ZL 提前量', this.wireLead, 0, 180, 10, 'ms', 'wireLead')
-              this.StepperRow('奔跑触发距离', this.sprintDistance, 110, 240, 5, '%', 'sprintDistance')
-              Row() {
-                Text('锁定奔跑').fontSize(13).fontColor('#F0E4C8').layoutWeight(1)
-                Toggle({ type: ToggleType.Switch, isOn: this.runLockOn })
-                  .selectedColor('#C49646')
-                  .onChange((v: boolean) => { this.runLockOn = v; this.padPref('touch_runlock', v ? '1' : '0'); })
-              }.width('100%').height(34)
               this.SecTitle('摇杆')
               this.StepperRow('摇杆死区', this.padDead, 0, 30, 1, '%', 'padDead')
               Row() {
@@ -5531,12 +5512,6 @@ struct Index {
               }.width('100%').height(34)
 
               // 以下为扩展手势（安卓无对应行）
-              Row() {
-                Text('单指冲刺（前推摇杆自动按住 R）').fontSize(13).fontColor('#F0E4C8').layoutWeight(1)
-                Toggle({ type: ToggleType.Switch, isOn: this.sprintOn })
-                  .selectedColor('#C49646')
-                  .onChange((v: boolean) => { this.sprintOn = v; this.padPref('touch_sprint', v ? '1' : '0'); })
-              }.width('100%').height(34)
               Row() {
                 Text('ZL 引线组合（A/X/B 一键组合技）').fontSize(13).fontColor('#F0E4C8').layoutWeight(1)
                 Toggle({ type: ToggleType.Switch, isOn: this.wireOn })

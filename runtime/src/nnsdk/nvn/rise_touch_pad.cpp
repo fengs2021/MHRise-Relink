@@ -795,8 +795,6 @@ void recompute_locked() {
     uint64_t bits = 0;
     float lx = 0, ly = 0, rx = 0, ry = 0;
     bool lt = false, rt = false;
-    float lraw_x = 0, lraw_y = 0;  // left stick, raw (before clamp) — the sprint threshold is in those units
-    bool left_found = false;
     bool cam_any = false;
     float camx = 0, camy = 0;
     for (const Finger& f : g_fingers) {
@@ -813,12 +811,6 @@ void recompute_locked() {
             stick_axes(f.ox, f.oy, g.r * .78f, &ax, &ay);
             if (f.ctl == C_LSTICK) {
                 lx = ax, ly = ay, lt = true;
-                const float rr = g.r * .8f;
-                if (rr > 0) {
-                    lraw_x = f.ox / rr;
-                    lraw_y = -f.oy / rr;
-                }
-                left_found = true;
             } else {
                 rx = ax, ry = ay, rt = true;
             }
@@ -829,52 +821,8 @@ void recompute_locked() {
         ry = std::clamp(ry + camy, -1.f, 1.f);
         rt = true;
     }
-    // One-finger sprint / auto run / auto ZR (Settings -> Touch): these were only implemented in the ArkUI pad.
-    static bool sprint = false, armed = false, locked = false, auto_run = false, auto_zr = false, had_left = false;
-    if (left_found) {
-        locked = false;
-        if (g_cfg.sprint.load()) {
-            const float th = g_cfg.sprint_dist.load();
-            const float travel = lraw_y * 0.8f;
-            // XTH rim-run hysteresis: past 1.60x the stick radius starts the run, falling back under
-            // 1.45x stops it (touch_sprint_dist is the start threshold, the release is 0.15 below it).
-            const bool next = sprint ? (travel >= th - 0.15f && std::fabs(lraw_x) < lraw_y * 1.75f)
-                                     : (travel >= th && std::fabs(lraw_x) < lraw_y * 0.80f);
-            armed = g_cfg.runlock.load() && next && travel >= th + .5f && std::fabs(lraw_x) < lraw_y * .40f;
-            sprint = next;
-        } else {
-            sprint = false;
-            armed = false;
-        }
-        if (g_cfg.auto_run.load()) {
-            const float push = ly;
-            if (!auto_run && push > .30f) auto_run = true;
-            else if (auto_run && push < .20f) auto_run = false;
-        } else {
-            auto_run = false;
-        }
-        const uint64_t interrupts = NA | NB | NX | NY | NL | NR | NZL | NZR | NPLUS | NMINUS;
-        if (g_cfg.auto_zr.load() && (bits & interrupts) == 0) {
-            const float m = std::hypot(lx, ly);
-            auto_zr = m >= (auto_zr ? .20f : .30f);
-        } else {
-            auto_zr = false;
-        }
-    } else {
-        if (had_left) locked = g_cfg.runlock.load() && armed;  // run lock: keep the stick pushed forward
-        sprint = false;
-        armed = false;
-        auto_run = false;
-        auto_zr = false;
-    }
-    had_left = left_found;
-    if (sprint || auto_run) bits |= NR;
-    if (auto_zr) bits |= NZR;
-    if (locked && !left_found) {
-        lx = 0;
-        ly = 1.f;
-        lt = true;
-    }
+    // XTH scheme: the stick only moves the character. R (run) and ZR are never synthesized from stick
+    // travel; the old 单指冲刺 / 自动奔跑 / 自动 ZR switches sent R/ZR on every stick push and are gone.
     // Timed L3 / R3 pulse (stick tap).
     if (ms_now() < g_pulse_until.load()) bits |= g_pulse_bits.load();
     std::lock_guard lock(g_out_mu);
