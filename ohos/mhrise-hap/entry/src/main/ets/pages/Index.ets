@@ -890,7 +890,7 @@ struct Index {
   @State private floatStickVisible: boolean = false;
   @State private autoZr: boolean = false;          // 'controles'/auto_zr（v1 仅存档）
   @State private autoRunOn: boolean = false;       // 'controles'/auto_run_enabled（模块 auto_run）
-  @State private loadingControlsOn: boolean = true; // 'controles'/module_loading_controls
+  @State private loadingControlsOn: boolean = false; // 已取消：加载动画不再隐藏触控
   @State private questTouchAOn: boolean = true;     // 'controles'/module_quest_touch_a
   @State private itemBarSwipeMode: string = '0';    // 'controles'/item_bar_touch_mode 0=按住L 1=十字键
   @State private itemBarTapUse: boolean = true;     // 'controles'/item_bar_touch_tap_use
@@ -5565,13 +5565,6 @@ struct Index {
                   .selectedColor('#C49646')
                   .onChange((v: boolean) => { this.cameraSwipeOn = v; this.padPref('camera_swipe', v ? '1' : '0'); })
               }.width('100%').height(34)
-              Row() {
-                Text('加载时隐藏常规虚拟键').fontSize(13).fontColor('#F0E4C8').layoutWeight(1)
-                Toggle({ type: ToggleType.Switch, isOn: this.loadingControlsOn })
-                  .selectedColor('#C49646')
-                  .onChange((v: boolean) => { this.loadingControlsOn = v; this.padPref('module_loading_controls', v ? '1' : '0'); })
-              }.width('100%').height(34)
-              Row() {
               Row({ space: 6 }) {
                 Text('点击屏幕触发 L 切视角').fontSize(13).fontColor('#F0E4C8').layoutWeight(1)
                 ForEach(CAMERA_TAP_L_OPTS, (c: ChoiceVal) => {
@@ -5582,6 +5575,7 @@ struct Index {
                 }, (c: ChoiceVal) => c.value)
               }.width('100%').height(34)
               this.SecTitle('道具栏')
+              Row({ space: 6 }) {
                 Text('道具栏滑动方式').fontSize(13).fontColor('#F0E4C8').layoutWeight(1)
                 ForEach(ITEM_BAR_MODE_VALUES, (c: ChoiceVal) => {
                   this.Chip(c.label, this.itemBarSwipeMode === c.value, () => {
@@ -5596,8 +5590,8 @@ struct Index {
                   .selectedColor('#C49646')
                   .onChange((v: boolean) => { this.itemBarTapUse = v; this.padPref('item_bar_touch_tap_use', v ? '1' : '0'); })
               }.width('100%').height(34)
-              Row() {
               this.SecTitle('布局')
+              Row() {
                 Text('村庄 / 任务自动切换布局').fontSize(13).fontColor('#F0E4C8').layoutWeight(1)
                 Toggle({ type: ToggleType.Switch, isOn: this.sceneLayoutOn })
                   .selectedColor('#C49646')
@@ -6209,8 +6203,8 @@ struct Index {
 
   // 显示虚拟手柄 + 加载中隐藏常规虚拟键（module_loading_controls）：合成后推给 runtime overlay。
   private pushPadVisible(force: boolean = false): void {
-    let on: boolean = this.showPad;
-    if (on && this.loadingControlsOn && (this.gameStateNow & 64) !== 0) on = false;
+    // 加载动画不再自动隐藏触控按键（之前 LOADING 位会隐藏整层，并遮掉齿轮/按键入口）。
+    const on: boolean = this.showPad;
     if (!force && on === this.padVisPushed) return;
     this.padVisPushed = on;
     try { mhrise.touchOverlay('visible', on ? 1 : 0); } catch (e) { /* older runtime */ }
@@ -6779,9 +6773,7 @@ struct Index {
   // returned undefined for this one, which silently hid the whole virtual pad (state=65,
   // playing/showPad both true, and still nothing drew).
   private padVisible(): boolean {
-    if (this.editLayout) return true;   // 编辑布局时始终显示（否则没法拖）
-    if (!this.loadingControlsOn) return true;
-    return (this.gameStateNow & 64) === 0;
+    return this.showPad || this.editLayout;  // 也不再按 LOADING 位隐藏
   }
 
   // ---- 道具栏触摸（item_bar_touch）：Lua 探针写 <cfgDir>/item_touch_bounds.txt，ArkTS 读边界并发送手势 ----
