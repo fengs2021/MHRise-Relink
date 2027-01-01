@@ -719,6 +719,11 @@ struct Finger {
     bool gesture_done = false; // swipe-combo gesture already resolved for this finger
     bool suppress = false;     // the base control's bits are dropped (a swipe combo took over)
     uint64_t slide_buttons = 0; // XTH 超范围划动组合键: buttons picked up by sliding onto other controls
+    bool adaptive = false;      // RadiusCombo gesture button: origin press is deferred by 200 ms
+    int adaptive_choice = 0;    // 0 undecided, 1 hold (origin pressed), 2 slide combo committed before 200 ms
+    long adaptive_t0 = 0;       // ms clock at down
+    bool slide_active = false;  // hold-and-slide combo currently held
+    long slide_step_at = 0;     // last target contact (released after 180 ms idle)
     // XTH-style button drag (latest MHGU-Xth 0.2.9 touch.cpp): holding a button and dragging turns the
     // camera while the button stays pressed. The drag is an angle gesture: the right-stick deflection is
     // derived from the movement speed and fades out in pump() when the thumb stops.
@@ -934,6 +939,7 @@ void recompute_locked() {
         // ZL lead combo (touch_wire): the A/X/B controls drive the timed ZL pulse in pump() instead of their bit.
         if (g_cfg.wire.load() && g_dir_mask[f.ctl] == 0 &&
             (f.ctl == C_A || f.ctl == C_X || f.ctl == C_DODGE)) continue;
+        if (f.adaptive && f.adaptive_choice == 0) continue;  // XTH adaptive: no origin bit until 200 ms / second key
         bits |= ctl_buttons(f.ctl, f.part) | f.slide_buttons;  // slide combo stays held with the origin
         if (f.ctl == C_LSTICK || f.ctl == C_RSTICK) {
             float ax = 0, ay = 0;
@@ -1303,6 +1309,16 @@ bool finger(int32_t id, float x, float y, int state) {
         }
         if (c >= 0 && (DEFS[c].buttons != 0 || c == C_DPAD)) g_vibrate_request.store(1);
         // ZL lead keeps working on A/X/B that have no swipe binding; a swipe-bound control stays a normal key.
+        f->adaptive = false;
+        f->adaptive_choice = 0;
+        f->slide_buttons = 0;
+        f->slide_active = false;
+        f->slide_step_at = 0;
+        if (c >= 0 && DEFS[c].buttons != 0 && c != C_SHEATHE && g_cfg.button_drag.load() == 0 &&
+            !(g_cfg.wire.load() && g_dir_mask[c] == 0 && (c == C_A || c == C_X || c == C_DODGE))) {
+            f->adaptive = true;      // XTH RadiusCombo: origin held off for 200 ms (or until a second button)
+            f->adaptive_t0 = f->t0;
+        }
         if (g_cfg.wire.load() && g_dir_mask[c] == 0 && (c == C_A || c == C_X || c == C_DODGE)) {
             g_wire_key.store(DEFS[c].buttons);
             g_wire_t0.store(ms_now());
@@ -1326,19 +1342,29 @@ bool finger(int32_t id, float x, float y, int state) {
             // its buttons to the held combination (hold X and slide onto A -> X+A). The finger's own control
             // stays pressed; the combo follows the finger until it lifts. Buttons that must not start a
             // gesture (gear / d-pad / sticks / Y-sheathe) keep their plain behaviour, as in XTH.
-            if (drag_mode == 0 && DEFS[f->ctl].buttons != 0 && f->ctl != C_SHEATHE) {
+            if (drag_mode == 0 && f->adaptive) {
+                const long elapsed = nowms - f->adaptive_t0;
+                if (f->adaptive_choice == 0 && elapsed >= 200) f->adaptive_choice = 1;  // hold: origin pressed now
                 int tpart = 0;
                 const int target = hit(g_pad.layout, px, py, w, h, &tpart, false);
                 if (target >= 0 && target != f->ctl && target != C_SETTINGS && target != C_DPAD &&
                     target != C_LSTICK && target != C_RSTICK && DEFS[target].buttons != 0) {
                     const uint64_t add = ctl_buttons(target, tpart);
-                    if (add != 0 && (f->slide_buttons | add) != f->slide_buttons) {
-                        f->slide_buttons |= add;
-                        g_vibrate_request.store(1);
+                    const uint64_t own = DEFS[f->ctl].buttons;
+                    if (add != 0 && (add & ~own)) {
+                        // second button reached before 200 ms -> release-deferred slide combo (choice 2);
+                        // after the hold decision -> hold-and-slide (choice 1) adds it too.
+                        if (f->adaptive_choice == 0 && elapsed < 200) f->adaptive_choice = 2;
+                        if ((f->slide_buttons | add) != f->slide_buttons) {
+                            f->slide_buttons |= add;
+                            g_vibrate_request.store(1);
+                        }
+                        f->slide_active = true;
+                        f->slide_step_at = nowms;
+                        f->gesture_done = true;  // a slide-combo finger never also starts an 8-way swipe macro
+                        recompute_locked();
+                        return true;
                     }
-                    f->gesture_done = true;  // a slide-combo finger never also starts an 8-way swipe macro
-                    recompute_locked();
-                    return true;
                 }
             }
             // 0 超范围划动组合键: combo first, past the window = camera; 1 按住拖动转镜头: camera only;
@@ -1417,6 +1443,14 @@ bool finger(int32_t id, float x, float y, int state) {
             g_pulse_until.store(ms_now() + 70);
             g_vibrate_request.store(1);
         }
+        if (f && f->adaptive && f->adaptive_choice == 0 && !f->suppress) {
+            // released before the 200 ms decision without a second button: a quick tap (XTH MIN_PRESS 70 ms)
+            const uint64_t b = DEFS[f->ctl].buttons;
+            if (b) {
+                g_pulse_bits.store(b);
+                g_pulse_until.store(ms_now() + 70);
+            }
+        }
         if (f) *f = Finger{};
         recompute_locked();
     }
@@ -1431,6 +1465,26 @@ void pump(NnsdkInput* input) {
         std::lock_guard lock(g_mu);
         g_pulse_bits.store(0);
         recompute_locked();
+    }
+    // XTH RadiusCombo timing: 200 ms after down a still-undecided gesture button is treated as a plain hold
+    // (its origin key starts being pressed now); hold-and-slide combos drop after 180 ms without contact.
+    {
+        std::lock_guard lock(g_mu);
+        const long now = ms_now();
+        bool changed = false;
+        for (Finger& f : g_fingers) {
+            if (f.id < 0 || !f.adaptive) continue;
+            if (f.adaptive_choice == 0 && now - f.adaptive_t0 >= 200) {
+                f.adaptive_choice = 1;
+                changed = true;
+            }
+            if (f.adaptive_choice == 1 && f.slide_active && now - f.slide_step_at >= 180) {
+                f.slide_buttons = 0;
+                f.slide_active = false;
+                changed = true;
+            }
+        }
+        if (changed) recompute_locked();
     }
     // XTH button-drag camera: the deflection fades while the thumb rests, so the view stops when the
     // finger stops moving (an angle gesture, not a held right stick).
