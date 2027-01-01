@@ -214,6 +214,8 @@ TouchFlagFn g_touch_edit_begin = nullptr;
 TouchGetFn g_touch_editing = nullptr;
 TouchGetFn g_touch_poll_settings = nullptr;
 TouchGetFn g_touch_poll_vibrate = nullptr;
+using TouchStateFn = void (*)(unsigned);
+TouchStateFn g_touch_set_state = nullptr;  // push rise_touch::state() to the runtime pad (sheathed bit)
 using ThermalSetFn = void (*)(int32_t, int32_t);
 ThermalSetFn g_thermal_set = nullptr;
 using PowerSetFn = void (*)(int32_t, int32_t);
@@ -233,6 +235,7 @@ void ResolveTouchControls() {
     g_touch_set_gamepad = reinterpret_cast<TouchFlagFn>(dlsym(lib, "nnsdk_touch_set_gamepad"));
     g_touch_edit_begin = reinterpret_cast<TouchFlagFn>(dlsym(lib, "nnsdk_touch_edit_begin"));
     g_touch_editing = reinterpret_cast<TouchGetFn>(dlsym(lib, "nnsdk_touch_editing"));
+    g_touch_set_state = reinterpret_cast<TouchStateFn>(dlsym(lib, "nnsdk_touch_set_game_state"));
     g_touch_poll_settings = reinterpret_cast<TouchGetFn>(dlsym(lib, "nnsdk_touch_poll_settings"));
     g_touch_poll_vibrate = reinterpret_cast<TouchGetFn>(dlsym(lib, "nnsdk_touch_poll_vibrate"));
     g_thermal_set = reinterpret_cast<ThermalSetFn>(dlsym(lib, "nnsdk_thermal_set"));
@@ -1249,6 +1252,7 @@ napi_value GameTouchState(napi_env env, napi_callback_info /*info*/) {
     // linking an older runtime built without it. Returns Menu while the Lua sampling
     // stack is unported, matching the Android sampling-timeout behavior.
     const unsigned state = rise_touch::state ? rise_touch::state() : 0u;
+    if (g_touch_set_state) g_touch_set_state(state);  // runtime pad reads CanRun (4) for XTH AutoR
     napi_value out = nullptr;
     napi_create_uint32(env, state, &out);
     return out;

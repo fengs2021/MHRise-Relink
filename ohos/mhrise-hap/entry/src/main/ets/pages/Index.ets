@@ -5505,6 +5505,12 @@ struct Index {
               this.SecTitle('摇杆')
               this.StepperRow('摇杆死区', this.padDead, 0, 30, 1, '%', 'padDead')
               Row() {
+                Text('收刀推摇杆过缘奔跑（按住 R）').fontSize(13).fontColor('#F0E4C8').layoutWeight(1)
+                Toggle({ type: ToggleType.Switch, isOn: this.sprintOn })
+                  .selectedColor('#C49646')
+                  .onChange((v: boolean) => { this.sprintOn = v; this.padPref('touch_sprint', v ? '1' : '0'); })
+              }.width('100%').height(34)
+              Row() {
                 Text('轻点摇杆触发 L3 / R3').fontSize(13).fontColor('#F0E4C8').layoutWeight(1)
                 Toggle({ type: ToggleType.Switch, isOn: this.stickTapOn })
                   .selectedColor('#C49646')

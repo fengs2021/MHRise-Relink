@@ -63,6 +63,7 @@ struct PadCfg {
     std::atomic<bool> wire{false};            // touch_wire
 };
 PadCfg g_cfg;
+std::atomic<unsigned> g_game_state{0};  // rise_touch::State bits, pushed from the shell
 float g_alpha = 1.f;  // opacity multiplier used by fade() while drawing the controls
 
 enum Ctl {
@@ -797,6 +798,8 @@ void recompute_locked() {
     bool lt = false, rt = false;
     bool cam_any = false;
     float camx = 0, camy = 0;
+    float lraw_x = 0, lraw_y = 0;  // left stick raw (units of the stick's base radius), for XTH AutoR
+    bool left_found = false;
     for (const Finger& f : g_fingers) {
         if (f.id < 0 || f.ctl < 0) continue;
         if (f.suppress) continue;  // swipe combo took over this finger
@@ -811,6 +814,12 @@ void recompute_locked() {
             stick_axes(f.ox, f.oy, g.r * .78f, &ax, &ay);
             if (f.ctl == C_LSTICK) {
                 lx = ax, ly = ay, lt = true;
+                const float rr = g.r * .8f;
+                if (rr > 0) {
+                    lraw_x = f.ox / rr;
+                    lraw_y = -f.oy / rr;
+                }
+                left_found = true;
             } else {
                 rx = ax, ry = ay, rt = true;
             }
@@ -821,8 +830,21 @@ void recompute_locked() {
         ry = std::clamp(ry + camy, -1.f, 1.f);
         rt = true;
     }
-    // XTH scheme: the stick only moves the character. R (run) and ZR are never synthesized from stick
-    // travel; the old 单指冲刺 / 自动奔跑 / 自动 ZR switches sent R/ZR on every stick push and are gone.
+    // XTH AutoR (latest MHGU-Xth: past 1.60x the stick radius runs, back under 1.45x stops, only with the
+    // weapon sheathed): the CanRun bit (4) comes from rise_touch::state() via the Lua game-state sampler,
+    // which is set only while isWeaponOn() is false. ZR is never synthesized from stick travel.
+    static bool run_hold = false;
+    const unsigned gs = g_game_state.load(std::memory_order_relaxed);
+    const bool sheathed = (gs & 4u) != 0;
+    if (left_found && g_cfg.sprint.load() && sheathed && (bits & NY) == 0) {
+        const float th = g_cfg.sprint_dist.load();
+        const float travel = lraw_y * 0.8f;
+        run_hold = run_hold ? (travel >= th - 0.15f && std::fabs(lraw_x) < lraw_y * 1.75f)
+                            : (travel >= th && std::fabs(lraw_x) < lraw_y * 0.80f);
+    } else {
+        run_hold = false;
+    }
+    if (run_hold) bits |= NR;
     // Timed L3 / R3 pulse (stick tap).
     if (ms_now() < g_pulse_until.load()) bits |= g_pulse_bits.load();
     std::lock_guard lock(g_out_mu);
@@ -1287,6 +1309,8 @@ void pump(NnsdkInput* input) {
     held_l = o.lstick_touch;
     held_r = o.rstick_touch;
 }
+
+void set_game_state(unsigned state) { g_game_state.store(state, std::memory_order_relaxed); }
 
 bool visible() {
     std::lock_guard lock(g_mu);

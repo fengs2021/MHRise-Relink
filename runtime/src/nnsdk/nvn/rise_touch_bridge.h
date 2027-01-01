@@ -18,4 +18,6 @@ int nnsdk_touch_poll_settings(void);
 int nnsdk_touch_editing(void);
 // 1 once (and clears) when a control press should give the shell's touch vibration.
 int nnsdk_touch_poll_vibrate(void);
+// Latest rise_touch::state() bits (CanRun=4: weapon sheathed). Pushed from the shell's state poll.
+void nnsdk_touch_set_game_state(unsigned state);
 }

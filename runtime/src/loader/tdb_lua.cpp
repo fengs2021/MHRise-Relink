@@ -15,6 +15,7 @@
 #include "loader/map_fix.h"
 #include "loader/wide_screens.h"
 #include "loader/hud_layout.h"
+#include "loader/rise_touch.h"
 #include "loader/mod_sound.h"
 #include "loader/other_hunters.h"
 #include "loader/tdb71.h"
@@ -684,6 +685,10 @@ void on_player_update(uintptr_t context, uintptr_t manager) {
     }
   });
   rise::drain_managed_releases();
+  // Sample the game state with the TDB Lua script (rise_game_state.lua.h): the state bits carry
+  // HuntHud/CanRun/Village/Menu and CanRun (bit 4) is set only while the weapon is sheathed.
+  rise_touch::update(p.main, p.tdb, context, manager,
+      p.main.addr(update_rva) - p.encoded(update_method));
   if (!p.pending.load(std::memory_order_relaxed))
     return;
   unsigned pending = p.pending.exchange(0);
