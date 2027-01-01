@@ -127,6 +127,8 @@ struct ComboMacro {
     uint64_t k1 = 0, k2 = 0;
     int lead = 70;
     int hold = 100;
+    int src = -1;   // control that started the swipe (for the on-pad effect)
+    int dir = 0;    // 0 up / 1 right / 2 down / 3 left
 };
 std::vector<ComboBinding> g_bindings;  // active profile (g_mu)
 unsigned char g_dir_mask[C_COUNT] = {}; // bound directions per control (g_mu)
@@ -145,6 +147,11 @@ int ctl_of_key(const char* key) {
 uint64_t key_mask(const char* key) {
     const int i = ctl_of_key(key);
     return i >= 0 ? DEFS[i].buttons : 0;
+}
+int ctl_of_buttons(uint64_t buttons) {
+    for (int i = 0; i < C_COUNT; i++)
+        if (DEFS[i].buttons == buttons) return i;
+    return C_A;
 }
 
 // ---- shared state -------------------------------------------------------------------------------------------
@@ -1059,7 +1066,7 @@ void edit_weapon_pick(int wp) {
 void draw_dir_hints(ImDrawList* dl, Geo g, unsigned mask) {
     for (int d = 0; d < 4; d++) {
         if (!(mask & (1u << d))) continue;
-        const float a = (d * 45.f - 90.f) * PI / 180.f;
+        const float a = (d * 90.f - 90.f) * PI / 180.f;
         const float cx = g.c.x + std::cos(a) * g.r * 1.16f;
         const float cy = g.c.y + std::sin(a) * g.r * 1.16f;
         const float s = g.r * 0.11f;
@@ -1067,6 +1074,59 @@ void draw_dir_hints(ImDrawList* dl, Geo g, unsigned mask) {
         dl->AddTriangleFilled(ImVec2(cx + std::cos(a) * s * 1.2f, cy + std::sin(a) * s * 1.2f),
                               ImVec2(cx + nx * s, cy + ny * s), ImVec2(cx - nx * s, cy - ny * s),
                               fade(GOLD, .85f));
+    }
+}
+
+const char* dir_arrow(int d) {
+    static const char* const arrows[4] = {"\u2191", "\u2192", "\u2193", "\u2190"};
+    return d >= 0 && d < 4 ? arrows[d] : "+";
+}
+
+// Animated 4-direction hint: while a finger holds a swipe-bound control, its bound arrows march outward
+// (XTH-style affordance) so the player sees where a swipe will register.
+void draw_swipe_anim(ImDrawList* dl, Geo g, int ctl, long now) {
+    unsigned mask = g_dir_mask[ctl];
+    if (!mask || g_pad.editing) return;
+    const float phase = (now % 1100) / 1100.f;
+    for (int d = 0; d < 4; d++) {
+        if (!(mask & (1u << d))) continue;
+        const float a = (d * 90.f - 90.f) * PI / 180.f;
+        const float t = std::fmod(phase + d * 0.25f, 1.f);
+        const float dist = g.r * (1.16f + 0.22f * t);
+        const float alpha = .9f * (1.f - t);
+        const float cx = g.c.x + std::cos(a) * dist;
+        const float cy = g.c.y + std::sin(a) * dist;
+        const float s = g.r * 0.12f;
+        const float nx = -std::sin(a), ny = std::cos(a);
+        dl->AddTriangleFilled(ImVec2(cx + std::cos(a) * s * 1.2f, cy + std::sin(a) * s * 1.2f),
+                              ImVec2(cx + nx * s, cy + ny * s), ImVec2(cx - nx * s, cy - ny * s),
+                              fade(IM_COL32(86, 224, 255, 255), alpha));
+    }
+}
+
+// A fired swipe combo: expanding ring on the origin control + "K1+K2 ↑" text for its lifetime.
+void draw_combo_effect(ImDrawList* dl, float w, float h, long now) {
+    std::lock_guard ml(g_macro_mu);
+    ImFont* font = font_or_null();
+    for (const ComboMacro& m : g_macros) {
+        if (m.src < 0 || m.src >= C_COUNT) continue;
+        const long dt = now - m.start;
+        const int life = std::max(m.lead + m.hold, 1);
+        const float t = std::clamp(dt / static_cast<float>(life), 0.f, 1.f);
+        const Geo g = place(g_pad.layout, m.src, w, h);
+        dl->AddCircle(g.c, g.r * (1.1f + 0.5f * t), fade(GLOW, .85f * (1.f - t)), 40,
+                      std::max(2.f, g.r * .09f * (1.f - t)));
+        if (!font) continue;
+        char label[96];
+        const char* n1 = m.k1 ? DEFS[ctl_of_buttons(m.k1)].letter : "";
+        const char* n2 = m.k2 ? DEFS[ctl_of_buttons(m.k2)].letter : "";
+        if (m.k1 && m.k2) snprintf(label, sizeof label, "%s+%s %s", n1, n2, dir_arrow(m.dir));
+        else snprintf(label, sizeof label, "%s %s", (m.k1 ? n1 : n2), dir_arrow(m.dir));
+        const float fs = std::max(12.f, g.r * .55f);
+        const ImVec2 ts = font->CalcTextSizeA(fs, FLT_MAX, 0, label);
+        const float ty = g.c.y - g.r - h * (.012f + .035f * t);
+        dl->AddText(font, fs, ImVec2(g.c.x - ts.x * .5f, ty),
+                    fade(IM_COL32(86, 224, 255, 255), 1.f - t * .6f), label);
     }
 }
 
@@ -1392,7 +1452,9 @@ bool finger(int32_t id, float x, float y, int state) {
                             m.k1 = hit->k1;
                             m.k2 = hit->k2;
                             m.lead = hit->lead;
-                            m.hold = hit->hold;
+                                m.hold = hit->hold;
+                                m.src = f->ctl;
+                                m.dir = dir;
                             g_macros.push_back(m);
                         }
                     }
