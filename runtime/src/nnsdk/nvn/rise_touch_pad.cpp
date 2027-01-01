@@ -718,6 +718,7 @@ struct Finger {
     bool moved = false;
     bool gesture_done = false; // swipe-combo gesture already resolved for this finger
     bool suppress = false;     // the base control's bits are dropped (a swipe combo took over)
+    uint64_t slide_buttons = 0; // XTH 超范围划动组合键: buttons picked up by sliding onto other controls
     // XTH-style button drag (latest MHGU-Xth 0.2.9 touch.cpp): holding a button and dragging turns the
     // camera while the button stays pressed. The drag is an angle gesture: the right-stick deflection is
     // derived from the movement speed and fades out in pump() when the thumb stops.
@@ -933,7 +934,7 @@ void recompute_locked() {
         // ZL lead combo (touch_wire): the A/X/B controls drive the timed ZL pulse in pump() instead of their bit.
         if (g_cfg.wire.load() && g_dir_mask[f.ctl] == 0 &&
             (f.ctl == C_A || f.ctl == C_X || f.ctl == C_DODGE)) continue;
-        bits |= ctl_buttons(f.ctl, f.part);
+        bits |= ctl_buttons(f.ctl, f.part) | f.slide_buttons;  // slide combo stays held with the origin
         if (f.ctl == C_LSTICK || f.ctl == C_RSTICK) {
             float ax = 0, ay = 0;
             const Geo g = place(l, f.ctl, g_w, g_h);
@@ -1320,6 +1321,26 @@ bool finger(int32_t id, float x, float y, int state) {
             const float dist = std::sqrt(dx * dx + dy * dy);
             const bool bound = g_dir_mask[f->ctl] != 0;
             const int drag_mode = g_cfg.button_drag.load();
+            // ---- XTH RadiusCombo (default 超范围划动组合键): 按住一个键, 手指滑过范围移到另一个屏上按键 -> 组合键 ----
+            // MHGU-Xth's adaptive slide combo: while the finger is down, sliding onto another control adds
+            // its buttons to the held combination (hold X and slide onto A -> X+A). The finger's own control
+            // stays pressed; the combo follows the finger until it lifts. Buttons that must not start a
+            // gesture (gear / d-pad / sticks / Y-sheathe) keep their plain behaviour, as in XTH.
+            if (drag_mode == 0 && DEFS[f->ctl].buttons != 0 && f->ctl != C_SHEATHE) {
+                int tpart = 0;
+                const int target = hit(g_pad.layout, px, py, w, h, &tpart, false);
+                if (target >= 0 && target != f->ctl && target != C_SETTINGS && target != C_DPAD &&
+                    target != C_LSTICK && target != C_RSTICK && DEFS[target].buttons != 0) {
+                    const uint64_t add = ctl_buttons(target, tpart);
+                    if (add != 0 && (f->slide_buttons | add) != f->slide_buttons) {
+                        f->slide_buttons |= add;
+                        g_vibrate_request.store(1);
+                    }
+                    f->gesture_done = true;  // a slide-combo finger never also starts an 8-way swipe macro
+                    recompute_locked();
+                    return true;
+                }
+            }
             // 0 超范围划动组合键: combo first, past the window = camera; 1 按住拖动转镜头: camera only;
             // 2 关闭: combos only, a button drag never turns the camera (XTH 按键划动 ButtonCamera).
             // XTH RadiusCombo (default 超范围划动组合键): dragging a button triggers ONLY its bound swipe
