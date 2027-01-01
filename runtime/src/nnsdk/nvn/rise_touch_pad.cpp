@@ -91,25 +91,25 @@ struct Def {
 // MHGU-XX's places, with MHRise's control set: the stick bottom-left, the right thumb's arc of A/X/B, guard and
 // triggers around it, the menus in a column at the left edge.
 const Def DEFS[C_COUNT] = {
-    // Classic MHGU-XX / MHGU-Xth default places (also what the MHRise port originally shipped): big stick
-    // bottom-left, A/X/Y attack cluster upper-right, B in the corner, shoulders on the top-right arc, menus
-    // down the left edge, D-pad above the stick. Restored from unified74's experimental fan.
+    // MHGU-Xth's universal-layout defaults (runtime/touch.cpp DEFS + config.c defaults), mapped to MHRise's
+    // control set. Default visible: attacks, dodge, guard, sheathe, +, D-pad, stick, settings; ZL/ZR/L/L3/R3/-/
+    // right stick are hidden by default, exactly like [Touch] Show* in XTH.
     {"stick", "Left stick", I_STICK, "", 0, false, .155f, .30f, .155f},
-    {"a", "Attack  A", I_ATTACK, "A", NA, true, .094f, .602f, .062f},
-    {"x", "Attack  X", I_ATTACK, "X", NX, true, .154f, .742f, .062f},
-    {"dodge", "Dodge  B", I_DODGE, "B", NB, true, .10f, .12f, .056f},
-    {"guard", "Guard  R", I_SHIELD, "R", NR, true, .505f, .095f, .058f},
+    {"a", "Heavy attack  A", I_ATTACK, "A", NA, true, .160f, .33f, .078f},
+    {"x", "Light attack  X", I_ATTACK, "X", NX, true, .340f, .17f, .078f},
+    {"dodge", "Dodge  B", I_DODGE, "B", NB, true, .100f, .12f, .056f},
+    {"guard", "Aim  R", I_SHIELD, "R", NR, true, .505f, .095f, .058f},
     {"zr", "Special  ZR", I_BURST, "ZR", NZR, true, .075f, .68f, .045f},
-    {"zl", "Target  ZL", I_TARGET, "ZL", NZL, true, .19f, .70f, .045f},
-    {"l", "Camera  L", I_CAMERA, "L", NL, true, .31f, .64f, .045f},
+    {"zl", "Target  ZL", I_TARGET, "ZL", NZL, true, .190f, .70f, .045f},
+    {"l", "Camera  L", I_CAMERA, "L", NL, true, .310f, .64f, .045f},
     {"menu", "Menu  +", I_MENU, "+", NPLUS, false, .065f, .55f, .046f},
     {"map", "Left stick click", I_MAP, "L3", NLSTICK, false, .065f, .43f, .046f},
     {"settings", "Settings", I_GEAR, "SET", 0, false, .065f, .67f, .040f},
-    {"sheathe", "Y", I_SHEATHE, "Y", NY, true, .214f, .602f, .062f},
-    {"camup", "Camera up  R3", I_CAMERA, "R3", NRSTICK, true, .44f, .60f, .042f},
+    {"sheathe", "Sheathe  Y", I_SHEATHE, "Y", NY, true, .440f, .44f, .046f},
+    {"camup", "Right stick click", I_CAMERA, "R3", NRSTICK, true, .075f, .56f, .045f},
     {"rstick", "Right stick", I_STICK, "", 0, true, .155f, .62f, .120f},
-    {"dpad", "D-pad", I_MAP, "", 0, false, .155f, .62f, .100f},
-    {"minus", "Minus  -", I_MENU, "-", NMINUS, false, .065f, .24f, .040f},
+    {"dpad", "D-pad", I_MAP, "", 0, false, .330f, .60f, .105f},
+    {"minus", "Minus  -", I_MENU, "-", NMINUS, false, .180f, .67f, .046f},
     // No macro/combo keys: MHGU's charge-blade X+A is not an MHRise input, and four unexplained buttons on the
     // pad only confuse. Multi-button presses stay possible via the editor's codes field later if ever needed.
 };
@@ -215,7 +215,14 @@ Layout defaults() {
     }
     // The gear is this layer's settings entry now (the ArkUI hotzone was removed): tap = shell settings,
     // long press = this layout editor. Drawn with a letter badge; the drawn gear glyph comes later.
-    // The right stick is off by default (camera is the drag-anywhere gesture); enable it in the editor if wanted.
+    // [Touch] Show* defaults from MHGU-Xth: only attacks, dodge, guard, sheathe, +, D-pad, stick and the
+    // settings gear are on; ZL / ZR / L / L3 / R3 / minus and the right stick are off until enabled in the editor.
+    l.shown[C_ZR] = false;
+    l.shown[C_ZL] = false;
+    l.shown[C_L] = false;
+    l.shown[C_MAP] = false;
+    l.shown[C_CAMUP] = false;
+    l.shown[C_HMINUS] = false;
     l.shown[C_RSTICK] = false;
     return l;
 }
