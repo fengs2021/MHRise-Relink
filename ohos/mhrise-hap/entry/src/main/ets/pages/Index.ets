@@ -6762,6 +6762,7 @@ struct Index {
   private itemBarMask: number = 0;
   private itemBarSending: boolean = false;
   private itemBarTimer: number = -1;
+  private itemBarTapUseAfter: boolean = false;   // 点按槽位：走完选格步进后自动使用
   private itemBarBoundsCache: number[] = [];
   private itemBarBoundsAt: number = 0;
   private sceneActive: number = -1;   // scene_layout：0 村庄 1 任务 -1 未知
@@ -6862,6 +6863,24 @@ struct Index {
       && y >= top + b[1] / b[5] * pictureH - pad && y <= top + b[3] / b[5] * pictureH + pad;
   }
 
+  // 6-slot touch selection: the item bar's window-space rect (same aspect mapping as itemBarHits).
+  private itemBarWindowBox(): number[] {
+    if (this.surfW <= 0 || this.surfH <= 0) return [];
+    const b: number[] = this.itemBarBounds();
+    if (b.length !== 6 || b[2] <= b[0] || b[3] <= b[1] || b[4] <= 0 || b[5] <= 0) return [];
+    let aspect: number = 16 / 9;
+    if (this.currentValue('aspect_4_3') === '1') aspect = 4 / 3;
+    else if (this.currentValue('aspect_16_10') === '1') aspect = 16 / 10;
+    else if (this.currentValue('aspect_21_9') === '1') aspect = 21 / 9;
+    else if (this.currentValue('aspect_stretch') === '1') aspect = this.surfW / this.surfH;
+    const pictureW: number = Math.min(this.surfW, this.surfH * aspect);
+    const pictureH: number = pictureW / aspect;
+    const left: number = (this.surfW - pictureW) * 0.5;
+    const top: number = (this.surfH - pictureH) * 0.5;
+    return [left + b[0] / b[4] * pictureW, top + b[1] / b[5] * pictureH,
+            left + b[2] / b[4] * pictureW, top + b[3] / b[5] * pictureH];
+  }
+
   private itemBarDown(id: number, x: number, y: number): boolean {
     if (this.itemBarTouch !== null) return false;
     const stepDist: number = Math.max(this.surfH * 0.07, 22);
@@ -6915,6 +6934,12 @@ struct Index {
         this.itemBarTimer = setTimeout(() => { this.itemBarTimer = -1; this.itemBarSchedule(); }, 45);
       } else if (!dpad) {
         this.release(NPAD_L);
+        if (this.itemBarTapUseAfter) {  // 6-slot tap-select: use the newly selected item
+          this.itemBarTapUseAfter = false;
+          this.pressQuiet(NPAD_Y);
+          if (this.itemBarTimer >= 0) clearTimeout(this.itemBarTimer);
+          this.itemBarTimer = setTimeout(() => { this.release(NPAD_Y); this.itemBarTimer = -1; }, 90);
+        }
       }
     }, 75);
   }
@@ -6932,9 +6957,28 @@ struct Index {
       }
     }
     if (tap && this.itemBarTapUse) {
-      this.pressQuiet(NPAD_Y);
-      if (this.itemBarTimer >= 0) clearTimeout(this.itemBarTimer);
-      this.itemBarTimer = setTimeout(() => { this.release(NPAD_Y); this.itemBarTimer = -1; }, 90);
+      // XTH-style 6-slot bar: tapping a slot cycles the bar to that slot (offset from the centred
+      // selection), then uses the item. Slot width = bar width / 6; max 3 steps either way.
+      const box: number[] = this.itemBarWindowBox();
+      let steps: number = 0;
+      if (box.length === 4) {
+        const slotW: number = (box[2] - box[0]) / 6;
+        if (slotW > 0) {
+          const centre: number = (box[0] + box[2]) / 2;
+          steps = Math.round((x - centre) / slotW);
+          steps = Math.max(-3, Math.min(3, steps));
+        }
+      }
+      if (steps === 0) {
+        this.pressQuiet(NPAD_Y);
+        if (this.itemBarTimer >= 0) clearTimeout(this.itemBarTimer);
+        this.itemBarTimer = setTimeout(() => { this.release(NPAD_Y); this.itemBarTimer = -1; }, 90);
+      } else {
+        this.itemBarTapUseAfter = true;
+        const dir: number = steps > 0 ? 1 : -1;
+        for (let i = 0; i < Math.abs(steps); i++) this.itemBarPending.push(dir);
+        this.itemBarSchedule();
+      }
     }
   }
 
