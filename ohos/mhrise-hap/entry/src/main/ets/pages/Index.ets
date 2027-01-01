@@ -216,6 +216,7 @@ const ALL_FLAGS: FlagDef[] = [
   { key: 'no_audio', help: '把游戏自身音频流音量置 0（只影响本应用，不动系统音量），用于夜间/测试。立即生效。', label: '静音游戏音频', section: 4, group: '', inverted: false },
   { key: 'verbose_log', help: '将每次绘制的状态、纹理等写入 log.txt，会降低性能。仅建议在收集报告时开启。', label: '详细日志', section: 4, group: '', inverted: false },
   { key: 'perf_stats', help: '每 10 秒将 CPU 耗时分布写入日志，开启后游玩一分钟再保存报告即可。', label: '性能统计', section: 4, group: '', inverted: false },
+  { key: 'no_pipeline_skip', help: '忽略 pipeline_skip.txt 里的“驱动崩溃保护名单”，重新编译被跳过的管线。名单里的 8 个管线目前被永久跳过，对应材质（如随从/武器）会一直不加载；开启后重试，若驱动真崩溃会重新记入名单。', label: '重试被跳过的管线', section: 4, group: '', inverted: false },
   { key: 'breadcrumbs', help: '', label: 'GPU 执行标记', section: 4, group: '', inverted: false },
   { key: 'keep_dead_functions', help: '在交给驱动前移除未调用的着色器代码。部分高通驱动曾因这些代码拒绝角色管线，导致角色变黑。', label: '移除未使用的着色器函数', section: 4, group: '', inverted: true },
   { key: 'no_spirv_opt_brx', help: '优化包含 switch（BRX）的着色器，解决部分驱动的编译问题。', label: '对含 switch 的着色器运行 spirv-opt', section: 4, group: '', inverted: true },
@@ -5201,7 +5202,7 @@ struct Index {
 
               this.SecTitle('日志')
               ForEach(this.flagItems, (f: FlagItem) => {
-                if (f.key === 'verbose_log' || f.key === 'breadcrumbs') { this.FlagRow(f) }
+                if (f.key === 'verbose_log' || f.key === 'breadcrumbs' || f.key === 'no_pipeline_skip') { this.FlagRow(f) }
               }, (f: FlagItem) => f.key + (f.on ? '1' : '0'))
               this.ActionRow('分析一帧 GPU 耗时', '执行',
                 '将一帧各渲染阶段耗时写入日志。请在性能差的位置使用。',
