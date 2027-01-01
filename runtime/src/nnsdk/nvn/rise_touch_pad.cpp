@@ -726,6 +726,7 @@ struct Finger {
     bool float_stick = false;  // floating left stick spawned by this finger
     float fcx = 0, fcy = 0;    // its centre (canvas px)
     float sx = 0, sy = 0;      // down position, for the tap / stick-tap test
+    float px = 0, py = 0;      // current position (canvas px), for the XTH range pointer
     bool moved = false;
     bool gesture_done = false; // swipe-combo gesture already resolved for this finger
     bool suppress = false;     // the base control's bits are dropped (a swipe combo took over)
@@ -1099,64 +1100,89 @@ ImU32 combo_dir_color(int d) {
     return cols[d & 7];
 }
 
-// While a swipe-bound control is held, every bound direction plays a looping animation and a filled
-// 45-degree sector wedge shows the swipe's catch area: swipe anywhere inside the wedge = that combo.
+// XTH's range481_gradient: soft gradient annulus (70%..100% of the radius) + one crisp circle.
+void draw_range_gradient(ImDrawList* dl, ImVec2 c, float radius, bool selected, float width) {
+    if (radius <= 0) return;
+    constexpr int sectors = 96, rings = 20;
+    const ImVec2 uv = ImGui::GetFontTexUvWhitePixel();
+    const unsigned base = dl->_VtxCurrentIdx;
+    dl->PrimReserve(rings * sectors * 6, (rings + 1) * sectors);
+    for (int ring = 0; ring <= rings; ring++) {
+        const float t = float(ring) / rings;
+        const float distance = .70f + .30f * t;
+        const float strength = t * t * (3.f - 2.f * t);
+        const int alpha = int((selected ? 1.f : .65f) * strength * 96.f);
+        const ImU32 col = IM_COL32(int(208 - 122 * strength), int(246 - 22 * strength), 255, alpha);
+        for (int j = 0; j < sectors; j++) {
+            const float a = 6.28318530718f * j / sectors;
+            dl->PrimWriteVtx(ImVec2(c.x + cosf(a) * radius * distance, c.y + sinf(a) * radius * distance), uv, col);
+        }
+    }
+    for (int ring = 0; ring < rings; ring++)
+        for (int j = 0; j < sectors; j++) {
+            const unsigned a = base + ring * sectors + j, b = base + ring * sectors + (j + 1) % sectors;
+            const unsigned d = a + sectors, e = b + sectors;
+            dl->PrimWriteIdx(a); dl->PrimWriteIdx(b); dl->PrimWriteIdx(d);
+            dl->PrimWriteIdx(b); dl->PrimWriteIdx(e); dl->PrimWriteIdx(d);
+        }
+    dl->AddCircle(c, radius, IM_COL32(86, 224, 255, selected ? 235 : 150), 96, width);
+}
+
+// Holding a swipe-bound control: XTH draws the gradient range ring, plus a gold circle at the finger's
+// current distance (the radial gauge), so the player sees how far out the swipe has gone.
 void draw_swipe_anim(ImDrawList* dl, Geo g, int ctl, long now) {
     unsigned mask = g_dir_mask[ctl];
     if (!mask || g_pad.editing) return;
     const float reach = std::max(g.r * 1.15f, g_h_ref() * (SWIPE_THRESHOLD_VP / 352.f));
+    const float line = std::max(1.5f, g_h_ref() * .004f);
+    if (g_cfg.combo_ring.load()) draw_range_gradient(dl, g.c, reach, true, line);
+    // subtle 45-degree sector fills so each bound direction is visible (direction colour, low alpha)
     for (int d = 0; d < 8; d++) {
         if (!(mask & (1u << d))) continue;
-        const ImU32 col = combo_dir_color(d);
-        const float a0 = (d * 45.f - 90.f - 22.5f) * PI / 180.f;
-        const float a1 = a0 + 45.f * PI / 180.f;
-        // catch-area wedge (breathes gently so it reads as alive but stays subtle behind the motion)
-        const float breathe = 0.5f + 0.5f * std::sin((now % 900) / 900.f * 2.f * PI + d);
+        const float a0 = (d * 45.f - 90.f - 22.5f) * PI / 180.f, a1 = a0 + 45.f * PI / 180.f;
+        const float breathe = .5f + .5f * std::sin((now % 900) / 900.f * 2.f * PI + d);
         dl->PathClear();
         dl->PathLineTo(g.c);
         for (int k = 0; k <= 8; k++) {
             const float ang = a0 + (a1 - a0) * k / 8.f;
             dl->PathLineTo(ImVec2(g.c.x + std::cos(ang) * reach, g.c.y + std::sin(ang) * reach));
         }
-        dl->PathFillConvex(fade(col, 0.10f + 0.05f * breathe));
-        const float nx = -std::sin(a0 + 22.5f * PI / 180.f), ny = std::cos(a0 + 22.5f * PI / 180.f);
-        const float amid = a0 + 22.5f * PI / 180.f;
-        if (d == 0) {  // up: chevrons marching outward
-            for (int k = 0; k < 3; k++) {
-                const float t = std::fmod((now / 1000.f) * .7f + k * .33f, 1.f);
-                const float dist = reach * (0.35f + 0.65f * t);
-                const float cx = g.c.x + std::cos(amid) * dist, cy = g.c.y + std::sin(amid) * dist;
-                const float sz = g.r * 0.16f;
-                dl->AddTriangleFilled(ImVec2(cx + std::cos(amid) * sz * 1.2f, cy + std::sin(amid) * sz * 1.2f),
-                                      ImVec2(cx + nx * sz, cy + ny * sz), ImVec2(cx - nx * sz, cy - ny * sz),
-                                      fade(col, 1.f - t * .8f));
+        dl->PathFillConvex(fade(combo_dir_color(d), .06f + .04f * breathe));
+    }
+    // gold pointer at the finger's current radius (clamped to the range)
+    for (const Finger& f : g_fingers) {
+        if (f.id < 0 || f.ctl != ctl) continue;
+        const float d = std::hypot(f.px - g.c.x, f.py - g.c.y);
+        if (d > g.r * 1.02f)
+            dl->AddCircle(g.c, std::min(d, reach), IM_COL32(245, 190, 80, 235), 64, line * 1.4f);
+    }
+}
+
+// XTH drawArc543: cyan gradient fan (bright at the outer rim, fading inward) that sweeps out over 150 ms
+// after a swipe fires and is gone by 300 ms.
+void draw_arc_fan(ImDrawList* dl, ImVec2 c, float radius, int dir, float fraction, float fade01) {
+    if (fraction <= 0 || fade01 <= 0 || radius <= 0) return;
+    const float mid = (dir * 45.f - 90.f) * PI / 180.f;
+    const float half = 22.5f * PI / 180.f;
+    const float start = mid - half;
+    const float end = start + 2.f * half * std::clamp(fraction, 0.f, 1.f);
+    constexpr int rings = 16, segments = 24;
+    static const int alphaRef[17] = {244, 210, 180, 152, 128, 106, 86, 70, 55, 43, 33, 25, 18, 12, 8, 4, 0};
+    const ImVec2 uv = ImGui::GetFontTexUvWhitePixel();
+    const unsigned base = dl->_VtxCurrentIdx;
+    dl->PrimReserve(rings * segments * 6, (rings + 1) * (segments + 1));
+    for (int k = 0; k <= segments; k++) {
+        const float angle = start + (end - start) * k / segments;
+        const float dx = std::cos(angle) * radius, dy = std::sin(angle) * radius;
+        for (int i = 0; i <= rings; i++) {
+            const float ratio = 1.f - .435f * i / rings;
+            const int alpha = int(alphaRef[i] * fade01);
+            dl->PrimWriteVtx(ImVec2(c.x + dx * ratio, c.y + dy * ratio), uv, IM_COL32(86, 224, 255, alpha));
+            if (k && i) {
+                const unsigned d = base + k * (rings + 1) + i, b = d - 1, cc = d - rings - 1, a = cc - 1;
+                dl->PrimWriteIdx(a); dl->PrimWriteIdx(b); dl->PrimWriteIdx(cc);
+                dl->PrimWriteIdx(cc); dl->PrimWriteIdx(b); dl->PrimWriteIdx(d);
             }
-        } else if (d == 2) {  // right: comet dash racing outward
-            const float t = std::fmod((now / 1000.f) * 1.1f, 1.f);
-            const ImVec2 p0(g.c.x + std::cos(amid) * reach * (0.35f + 0.65f * t), g.c.y + std::sin(amid) * reach * (0.35f + 0.65f * t));
-            const ImVec2 p1(p0.x - std::cos(amid) * g.r * .40f, p0.y - std::sin(amid) * g.r * .40f);
-            dl->AddLine(p1, p0, fade(col, 1.f - t * .4f), g.r * .12f);
-            dl->AddCircleFilled(p0, g.r * .08f, fade(col, 1.f - t));
-        } else if (d == 4) {  // down: falling dots with a trail
-            for (int k = 0; k < 3; k++) {
-                const float t = std::fmod((now / 1000.f) * .8f + k * .3f, 1.f);
-                const float dist = reach * (0.35f + 0.65f * t);
-                const float cx = g.c.x + std::cos(amid) * dist, cy = g.c.y + std::sin(amid) * dist;
-                dl->AddCircleFilled(ImVec2(cx, cy), g.r * .10f, fade(col, 1.f - t * .8f));
-                const ImVec2 tail(cx - std::cos(amid) * g.r * .11f, cy - std::sin(amid) * g.r * .11f);
-                dl->AddCircleFilled(tail, g.r * .055f, fade(col, .45f * (1.f - t)));
-            }
-        } else {  // diagonals & left: bold sweeping arc segment (direction shown by where it sits)
-            const float t = std::fmod((now / 1000.f) * .9f, 1.f);
-            const float dist = reach * (0.35f + 0.65f * t);
-            const float cx = g.c.x + std::cos(amid) * dist, cy = g.c.y + std::sin(amid) * dist;
-            const float rr = g.r * .26f;
-            dl->PathClear();
-            for (int k = 0; k <= 14; k++) {
-                const float ang = amid - .55f + (1.1f * k) / 14.f;
-                dl->PathLineTo(ImVec2(cx + std::cos(ang) * rr, cy + std::sin(ang) * rr));
-            }
-            dl->PathStroke(fade(col, 1.f - t * .7f), 0, g.r * .09f);
         }
     }
 }
@@ -1171,8 +1197,13 @@ void draw_combo_effect(ImDrawList* dl, float w, float h, long now) {
         const int life = std::max(m.lead + m.hold, 1);
         const float t = std::clamp(dt / static_cast<float>(life), 0.f, 1.f);
         const Geo g = place(g_pad.layout, m.src, w, h);
-        dl->AddCircle(g.c, g.r * (1.1f + 0.5f * t), fade(combo_dir_color(m.dir & 7), .85f * (1.f - t)), 40,
-                      std::max(2.f, g.r * .09f * (1.f - t)));
+        // XTH effect: a cyan gradient fan sweeps out along the swipe direction over 150 ms, gone by 300 ms.
+        constexpr long ARC_MS = 300;
+        if (dt < ARC_MS) {
+            const float fr = std::min(1.f, dt / 150.f);
+            const float fade01 = 1.f - dt / static_cast<float>(ARC_MS);
+            draw_arc_fan(dl, g.c, std::max(g.r * 1.15f, h * (SWIPE_THRESHOLD_VP / 352.f)), m.dir & 7, fr, fade01);
+        }
         if (!font) continue;
         char label[96];
         const char* n1 = m.k1 ? DEFS[ctl_of_buttons(m.k1)].letter : "";
@@ -1423,6 +1454,8 @@ bool finger(int32_t id, float x, float y, int state) {
         f->part = part;
         f->sx = px;
         f->sy = py;
+        f->px = px;
+        f->py = py;
         f->moved = false;
         f->gesture_done = false;
         f->suppress = false;
@@ -1457,6 +1490,8 @@ bool finger(int32_t id, float x, float y, int state) {
         recompute_locked();
     } else if (state == 3) {
         if (!f || f->ctl < 0) return false;
+        f->px = px;
+        f->py = py;
         // ---- XTH-style button drag (MHGU-Xth 0.2.9): hold a button and drag turns the camera while
         // the button stays held. A short flick inside the combo window in a bound direction still plays the
         // swipe combo; an unbound direction, a control with no bindings, or a drag after the window
