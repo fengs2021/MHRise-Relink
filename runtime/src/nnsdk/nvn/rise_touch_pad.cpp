@@ -202,6 +202,7 @@ struct Geo {
 };
 
 float g_w = 0, g_h = 0;  // the last drawn extent
+float g_h_ref() { return g_h; }  // swipe reach uses the canvas height (24vp unit)
 
 Layout defaults() {
     Layout l{};
@@ -821,19 +822,17 @@ void refresh_cfg() {
                 if (pnum != g_combo_profile) continue;
                 const int si = ctl_of_key(src);
                 const uint64_t m1 = key_mask(k1), m2 = key_mask(k2);
-                // 四方组合键: fold the file's 8 dir numbers onto 4 cardinals (0,1->0  2,3->1  4,5->2  6,7->3)
-                const int d4 = dir < 0 ? -1 : (dir / 2 > 3 ? 3 : dir / 2);
-                if (si < 0 || d4 < 0 || d4 > 3 || (m1 == 0 && m2 == 0)) continue;
+                if (si < 0 || dir < 0 || dir > 7 || (m1 == 0 && m2 == 0)) continue;
                 ComboBinding b;
                 b.src = si;
-                b.dir = d4;
+                b.dir = dir;
                 b.k1 = m1;
                 b.k2 = m2;
                 b.lead = std::clamp(lead, 0, 500);
                 b.hold = std::clamp(hold, 20, 1000);
                 b.keep = keep != 0;
                 g_bindings.push_back(b);
-                g_dir_mask[si] |= static_cast<unsigned char>(1u << d4);
+                g_dir_mask[si] |= static_cast<unsigned char>(1u << dir);
             }
             fclose(f);
         }
@@ -1064,9 +1063,9 @@ void edit_weapon_pick(int wp) {
 // ---- public API ---------------------------------------------------------------------------------------------
 
 void draw_dir_hints(ImDrawList* dl, Geo g, unsigned mask) {
-    for (int d = 0; d < 4; d++) {
+    for (int d = 0; d < 8; d++) {
         if (!(mask & (1u << d))) continue;
-        const float a = (d * 90.f - 90.f) * PI / 180.f;
+        const float a = (d * 45.f - 90.f) * PI / 180.f;
         const float cx = g.c.x + std::cos(a) * g.r * 1.16f;
         const float cy = g.c.y + std::sin(a) * g.r * 1.16f;
         const float s = g.r * 0.11f;
@@ -1078,70 +1077,83 @@ void draw_dir_hints(ImDrawList* dl, Geo g, unsigned mask) {
 }
 
 const char* dir_arrow(int d) {
-    static const char* const arrows[4] = {"\u2191", "\u2192", "\u2193", "\u2190"};
-    return d >= 0 && d < 4 ? arrows[d] : "+";
+    static const char* const arrows[8] = {"\xE2\x86\x91", "\xE2\x86\x97", "\xE2\x86\x92", "\xE2\x86\x98", "\xE2\x86\x93", "\xE2\x86\x99", "\xE2\x86\x90", "\xE2\x86\x96"};
+    return d >= 0 && d < 8 ? arrows[d] : "+";
 }
 
-// Every swipe-combo binding gets its own colour and its own motion, so the player can tell at a glance
-// which combo each direction plays: up = cyan chevrons marching out, right = gold comet dashes racing
-// right, down = violet drops falling, left = green sweep ring segment sliding left.
+// One colour per direction (8): the fired-combo ring/label reuse it.
 ImU32 combo_dir_color(int d) {
-    static const ImU32 cols[4] = {IM_COL32(86, 224, 255, 255),   // up: cyan
-                                  IM_COL32(255, 214, 92, 255),   // right: gold
-                                  IM_COL32(196, 130, 255, 255),  // down: violet
-                                  IM_COL32(122, 226, 120, 255)}; // left: green
-    return cols[d & 3];
+    static const ImU32 cols[8] = {
+        IM_COL32(86, 224, 255, 255),   // 0 up: cyan
+        IM_COL32(120, 255, 190, 255),  // 1 up-right: mint
+        IM_COL32(255, 214, 92, 255),   // 2 right: gold
+        IM_COL32(255, 150, 80, 255),   // 3 down-right: orange
+        IM_COL32(196, 130, 255, 255),  // 4 down: violet
+        IM_COL32(255, 110, 160, 255),  // 5 down-left: pink
+        IM_COL32(122, 226, 120, 255),  // 6 left: green
+        IM_COL32(130, 170, 255, 255),  // 7 up-left: blue
+    };
+    return cols[d & 7];
 }
 
-// Animated 4-direction hint: while a finger holds a swipe-bound control, every bound direction plays its
-// own looping motion so the player sees which swipe fires which combo.
+// While a swipe-bound control is held, every bound direction plays a looping animation and a filled
+// 45-degree sector wedge shows the swipe's catch area: swipe anywhere inside the wedge = that combo.
 void draw_swipe_anim(ImDrawList* dl, Geo g, int ctl, long now) {
     unsigned mask = g_dir_mask[ctl];
     if (!mask || g_pad.editing) return;
-    for (int d = 0; d < 4; d++) {
+    const float reach = std::max(g.r * 1.15f, g_h_ref() * (SWIPE_THRESHOLD_VP / 352.f));
+    for (int d = 0; d < 8; d++) {
         if (!(mask & (1u << d))) continue;
-        const float a = (d * 90.f - 90.f) * PI / 180.f;
         const ImU32 col = combo_dir_color(d);
-        const float nx = -std::sin(a), ny = std::cos(a);
-        if (d == 0) {  // up: three big chevrons marching outward
+        const float a0 = (d * 45.f - 90.f - 22.5f) * PI / 180.f;
+        const float a1 = a0 + 45.f * PI / 180.f;
+        // catch-area wedge (breathes gently so it reads as alive but stays subtle behind the motion)
+        const float breathe = 0.5f + 0.5f * std::sin((now % 900) / 900.f * 2.f * PI + d);
+        dl->PathClear();
+        dl->PathLineTo(g.c);
+        for (int k = 0; k <= 8; k++) {
+            const float ang = a0 + (a1 - a0) * k / 8.f;
+            dl->PathLineTo(ImVec2(g.c.x + std::cos(ang) * reach, g.c.y + std::sin(ang) * reach));
+        }
+        dl->PathFillConvex(fade(col, 0.10f + 0.05f * breathe));
+        const float nx = -std::sin(a0 + 22.5f * PI / 180.f), ny = std::cos(a0 + 22.5f * PI / 180.f);
+        const float amid = a0 + 22.5f * PI / 180.f;
+        if (d == 0) {  // up: chevrons marching outward
             for (int k = 0; k < 3; k++) {
                 const float t = std::fmod((now / 1000.f) * .7f + k * .33f, 1.f);
-                const float dist = g.r * (1.18f + 0.55f * t);
-                const float alpha = 1.f * (1.f - t) + .15f;
-                const float cx = g.c.x + std::cos(a) * dist, cy = g.c.y + std::sin(a) * dist;
-                const float s = g.r * 0.20f;
-                dl->AddTriangleFilled(ImVec2(cx + std::cos(a) * s * 1.2f, cy + std::sin(a) * s * 1.2f),
-                                      ImVec2(cx + nx * s, cy + ny * s), ImVec2(cx - nx * s, cy - ny * s),
-                                      fade(col, alpha));
+                const float dist = reach * (0.35f + 0.65f * t);
+                const float cx = g.c.x + std::cos(amid) * dist, cy = g.c.y + std::sin(amid) * dist;
+                const float sz = g.r * 0.16f;
+                dl->AddTriangleFilled(ImVec2(cx + std::cos(amid) * sz * 1.2f, cy + std::sin(amid) * sz * 1.2f),
+                                      ImVec2(cx + nx * sz, cy + ny * sz), ImVec2(cx - nx * sz, cy - ny * sz),
+                                      fade(col, 1.f - t * .8f));
             }
-        } else if (d == 1) {  // right: comet dash racing outward
+        } else if (d == 2) {  // right: comet dash racing outward
             const float t = std::fmod((now / 1000.f) * 1.1f, 1.f);
-            const ImVec2 p0(g.c.x + std::cos(a) * g.r * (1.18f + 0.75f * t), g.c.y + std::sin(a) * g.r * (1.18f + 0.75f * t));
-            const ImVec2 p1(p0.x - std::cos(a) * g.r * .45f, p0.y - std::sin(a) * g.r * .45f);
-            dl->AddLine(p1, p0, fade(col, 1.f - t * .4f), g.r * .13f);
-            dl->AddCircleFilled(p0, g.r * .09f, fade(col, 1.f - t));
-        } else if (d == 2) {  // down: big falling dots with a trail
+            const ImVec2 p0(g.c.x + std::cos(amid) * reach * (0.35f + 0.65f * t), g.c.y + std::sin(amid) * reach * (0.35f + 0.65f * t));
+            const ImVec2 p1(p0.x - std::cos(amid) * g.r * .40f, p0.y - std::sin(amid) * g.r * .40f);
+            dl->AddLine(p1, p0, fade(col, 1.f - t * .4f), g.r * .12f);
+            dl->AddCircleFilled(p0, g.r * .08f, fade(col, 1.f - t));
+        } else if (d == 4) {  // down: falling dots with a trail
             for (int k = 0; k < 3; k++) {
                 const float t = std::fmod((now / 1000.f) * .8f + k * .3f, 1.f);
-                const float dist = g.r * (1.18f + 0.55f * t);
-                const float cx = g.c.x + std::cos(a) * dist, cy = g.c.y + std::sin(a) * dist;
-                dl->AddCircleFilled(ImVec2(cx, cy), g.r * .11f, fade(col, 1.f - t * .8f));
-                const ImVec2 tail(cx - std::cos(a) * g.r * .12f, cy - std::sin(a) * g.r * .12f);
-                dl->AddCircleFilled(tail, g.r * .06f, fade(col, .45f * (1.f - t)));
+                const float dist = reach * (0.35f + 0.65f * t);
+                const float cx = g.c.x + std::cos(amid) * dist, cy = g.c.y + std::sin(amid) * dist;
+                dl->AddCircleFilled(ImVec2(cx, cy), g.r * .10f, fade(col, 1.f - t * .8f));
+                const ImVec2 tail(cx - std::cos(amid) * g.r * .11f, cy - std::sin(amid) * g.r * .11f);
+                dl->AddCircleFilled(tail, g.r * .055f, fade(col, .45f * (1.f - t)));
             }
-        } else {  // left: sweeping arc sliding outward
+        } else {  // diagonals & left: bold sweeping arc segment (direction shown by where it sits)
             const float t = std::fmod((now / 1000.f) * .9f, 1.f);
-            const float dist = g.r * (1.18f + 0.55f * t);
-            {  // left: a bold arc segment sweeping outward
-                const float cx = g.c.x + std::cos(a) * dist, cy = g.c.y + std::sin(a) * dist;
-                const float rr = g.r * .30f;
-                dl->PathClear();
-                for (int k = 0; k <= 14; k++) {
-                    const float ang = a - .8f + (1.6f * k) / 14.f;
-                    dl->PathLineTo(ImVec2(cx + std::cos(ang) * rr, cy + std::sin(ang) * rr));
-                }
-                dl->PathStroke(fade(col, 1.f - t * .7f), 0, g.r * .10f);
+            const float dist = reach * (0.35f + 0.65f * t);
+            const float cx = g.c.x + std::cos(amid) * dist, cy = g.c.y + std::sin(amid) * dist;
+            const float rr = g.r * .26f;
+            dl->PathClear();
+            for (int k = 0; k <= 14; k++) {
+                const float ang = amid - .55f + (1.1f * k) / 14.f;
+                dl->PathLineTo(ImVec2(cx + std::cos(ang) * rr, cy + std::sin(ang) * rr));
             }
+            dl->PathStroke(fade(col, 1.f - t * .7f), 0, g.r * .09f);
         }
     }
 }
@@ -1156,7 +1168,7 @@ void draw_combo_effect(ImDrawList* dl, float w, float h, long now) {
         const int life = std::max(m.lead + m.hold, 1);
         const float t = std::clamp(dt / static_cast<float>(life), 0.f, 1.f);
         const Geo g = place(g_pad.layout, m.src, w, h);
-        dl->AddCircle(g.c, g.r * (1.1f + 0.5f * t), fade(combo_dir_color(m.dir), .85f * (1.f - t)), 40,
+        dl->AddCircle(g.c, g.r * (1.1f + 0.5f * t), fade(combo_dir_color(m.dir & 7), .85f * (1.f - t)), 40,
                       std::max(2.f, g.r * .09f * (1.f - t)));
         if (!font) continue;
         char label[96];
@@ -1168,7 +1180,7 @@ void draw_combo_effect(ImDrawList* dl, float w, float h, long now) {
         const ImVec2 ts = font->CalcTextSizeA(fs, FLT_MAX, 0, label);
         const float ty = g.c.y - g.r - h * (.012f + .035f * t);
         dl->AddText(font, fs, ImVec2(g.c.x - ts.x * .5f, ty),
-                    fade(combo_dir_color(m.dir), 1.f - t * .6f), label);
+                    fade(combo_dir_color(m.dir & 7), 1.f - t * .6f), label);
     }
 }
 
@@ -1491,9 +1503,8 @@ bool finger(int32_t id, float x, float y, int state) {
                 dist >= h * (SWIPE_THRESHOLD_VP / 352.f)) {
                 f->gesture_done = true;
                 const float ang = std::atan2(dy, dx) * 180.f / PI;
-                // 四方组合键: 4 directions only (up / right / down / left), 90-degree sectors.
-                int dir = static_cast<int>(std::floor((ang + 135.f) / 90.f));
-                dir = ((dir % 4) + 4) % 4;
+                int dir = static_cast<int>(std::lround((ang + 90.f) / 45.f));
+                dir = ((dir % 8) + 8) % 8;
                 const ComboBinding* hit = nullptr;
                 for (const ComboBinding& b : g_bindings)
                     if (b.src == f->ctl && b.dir == dir) { hit = &b; break; }
