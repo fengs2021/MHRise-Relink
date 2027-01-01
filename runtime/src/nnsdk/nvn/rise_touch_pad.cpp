@@ -1082,25 +1082,64 @@ const char* dir_arrow(int d) {
     return d >= 0 && d < 4 ? arrows[d] : "+";
 }
 
-// Animated 4-direction hint: while a finger holds a swipe-bound control, its bound arrows march outward
-// (XTH-style affordance) so the player sees where a swipe will register.
+// Every swipe-combo binding gets its own colour and its own motion, so the player can tell at a glance
+// which combo each direction plays: up = cyan chevrons marching out, right = gold comet dashes racing
+// right, down = violet drops falling, left = green sweep ring segment sliding left.
+ImU32 combo_dir_color(int d) {
+    static const ImU32 cols[4] = {IM_COL32(86, 224, 255, 255),   // up: cyan
+                                  IM_COL32(255, 214, 92, 255),   // right: gold
+                                  IM_COL32(196, 130, 255, 255),  // down: violet
+                                  IM_COL32(122, 226, 120, 255)}; // left: green
+    return cols[d & 3];
+}
+
+// Animated 4-direction hint: while a finger holds a swipe-bound control, every bound direction plays its
+// own looping motion so the player sees which swipe fires which combo.
 void draw_swipe_anim(ImDrawList* dl, Geo g, int ctl, long now) {
     unsigned mask = g_dir_mask[ctl];
     if (!mask || g_pad.editing) return;
-    const float phase = (now % 1100) / 1100.f;
     for (int d = 0; d < 4; d++) {
         if (!(mask & (1u << d))) continue;
         const float a = (d * 90.f - 90.f) * PI / 180.f;
-        const float t = std::fmod(phase + d * 0.25f, 1.f);
-        const float dist = g.r * (1.16f + 0.22f * t);
-        const float alpha = .9f * (1.f - t);
-        const float cx = g.c.x + std::cos(a) * dist;
-        const float cy = g.c.y + std::sin(a) * dist;
-        const float s = g.r * 0.12f;
+        const ImU32 col = combo_dir_color(d);
         const float nx = -std::sin(a), ny = std::cos(a);
-        dl->AddTriangleFilled(ImVec2(cx + std::cos(a) * s * 1.2f, cy + std::sin(a) * s * 1.2f),
-                              ImVec2(cx + nx * s, cy + ny * s), ImVec2(cx - nx * s, cy - ny * s),
-                              fade(IM_COL32(86, 224, 255, 255), alpha));
+        if (d == 0) {  // up: three chevrons marching outward
+            for (int k = 0; k < 3; k++) {
+                const float t = std::fmod((now / 1000.f) * .7f + k * .33f, 1.f);
+                const float dist = g.r * (1.16f + 0.30f * t);
+                const float alpha = .95f * (1.f - t);
+                const float cx = g.c.x + std::cos(a) * dist, cy = g.c.y + std::sin(a) * dist;
+                const float s = g.r * 0.11f;
+                dl->AddTriangleFilled(ImVec2(cx + std::cos(a) * s * 1.2f, cy + std::sin(a) * s * 1.2f),
+                                      ImVec2(cx + nx * s, cy + ny * s), ImVec2(cx - nx * s, cy - ny * s),
+                                      fade(col, alpha));
+            }
+        } else if (d == 1) {  // right: comet dash racing outward
+            const float t = std::fmod((now / 1000.f) * 1.1f, 1.f);
+            const ImVec2 p0(g.c.x + std::cos(a) * g.r * (1.16f + 0.55f * t), g.c.y + std::sin(a) * g.r * (1.16f + 0.55f * t));
+            const ImVec2 p1(p0.x - std::cos(a) * g.r * .28f, p0.y - std::sin(a) * g.r * .28f);
+            dl->AddLine(p1, p0, fade(col, .95f * (1.f - t * .5f)), g.r * .07f);
+        } else if (d == 2) {  // down: falling dots
+            for (int k = 0; k < 3; k++) {
+                const float t = std::fmod((now / 1000.f) * .8f + k * .3f, 1.f);
+                const float dist = g.r * (1.16f + 0.30f * t);
+                const float cx = g.c.x + std::cos(a) * dist, cy = g.c.y + std::sin(a) * dist;
+                dl->AddCircleFilled(ImVec2(cx, cy), g.r * .06f, fade(col, .9f * (1.f - t)));
+            }
+        } else {  // left: sweeping arc sliding outward
+            const float t = std::fmod((now / 1000.f) * .9f, 1.f);
+            const float dist = g.r * (1.16f + 0.30f * t);
+            {  // left: a short arc segment drawn by hand (ImGui's AddCircle here has no arc range)
+                const float cx = g.c.x + std::cos(a) * dist, cy = g.c.y + std::sin(a) * dist;
+                const float rr = g.r * .16f;
+                dl->PathClear();
+                for (int k = 0; k <= 10; k++) {
+                    const float ang = a - .6f + (1.2f * k) / 10.f;
+                    dl->PathLineTo(ImVec2(cx + std::cos(ang) * rr, cy + std::sin(ang) * rr));
+                }
+                dl->PathStroke(fade(col, .9f * (1.f - t)), 0, g.r * .055f);
+            }
+        }
     }
 }
 
@@ -1114,7 +1153,7 @@ void draw_combo_effect(ImDrawList* dl, float w, float h, long now) {
         const int life = std::max(m.lead + m.hold, 1);
         const float t = std::clamp(dt / static_cast<float>(life), 0.f, 1.f);
         const Geo g = place(g_pad.layout, m.src, w, h);
-        dl->AddCircle(g.c, g.r * (1.1f + 0.5f * t), fade(GLOW, .85f * (1.f - t)), 40,
+        dl->AddCircle(g.c, g.r * (1.1f + 0.5f * t), fade(combo_dir_color(m.dir), .85f * (1.f - t)), 40,
                       std::max(2.f, g.r * .09f * (1.f - t)));
         if (!font) continue;
         char label[96];
@@ -1126,7 +1165,7 @@ void draw_combo_effect(ImDrawList* dl, float w, float h, long now) {
         const ImVec2 ts = font->CalcTextSizeA(fs, FLT_MAX, 0, label);
         const float ty = g.c.y - g.r - h * (.012f + .035f * t);
         dl->AddText(font, fs, ImVec2(g.c.x - ts.x * .5f, ty),
-                    fade(IM_COL32(86, 224, 255, 255), 1.f - t * .6f), label);
+                    fade(combo_dir_color(m.dir), 1.f - t * .6f), label);
     }
 }
 
