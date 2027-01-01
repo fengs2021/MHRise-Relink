@@ -894,6 +894,7 @@ struct Index {
   @State private questTouchAOn: boolean = true;     // 'controles'/module_quest_touch_a
   @State private itemBarSwipeMode: string = '0';    // 'controles'/item_bar_touch_mode 0=按住L 1=十字键
   @State private itemBarTapUse: boolean = true;     // 'controles'/item_bar_touch_tap_use
+  @State private itemBarBoxArr: number[] = [];       // 道具栏 6 格框位置（stateTick 刷新）
   @State private sceneLayoutOn: boolean = false;    // 'controles'/module_scene_layout
   @State private hudAdjustOpen: boolean = false;
   @State private activeActionBar: number = 0;              // 当前动作栏 0..20（action_bars 模块）
@@ -4276,20 +4277,20 @@ struct Index {
       if (this.playing) {
         // 6 格道具栏触摸框（XTH 式所见即所得）：在游戏自己的道具栏上框出 6 个槽位，点哪格选哪格并用药；
         // 只画边框（hitTestBehavior None），游戏原本的道具图标仍从下面显示。
-        if (this.itemBarWindowBox().length === 4) {
+        if (this.itemBarBoxArr.length === 4) {
           ForEach([0, 1, 2, 3, 4, 5], (k: number) => {
             Row() {
               Text('' + (k + 1))
                 .fontSize(9).fontColor('#CCE2B65C')
             }
             .justifyContent(FlexAlign.Center).alignItems(VerticalAlign.Center)
-            .width((this.itemBarWindowBox()[2] - this.itemBarWindowBox()[0]) / 6 - 2)
-            .height(this.itemBarWindowBox()[3] - this.itemBarWindowBox()[1])
+            .width((this.itemBarBoxArr[2] - this.itemBarBoxArr[0]) / 6 - 2)
+            .height(this.itemBarBoxArr[3] - this.itemBarBoxArr[1])
             .backgroundColor('#1A000000')
             .borderWidth(1).borderColor('#88C49646').borderRadius(4)
             .position({
-              x: this.itemBarWindowBox()[0] + k * ((this.itemBarWindowBox()[2] - this.itemBarWindowBox()[0]) / 6),
-              y: this.itemBarWindowBox()[1]
+              x: this.itemBarBoxArr[0] + k * ((this.itemBarBoxArr[2] - this.itemBarBoxArr[0]) / 6),
+              y: this.itemBarBoxArr[1]
             })
             .hitTestBehavior(HitTestMode.None)
           }, (k: number) => 'ib6-' + k)
@@ -6043,6 +6044,15 @@ struct Index {
 
   private stateTick(): void {
     try { this.gameStateNow = mhrise.gameTouchState(); } catch (e) { /* ignore */ }
+    // 6 格道具栏框：探针结果变化时更新 @State，否则 build 不会重画（之前框一直不出现）。
+    const boxNow: number[] = (this.playing && this.showPad) ? this.itemBarWindowBox() : [];
+    if (boxNow.length !== this.itemBarBoxArr.length ||
+        (boxNow.length === 4 && (Math.abs(boxNow[0] - this.itemBarBoxArr[0]) > 1 ||
+         Math.abs(boxNow[1] - this.itemBarBoxArr[1]) > 1 ||
+         Math.abs(boxNow[2] - this.itemBarBoxArr[2]) > 1 ||
+         Math.abs(boxNow[3] - this.itemBarBoxArr[3]) > 1))) {
+      this.itemBarBoxArr = boxNow;
+    }
     if (!this.touchIniSynced && this.cfgDir.length > 0) {
       // 游戏启动（g_data_dir 就绪）后再写：以真实数据目录的 mhr.ini 是否已含 touch_ 键为准。
       let written: boolean = false;
@@ -8660,6 +8670,10 @@ struct Index {
           const n: number = Number(parts[i]);
           arr[i] = Number.isNaN(n) ? 0 : n;
         }
+      } else {
+        // 默认把游戏原生道具栏（HUD part 1）移到屏幕靠中间的位置：左移 0.25、上移 0.14（屏幕归一化偏移）。
+        arr[2] = -0.25;
+        arr[3] = -0.14;
       }
     } catch (e) { /* ignore */ }
     this.hudPartPos = arr;
