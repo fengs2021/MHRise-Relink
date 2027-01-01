@@ -1103,41 +1103,44 @@ void draw_swipe_anim(ImDrawList* dl, Geo g, int ctl, long now) {
         const float a = (d * 90.f - 90.f) * PI / 180.f;
         const ImU32 col = combo_dir_color(d);
         const float nx = -std::sin(a), ny = std::cos(a);
-        if (d == 0) {  // up: three chevrons marching outward
+        if (d == 0) {  // up: three big chevrons marching outward
             for (int k = 0; k < 3; k++) {
                 const float t = std::fmod((now / 1000.f) * .7f + k * .33f, 1.f);
-                const float dist = g.r * (1.16f + 0.30f * t);
-                const float alpha = .95f * (1.f - t);
+                const float dist = g.r * (1.18f + 0.55f * t);
+                const float alpha = 1.f * (1.f - t) + .15f;
                 const float cx = g.c.x + std::cos(a) * dist, cy = g.c.y + std::sin(a) * dist;
-                const float s = g.r * 0.11f;
+                const float s = g.r * 0.20f;
                 dl->AddTriangleFilled(ImVec2(cx + std::cos(a) * s * 1.2f, cy + std::sin(a) * s * 1.2f),
                                       ImVec2(cx + nx * s, cy + ny * s), ImVec2(cx - nx * s, cy - ny * s),
                                       fade(col, alpha));
             }
         } else if (d == 1) {  // right: comet dash racing outward
             const float t = std::fmod((now / 1000.f) * 1.1f, 1.f);
-            const ImVec2 p0(g.c.x + std::cos(a) * g.r * (1.16f + 0.55f * t), g.c.y + std::sin(a) * g.r * (1.16f + 0.55f * t));
-            const ImVec2 p1(p0.x - std::cos(a) * g.r * .28f, p0.y - std::sin(a) * g.r * .28f);
-            dl->AddLine(p1, p0, fade(col, .95f * (1.f - t * .5f)), g.r * .07f);
-        } else if (d == 2) {  // down: falling dots
+            const ImVec2 p0(g.c.x + std::cos(a) * g.r * (1.18f + 0.75f * t), g.c.y + std::sin(a) * g.r * (1.18f + 0.75f * t));
+            const ImVec2 p1(p0.x - std::cos(a) * g.r * .45f, p0.y - std::sin(a) * g.r * .45f);
+            dl->AddLine(p1, p0, fade(col, 1.f - t * .4f), g.r * .13f);
+            dl->AddCircleFilled(p0, g.r * .09f, fade(col, 1.f - t));
+        } else if (d == 2) {  // down: big falling dots with a trail
             for (int k = 0; k < 3; k++) {
                 const float t = std::fmod((now / 1000.f) * .8f + k * .3f, 1.f);
-                const float dist = g.r * (1.16f + 0.30f * t);
+                const float dist = g.r * (1.18f + 0.55f * t);
                 const float cx = g.c.x + std::cos(a) * dist, cy = g.c.y + std::sin(a) * dist;
-                dl->AddCircleFilled(ImVec2(cx, cy), g.r * .06f, fade(col, .9f * (1.f - t)));
+                dl->AddCircleFilled(ImVec2(cx, cy), g.r * .11f, fade(col, 1.f - t * .8f));
+                const ImVec2 tail(cx - std::cos(a) * g.r * .12f, cy - std::sin(a) * g.r * .12f);
+                dl->AddCircleFilled(tail, g.r * .06f, fade(col, .45f * (1.f - t)));
             }
         } else {  // left: sweeping arc sliding outward
             const float t = std::fmod((now / 1000.f) * .9f, 1.f);
-            const float dist = g.r * (1.16f + 0.30f * t);
-            {  // left: a short arc segment drawn by hand (ImGui's AddCircle here has no arc range)
+            const float dist = g.r * (1.18f + 0.55f * t);
+            {  // left: a bold arc segment sweeping outward
                 const float cx = g.c.x + std::cos(a) * dist, cy = g.c.y + std::sin(a) * dist;
-                const float rr = g.r * .16f;
+                const float rr = g.r * .30f;
                 dl->PathClear();
-                for (int k = 0; k <= 10; k++) {
-                    const float ang = a - .6f + (1.2f * k) / 10.f;
+                for (int k = 0; k <= 14; k++) {
+                    const float ang = a - .8f + (1.6f * k) / 14.f;
                     dl->PathLineTo(ImVec2(cx + std::cos(ang) * rr, cy + std::sin(ang) * rr));
                 }
-                dl->PathStroke(fade(col, .9f * (1.f - t)), 0, g.r * .055f);
+                dl->PathStroke(fade(col, 1.f - t * .7f), 0, g.r * .10f);
             }
         }
     }
@@ -1213,13 +1216,25 @@ void draw(float w, float h) {
         if (!l.shown[c] && !g_pad.editing) continue;
         if (c == C_DPAD && !g_pad.editing && !g_cfg.show_dpad.load()) continue;
         Geo g = place(l, c, w, h);
+        bool held_here = false;
+        for (const Finger& f : g_fingers)
+            if (f.id >= 0 && f.ctl == c) { held_here = true; break; }
         if (!g_pad.editing && c != C_LSTICK && c != C_RSTICK && c != C_DPAD && c != C_SETTINGS &&
             g_dir_mask[c] != 0) {
-            draw_dir_hints(dl, g, g_dir_mask[c]);
-            // 超范围划动蓝圈样式: the swipe range circle around a bound button (XTH RadiusCombo ring).
-            if (g_cfg.combo_ring.load()) {
-                const float rr = std::max(g.r * 1.15f, h * (SWIPE_THRESHOLD_VP / 352.f));
-                dl->AddCircle(g.c, rr, fade(IM_COL32(86, 224, 255, 255), .55f), 48, std::max(1.5f, h * .003f));
+            if (held_here) {
+                // 按住时: the bound directions play their own looping animations (per-direction colour/motion).
+                if (g_cfg.combo_ring.load()) {
+                    const float rr = std::max(g.r * 1.15f, h * (SWIPE_THRESHOLD_VP / 352.f));
+                    dl->AddCircle(g.c, rr, fade(IM_COL32(86, 224, 255, 255), .30f), 48, std::max(1.5f, h * .003f));
+                }
+                draw_swipe_anim(dl, g, c, ms_now());
+            } else {
+                draw_dir_hints(dl, g, g_dir_mask[c]);
+                // 超范围划动蓝圈样式: the swipe range circle around a bound button (XTH RadiusCombo ring).
+                if (g_cfg.combo_ring.load()) {
+                    const float rr = std::max(g.r * 1.15f, h * (SWIPE_THRESHOLD_VP / 352.f));
+                    dl->AddCircle(g.c, rr, fade(IM_COL32(86, 224, 255, 255), .55f), 48, std::max(1.5f, h * .003f));
+                }
             }
         }
         if (c == C_LSTICK && fl && !g_pad.editing) {
