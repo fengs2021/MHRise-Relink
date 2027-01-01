@@ -215,15 +215,7 @@ Layout defaults() {
     }
     // The gear is this layer's settings entry now (the ArkUI hotzone was removed): tap = shell settings,
     // long press = this layout editor. Drawn with a letter badge; the drawn gear glyph comes later.
-    // [Touch] Show* defaults from MHGU-Xth: only attacks, dodge, guard, sheathe, +, D-pad, stick and the
-    // settings gear are on; ZL / ZR / L / L3 / R3 / minus and the right stick are off until enabled in the editor.
-    l.shown[C_ZR] = false;
-    l.shown[C_ZL] = false;
-    l.shown[C_L] = false;
-    l.shown[C_MAP] = false;
-    l.shown[C_CAMUP] = false;
-    l.shown[C_HMINUS] = false;
-    l.shown[C_RSTICK] = false;
+    // All controls are visible by default (user request): ZL / ZR / L / L3 / R3 / minus / right stick included.
     return l;
 }
 
@@ -245,7 +237,7 @@ void load_layout_locked() {
     char line[160];
     // Version gate: the first build saved centres as fractions of WIDTH; the layout's real unit is a fraction of
     // HEIGHT from the control's edge. A file without this header is from that build — ignore it entirely.
-    if (!fgets(line, sizeof line, f) || strncmp(line, "# touchpad4", 11) != 0) {
+    if (!fgets(line, sizeof line, f) || strncmp(line, "# touchpad5", 11) != 0) {
         fclose(f);
         return;
     }
@@ -275,7 +267,7 @@ void save_layout_locked() {
         fprintf(stderr, "[touch] could not save %s\n", layout_path().c_str());
         return;
     }
-    fprintf(f, "# touchpad4: name, x (fraction of HEIGHT from the control's edge), y (from bottom), scale, shown\n");
+    fprintf(f, "# touchpad5: name, x (fraction of HEIGHT from the control's edge), y (from bottom), scale, shown\n");
     for (int i = 0; i < C_COUNT; i++)
         fprintf(f, "%s %.4f %.4f %.3f %d\n", DEFS[i].key, l.x[i], l.y[i], l.scale[i], l.shown[i] ? 1 : 0);
     fclose(f);
