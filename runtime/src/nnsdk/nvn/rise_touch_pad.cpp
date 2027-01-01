@@ -814,17 +814,19 @@ void refresh_cfg() {
                 if (pnum != g_combo_profile) continue;
                 const int si = ctl_of_key(src);
                 const uint64_t m1 = key_mask(k1), m2 = key_mask(k2);
-                if (si < 0 || dir < 0 || dir > 7 || (m1 == 0 && m2 == 0)) continue;
+                // 四方组合键: fold the file's 8 dir numbers onto 4 cardinals (0,1->0  2,3->1  4,5->2  6,7->3)
+                const int d4 = dir < 0 ? -1 : (dir / 2 > 3 ? 3 : dir / 2);
+                if (si < 0 || d4 < 0 || d4 > 3 || (m1 == 0 && m2 == 0)) continue;
                 ComboBinding b;
                 b.src = si;
-                b.dir = dir;
+                b.dir = d4;
                 b.k1 = m1;
                 b.k2 = m2;
                 b.lead = std::clamp(lead, 0, 500);
                 b.hold = std::clamp(hold, 20, 1000);
                 b.keep = keep != 0;
                 g_bindings.push_back(b);
-                g_dir_mask[si] |= static_cast<unsigned char>(1u << dir);
+                g_dir_mask[si] |= static_cast<unsigned char>(1u << d4);
             }
             fclose(f);
         }
@@ -1055,7 +1057,7 @@ void edit_weapon_pick(int wp) {
 // ---- public API ---------------------------------------------------------------------------------------------
 
 void draw_dir_hints(ImDrawList* dl, Geo g, unsigned mask) {
-    for (int d = 0; d < 8; d++) {
+    for (int d = 0; d < 4; d++) {
         if (!(mask & (1u << d))) continue;
         const float a = (d * 45.f - 90.f) * PI / 180.f;
         const float cx = g.c.x + std::cos(a) * g.r * 1.16f;
@@ -1375,8 +1377,9 @@ bool finger(int32_t id, float x, float y, int state) {
                 dist >= h * (SWIPE_THRESHOLD_VP / 352.f)) {
                 f->gesture_done = true;
                 const float ang = std::atan2(dy, dx) * 180.f / PI;
-                int dir = static_cast<int>(std::lround((ang + 90.f) / 45.f));
-                dir = ((dir % 8) + 8) % 8;
+                // 四方组合键: 4 directions only (up / right / down / left), 90-degree sectors.
+                int dir = static_cast<int>(std::floor((ang + 135.f) / 90.f));
+                dir = ((dir % 4) + 4) % 4;
                 const ComboBinding* hit = nullptr;
                 for (const ComboBinding& b : g_bindings)
                     if (b.src == f->ctl && b.dir == dir) { hit = &b; break; }

@@ -482,8 +482,8 @@ const SWIPE_TARGET_KEYS: SwipeKeyDef[] = [
   { key: 'menu', label: '+' }, { key: 'minus', label: '-' }, { key: 'map', label: 'L3' },
   { key: 'camup', label: 'R3' },
 ];
-const SWIPE_DIRS: string[] = ['↑', '↗', '→', '↘', '↓', '↙', '←', '↖'];
-const SWIPE_DIR_IDX: number[] = [0, 1, 2, 3, 4, 5, 6, 7];
+const SWIPE_DIRS: string[] = ['↑', '→', '↓', '←'];  // 四方组合键
+const SWIPE_DIR_IDX: number[] = [0, 1, 2, 3];
 const SWIPE_PRESETS: string[] = ['通用'];
 const CTL_BINDING_SLOTS: number = 16;
 const CTL_BINDING_TARGETS: ComboTarget[] = COMBO_TARGETS;
@@ -5679,8 +5679,8 @@ struct Index {
                 Text(this.layoutMsg).fontSize(10).opacity(0.7).fontColor('#C49646').width('100%')
               }
             } else if (this.settingsSection === 11) {
-              this.SecTitle('滑动组合（8 向）')
-              this.NoteRow('点按 / 长按原键不变；按下后 300ms 内朝 8 个方向之一滑出 24vp，触发绑定的组合键。默认组合键1先按，lead 毫秒后组合键2加入，再按住 hold 毫秒。', '')
+              this.SecTitle('四方组合键')
+              this.NoteRow('按住原键，300ms 内朝 上/右/下/左 任一方向滑出 24vp 触发绑定组合；或滑到另一个屏上按键直接组成组合键。默认组合键1先按，lead 毫秒后组合键2加入，再按住 hold 毫秒。', '')
               Row({ space: 6 }) {
                 this.Chip('◀', false, () => { this.swSelectProfile(-1); })
                 Text(this.swipeProfiles.length > 0 && this.swipeProfile < this.swipeProfiles.length
