@@ -96,6 +96,17 @@ interface CameraFinger {
   lastY: number;
   lastT: number;
   axes: number;  // cameraSwipe 返回的 direct 轴掩码（bit0=x，bit1=y）
+  x0: number;    // where it landed: tap-to-centre (CameraTapL) test
+  y0: number;
+  t0: number;
+  moved: boolean;
+}
+// XTH edge swipe (左侧滑按键 / 右侧滑按键): swipe inward from a screen edge to tap L / R.
+interface EdgeFinger {
+  side: number;   // 0 left, 1 right
+  x0: number;
+  y0: number;
+  fired: boolean;
 }
 
 const SECTION_NAMES: string[] = ['显示', '图形', '帧生成', '性能', '调试', '多人游戏', 'MOD 与金手指', '存档', '触控', '实体手柄', '组合键', '滑动组合'];
@@ -406,6 +417,14 @@ const HUD_POS_VALUES: ChoiceVal[] = [
   { value: '3', label: '左下' }, { value: '4', label: '下中' }, { value: '5', label: '右下' }];
 const HUD_SIZE_VALUES: ChoiceVal[] = [{ value: '0', label: '小' }, { value: '1', label: '标准' }, { value: '2', label: '大' }];
 const ITEM_BAR_MODE_VALUES: ChoiceVal[] = [{ value: '0', label: '按住 L' }, { value: '1', label: '十字键左右' }];
+// XTH 按键划动 (ButtonCamera): 超范围划动组合键 = RadiusCombo (default), 拖动转镜头 = CameraDrag, 关闭 = Disabled.
+const BUTTON_DRAG_OPTS: ChoiceVal[] = [
+  { value: '0', label: '超范围划动组合键' }, { value: '1', label: '拖动转镜头' }, { value: '2', label: '关闭' }
+];
+// XTH CameraTapL: tapping the blank screen presses L (centre camera).
+const CAMERA_TAP_L_OPTS: ChoiceVal[] = [
+  { value: '0', label: '关闭' }, { value: '1', label: '单击' }, { value: '2', label: '双击' }
+];
 // HUD 调整（hud_adjustment）：part 序号与 Android RiseHudEditor.PARTS 一致（0 map,1 items,2 wirebug,3 scroll,4 radial,5 shortcut,6 ammo）
 interface HudPartDef { idx: number; label: string; hx: number; hy: number; w: number; h: number; }
 const HUD_PARTS: HudPartDef[] = [
@@ -960,7 +979,11 @@ struct Index {
   private stickTapTimer: number = -1;
   private r3TapTimer: number = -1;
   // ---- 滑动镜头（对齐安卓 TouchPad.cameraSwipe：右半屏空白拖动转镜头）----
-  @State private cameraSwipeOn: boolean = true;  // 'controles'/camera_swipe，默认开
+  @State private cameraSwipeOn: boolean = true;
+  @State private touchButtonDrag: string = '0';   // XTH 按键划动 mode (mhr.ini touch_button_drag)
+  @State private cameraTapL: string = '1';        // XTH 点击屏幕触发 L 切视角 (camera_tap_l)
+  @State private leftEdgeOn: boolean = true;      // XTH 左侧滑按键 L
+  @State private rightEdgeOn: boolean = true;     // XTH 右侧滑按键 R  // 'controles'/camera_swipe，默认开
   @State private swipeSpeed: number = 100;   // 'controles'/swipe_speed（25-500%，默认 100）
   @State private slideSwitchOn: boolean = true;  // 'controles'/slide（按键滑动切换）
   private slideDst: string = '';   // 滑动切换后的当前按键标签（''=仍为原键）
@@ -1051,6 +1074,9 @@ struct Index {
   private camRx: number = 0;                     // 平滑右摇杆（屏幕系，y 向下为正；setStick 前取反）
   private camRy: number = 0;
   private camStopTimer: number = -1;             // 70ms 无滑动 → 右摇杆回中（安卓 cameraStop）
+  private camTapTimer: number = -1;              // CameraTapL L pulse
+  private lastCamTapAt: number = 0;              // double-tap window
+  private edgeFingers: Map<number, EdgeFinger> = new Map<number, EdgeFinger>();
   private wireTimers: number[] = [];  // 'done/total' while the runtime warms pipelines
   // ---- 游戏震动 / 陀螺仪桥运行时字段（见 rumbleSync / gyroSync）----
   private rumbleTimer: number = -1;        // 16ms 游戏震动轮询定时器
@@ -5453,6 +5479,27 @@ struct Index {
               // 翔虫组合键（Controls.java:48 WIREBUG_A/X/B/XA）：安卓由可选模块开关，默认开
               Row() {
               this.SecTitle('手势')
+              Row({ space: 6 }) {
+                Text('按键划动').fontSize(13).fontColor('#F0E4C8').layoutWeight(1)
+                ForEach(BUTTON_DRAG_OPTS, (c: ChoiceVal) => {
+                  this.Chip(c.label, this.touchButtonDrag === c.value, () => {
+                    this.touchButtonDrag = c.value;
+                    this.pushTouchIniValue('touch_button_drag', c.value);
+                  })
+                }, (c: ChoiceVal) => c.value)
+              }.width('100%').height(34)
+              Row() {
+                Text('左侧滑按键（L）').fontSize(13).fontColor('#F0E4C8').layoutWeight(1)
+                Toggle({ type: ToggleType.Switch, isOn: this.leftEdgeOn })
+                  .selectedColor('#C49646')
+                  .onChange((v: boolean) => { this.leftEdgeOn = v; this.pushTouchIniValue('touch_left_edge', v ? '1' : '0'); })
+              }.width('100%').height(34)
+              Row() {
+                Text('右侧滑按键（R）').fontSize(13).fontColor('#F0E4C8').layoutWeight(1)
+                Toggle({ type: ToggleType.Switch, isOn: this.rightEdgeOn })
+                  .selectedColor('#C49646')
+                  .onChange((v: boolean) => { this.rightEdgeOn = v; this.pushTouchIniValue('touch_right_edge', v ? '1' : '0'); })
+              }.width('100%').height(34)
                 Text('显示十字键').fontSize(13).fontColor('#F0E4C8').layoutWeight(1)
                 Toggle({ type: ToggleType.Switch, isOn: this.showDpad })
                   .selectedColor('#C49646')
@@ -5477,6 +5524,15 @@ struct Index {
                   .onChange((v: boolean) => { this.loadingControlsOn = v; this.padPref('module_loading_controls', v ? '1' : '0'); })
               }.width('100%').height(34)
               Row() {
+              Row({ space: 6 }) {
+                Text('点击屏幕触发 L 切视角').fontSize(13).fontColor('#F0E4C8').layoutWeight(1)
+                ForEach(CAMERA_TAP_L_OPTS, (c: ChoiceVal) => {
+                  this.Chip(c.label, this.cameraTapL === c.value, () => {
+                    this.cameraTapL = c.value;
+                    this.pushTouchIniValue('camera_tap_l', c.value);
+                  })
+                }, (c: ChoiceVal) => c.value)
+              }.width('100%').height(34)
               this.SecTitle('道具栏')
                 Text('道具栏滑动方式').fontSize(13).fontColor('#F0E4C8').layoutWeight(1)
                 ForEach(ITEM_BAR_MODE_VALUES, (c: ChoiceVal) => {
@@ -5500,12 +5556,12 @@ struct Index {
                   .onChange((v: boolean) => { this.sceneLayoutOn = v; this.padPref('module_scene_layout', v ? '1' : '0'); })
               }.width('100%').height(34)
               this.SecTitle('参数')
-              this.StepperRow('滑动速度', this.swipeSpeed, 25, 500, 25, '%', 'swipeSpeed')
+              this.StepperRow('触控视角速度', this.swipeSpeed, 25, 500, 25, '%', 'swipeSpeed')
               this.StepperRow('翔虫组合键 ZL 提前量', this.wireLead, 0, 180, 10, 'ms', 'wireLead')
               this.SecTitle('摇杆')
               this.StepperRow('摇杆死区', this.padDead, 0, 30, 1, '%', 'padDead')
               Row() {
-                Text('收刀推摇杆过缘奔跑（按住 R）').fontSize(13).fontColor('#F0E4C8').layoutWeight(1)
+                Text('拉满摇杆自动跑步（收刀）').fontSize(13).fontColor('#F0E4C8').layoutWeight(1)
                 Toggle({ type: ToggleType.Switch, isOn: this.sprintOn })
                   .selectedColor('#C49646')
                   .onChange((v: boolean) => { this.sprintOn = v; this.padPref('touch_sprint', v ? '1' : '0'); })
@@ -5525,7 +5581,7 @@ struct Index {
                   .onChange((v: boolean) => { this.wireOn = v; this.padPref('touch_wire', v ? '1' : '0'); })
               }.width('100%').height(34)
 
-              this.ActionRow('编辑布局', '打开',
+              this.ActionRow('自定义触控按键', '打开',
                 '在游戏画面里直接拖动触屏按键、调大小、显隐；长按齿轮同样可进入。',
                 () => {
                   this.showSettings = false;
@@ -6292,6 +6348,16 @@ struct Index {
       this.runLockOn = rl !== '0';
       this.wheelSlideOn = ws !== '0';
       this.wireOn = wr === '1';
+      try {
+        const tbd: string = mhrise.getIni('touch_button_drag') as string;
+        this.touchButtonDrag = tbd === '1' ? '1' : (tbd === '2' ? '2' : '0');
+        const ctl: string = mhrise.getIni('camera_tap_l') as string;
+        this.cameraTapL = ctl === '0' ? '0' : (ctl === '2' ? '2' : '1');
+        const led: string = mhrise.getIni('touch_left_edge') as string;
+        this.leftEdgeOn = led !== '0';
+        const red: string = mhrise.getIni('touch_right_edge') as string;
+        this.rightEdgeOn = red !== '0';
+      } catch (eTbd) { /* older runtime */ }
       this.wirebugControlsOn = wbc !== '0';
       this.padOpacity = Number(op);
       this.padScale = Number(sc);
@@ -6521,14 +6587,17 @@ struct Index {
   // 右半屏空白处按下 → 归滑动镜头；返回 false 表示该触点仍走面板触控通道
   private camFingerDown(id: number, x: number, y: number, t: number): boolean {
     // XTH-style: outside the controls a drag anywhere turns the camera (not only the right half).
-    if (!this.cameraSwipeOn || this.surfW <= 0) return false;
-    this.camFingers.set(id, { lastX: x, lastY: y, lastT: t, axes: 0 });
+    if (this.surfW <= 0) return false;
+    if (!this.cameraSwipeOn && this.cameraTapL === '0') return false;
+    this.camFingers.set(id, { lastX: x, lastY: y, lastT: t, axes: 0, x0: x, y0: y, t0: t, moved: false });
     return true;
   }
 
   private camSwipeMove(f: CameraFinger, x: number, y: number, t: number): void {
     const h: number = this.surfH;
     if (h <= 0) return;
+    if (!f.moved && Math.hypot(x - f.x0, y - f.y0) > h * 0.03) f.moved = true;
+    if (!this.cameraSwipeOn) { f.lastX = x; f.lastY = y; f.lastT = t; return; }
     const mx: number = x - f.lastX;
     const my: number = y - f.lastY;
     const speed: number = this.swipeSpeed / 100;
@@ -6550,12 +6619,59 @@ struct Index {
     try { mhrise.setStick(1, this.camRx, -this.camRy); } catch (e) { /* native not loaded */ }
   }
 
-  private camFingerUp(): void {
+  private camFingerUp(f?: CameraFinger, x?: number, y?: number, now?: number): void {
     // 抬手后若无滑动触点：清 direct 轴掩码并丢弃队列动作（安卓 cameraSwipe(0,0,false)）
     if (this.camFingers.size === 0) {
       try { mhrise.cameraSwipe(0, 0, false); } catch (e) { /* native not loaded */ }
     }
     this.camArmStop();
+    // XTH CameraTapL: a tap on the blank screen (no drag) presses L to centre the camera.
+    if (f !== undefined && x !== undefined && y !== undefined && now !== undefined &&
+        this.cameraTapL !== '0' && !f.moved &&
+        Math.hypot(x - f.x0, y - f.y0) <= this.surfH * 0.03 && now - f.t0 < 450) {
+      let fire: boolean = this.cameraTapL === '1';
+      if (this.cameraTapL === '2') {
+        if (now - this.lastCamTapAt < 350) { fire = true; this.lastCamTapAt = 0; }
+        else { this.lastCamTapAt = now; }
+      }
+      if (fire) {
+        this.pressQuiet(NPAD_L);
+        if (this.camTapTimer >= 0) clearTimeout(this.camTapTimer);
+        this.camTapTimer = setTimeout(() => { this.release(NPAD_L); this.camTapTimer = -1; }, 80);
+      }
+    }
+  }
+
+  // XTH 左侧滑按键 / 右侧滑按键: from an edge band (25% of the height wide, between 10% and 90%
+  // of the height) swipe inward 3.5% of the height to tap L (left) or R (right).
+  private edgeFingerDown(id: number, x: number, y: number): boolean {
+    if (this.surfW <= 0 || this.surfH <= 0) return false;
+    const h: number = this.surfH;
+    if (y < h * 0.10 || y > h * 0.90) return false;
+    const w: number = h * 0.25;
+    if (this.leftEdgeOn && x < w) {
+      this.edgeFingers.set(id, { side: 0, x0: x, y0: y, fired: false });
+      return true;
+    }
+    if (this.rightEdgeOn && x > this.surfW - w) {
+      this.edgeFingers.set(id, { side: 1, x0: x, y0: y, fired: false });
+      return true;
+    }
+    return false;
+  }
+
+  private edgeFingerMove(id: number, x: number, y: number): void {
+    const f: EdgeFinger | undefined = this.edgeFingers.get(id);
+    if (f === undefined || f.fired) return;
+    const h: number = this.surfH;
+    const inward: number = f.side === 0 ? (x - f.x0) : (f.x0 - x);
+    const vertical: number = Math.abs(y - f.y0);
+    if (inward >= h * 0.035 && inward >= vertical * 0.85) {
+      f.fired = true;
+      const bit: number = f.side === 0 ? NPAD_L : NPAD_R;
+      this.pressQuiet(bit);
+      setTimeout(() => { this.release(bit); }, 80);
+    }
   }
 
   // 70ms 无滑动 → 右摇杆回中（安卓 cameraStop）
@@ -6876,11 +6992,14 @@ struct Index {
         return;
       }
       try { mhrise.diagTouch(0, t.x, t.y, this.surfW, this.surfH); } catch (eD0) { /* no probe */ }
+      // XTH edge-swipe buttons: a finger in the left/right edge band belongs to 左侧滑按键/右侧滑按键.
+      if (this.edgeFingerDown(t.id, t.x, t.y)) return;
       if (!panelDone && !this.camFingerDown(t.id, t.x, t.y, now)) this.sendTouchEx(t.id, t.x, t.y, 1);
       if (this.blankAEnabled()) this.blankTouches.set(t.id, { x: t.x, y: t.y, t: now, moved: false });
     } else if (kind === 1) {
       if (this.radialTouch !== null && this.radialTouch.id === t.id) { this.radialMove(t.id, t.x, t.y); this.radialPush(); return; }
       if (this.itemBarTouch !== null && this.itemBarTouch.id === t.id) { this.itemBarMove(t.id, t.x, t.y); return; }
+      if (this.edgeFingers.has(t.id)) { this.edgeFingerMove(t.id, t.x, t.y); return; }
       const f: CameraFinger | undefined = this.camFingers.get(t.id);
       if (f !== undefined) this.camSwipeMove(f, t.x, t.y, now);
       else if (!panelDone) this.sendTouchEx(t.id, t.x, t.y, 3);
@@ -6898,8 +7017,12 @@ struct Index {
         else this.itemBarUp(t.id, t.x, t.y);
         return;
       }
-      if (this.camFingers.delete(t.id)) this.camFingerUp();
-      else if (!panelDone) this.sendTouchEx(t.id, t.x, t.y, kind === 3 ? 2 : 0);
+      if (this.edgeFingers.has(t.id)) { this.edgeFingers.delete(t.id); return; }
+      const camUpF: CameraFinger | undefined = this.camFingers.get(t.id);
+      if (camUpF !== undefined) {
+        this.camFingers.delete(t.id);
+        this.camFingerUp(camUpF, t.x, t.y, now);
+      } else if (!panelDone) this.sendTouchEx(t.id, t.x, t.y, kind === 3 ? 2 : 0);
       const bt: BlankTouch | undefined = this.blankTouches.get(t.id);
       if (bt !== undefined) {
         this.blankTouches.delete(t.id);

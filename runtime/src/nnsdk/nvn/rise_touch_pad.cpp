@@ -60,6 +60,7 @@ struct PadCfg {
     std::atomic<bool> runlock{true};          // touch_runlock
     std::atomic<bool> auto_run{false};        // touch_auto_run
     std::atomic<bool> auto_zr{false};         // touch_auto_zr
+    std::atomic<int> button_drag{0};          // touch_button_drag: 0 超范围划动组合键 1 按住拖动转镜头 2 关闭
     std::atomic<bool> wire{false};            // touch_wire
 };
 PadCfg g_cfg;
@@ -652,6 +653,7 @@ void refresh_cfg() {
         g_cfg.runlock.store(on("touch_runlock", true));
         g_cfg.auto_run.store(on("touch_auto_run", false));
         g_cfg.auto_zr.store(on("touch_auto_zr", false));
+        g_cfg.button_drag.store(std::clamp(static_cast<int>(num("touch_button_drag", 0.f)), 0, 2));
         g_cfg.wire.store(on("touch_wire", false));
         const int np = static_cast<int>(num("touch_profile", 0.f));
         if (np >= 0 && np != prof) prof = np;
@@ -1143,7 +1145,10 @@ bool finger(int32_t id, float x, float y, int state) {
             const float dx = px - f->sx, dy = py - f->sy;
             const float dist = std::sqrt(dx * dx + dy * dy);
             const bool bound = g_dir_mask[f->ctl] != 0;
-            if (!f->gesture_done && bound && age <= SWIPE_WINDOW_MS &&
+            const int drag_mode = g_cfg.button_drag.load();
+            // 0 超范围划动组合键: combo first, past the window = camera; 1 按住拖动转镜头: camera only;
+            // 2 关闭: combos only, a button drag never turns the camera (XTH 按键划动 ButtonCamera).
+            if (drag_mode != 1 && !f->gesture_done && bound && age <= SWIPE_WINDOW_MS &&
                 dist >= h * (SWIPE_THRESHOLD_VP / 352.f)) {
                 f->gesture_done = true;
                 const float ang = std::atan2(dy, dx) * 180.f / PI;
@@ -1171,7 +1176,8 @@ bool finger(int32_t id, float x, float y, int state) {
                     return true;
                 }
             }
-            if (!f->suppress && !f->cam && (age > SWIPE_WINDOW_MS || !bound) && dist >= h * 0.03f) {
+            if (drag_mode != 2 && !f->suppress && !f->cam &&
+                (age > SWIPE_WINDOW_MS || !bound || drag_mode == 1) && dist >= h * 0.03f) {
                 f->cam = true;
                 f->gesture_done = true;
                 f->cam_dx = dx; f->cam_dy = dy;
