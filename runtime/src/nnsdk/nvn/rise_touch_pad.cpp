@@ -62,6 +62,9 @@ struct PadCfg {
     std::atomic<bool> auto_zr{false};         // touch_auto_zr
     std::atomic<int> button_drag{0};          // touch_button_drag: 0 超范围划动组合键 1 按住拖动转镜头 2 关闭
     std::atomic<int> combo_window_ms{300};    // touch_combo_window: swipe-combo tolerance (strict/standard/lenient)
+    std::atomic<int> button_icons{0};         // touch_button_icons: 0 vector glyph, 1 letter badge
+    std::atomic<bool> combo_simultaneous{false}; // touch_combo_simultaneous: k1+k2 together (lead ignored)
+    std::atomic<bool> combo_ring{true};       // touch_combo_ring: cyan range circle around swipe-bound buttons
     std::atomic<bool> wire{false};            // touch_wire
 };
 PadCfg g_cfg;
@@ -444,7 +447,8 @@ void badge(ImDrawList* dl, ImVec2 b, float br, const char* letter, float a) {
 }
 
 // MHGU-XX's disc: soft shadow, bronze ring with a gold rule and four studs, dark face, top highlight; lit, it glows.
-void disc(ImDrawList* dl, ImVec2 c, float r, bool lit, Icon ic, const char* letter, bool selected, float a = 1.f) {
+void disc(ImDrawList* dl, ImVec2 c, float r, bool lit, Icon ic, const char* letter, bool selected, float a = 1.f,
+          bool letter_only = false) {
     dl->AddCircleFilled(ImVec2(c.x, c.y + r * .07f), r * 1.05f, fade(IM_COL32(0, 0, 0, 120), a), 40);
     dl->AddCircleFilled(c, r, fade(BRONZE, a * .95f), 40);
     dl->AddCircle(c, r * .91f, fade(GOLD, a), 40, r * .06f);
@@ -461,8 +465,17 @@ void disc(ImDrawList* dl, ImVec2 c, float r, bool lit, Icon ic, const char* lett
         dl->AddCircle(c, r * 1.1f, fade(GLOW, a * .7f), 40, r * .08f);
         dl->AddCircle(c, r * 1.2f, fade(GLOW, a * .25f), 40, r * .06f);
     }
-    icon(dl, ic, c, r, fade(lit ? GLOW : INK, a), fade(DEEP, a));
-    if (letter && *letter) badge(dl, ImVec2(c.x + r * .66f, c.y + r * .66f), r * .30f, letter, a);
+    if (letter_only && letter && *letter) {  // 触控按键图标 = 字母: big letter instead of the vector glyph + corner badge
+        ImFont* f = font_or_null();
+        if (f) {
+            const float fs = r * .82f;
+            const ImVec2 ts = f->CalcTextSizeA(fs, FLT_MAX, 0, letter);
+            dl->AddText(f, fs, ImVec2(c.x - ts.x * .5f, c.y - ts.y * .52f), fade(lit ? GLOW : INK, a), letter);
+        }
+    } else {
+        icon(dl, ic, c, r, fade(lit ? GLOW : INK, a), fade(DEEP, a));
+        if (letter && *letter) badge(dl, ImVec2(c.x + r * .66f, c.y + r * .66f), r * .30f, letter, a);
+    }
     if (selected) {
         dl->AddCircle(c, r * 1.16f, fade(GLOW, a), 40, r * .05f);
         dl->AddCircle(c, r * 1.3f, fade(GLOW, a * .45f), 40, r * .04f);
@@ -670,6 +683,9 @@ void refresh_cfg() {
         g_cfg.auto_zr.store(on("touch_auto_zr", false));
         g_cfg.button_drag.store(std::clamp(static_cast<int>(num("touch_button_drag", 0.f)), 0, 2));
         g_cfg.combo_window_ms.store(std::clamp(static_cast<int>(num("touch_combo_window", 300.f)), 150, 600));
+        g_cfg.button_icons.store(static_cast<int>(num("touch_button_icons", 0.f)) == 1 ? 1 : 0);
+        g_cfg.combo_simultaneous.store(on("touch_combo_simultaneous", false));
+        g_cfg.combo_ring.store(on("touch_combo_ring", true));
         g_cfg.wire.store(on("touch_wire", false));
         const int np = static_cast<int>(num("touch_profile", 0.f));
         if (np >= 0 && np != prof) prof = np;
@@ -983,8 +999,14 @@ void draw(float w, float h) {
         if (c == C_DPAD && !g_pad.editing && !g_cfg.show_dpad.load()) continue;
         Geo g = place(l, c, w, h);
         if (!g_pad.editing && c != C_LSTICK && c != C_RSTICK && c != C_DPAD && c != C_SETTINGS &&
-            g_dir_mask[c] != 0)
+            g_dir_mask[c] != 0) {
             draw_dir_hints(dl, g, g_dir_mask[c]);
+            // 超范围划动蓝圈样式: the swipe range circle around a bound button (XTH RadiusCombo ring).
+            if (g_cfg.combo_ring.load()) {
+                const float rr = std::max(g.r * 1.15f, h * (SWIPE_THRESHOLD_VP / 352.f));
+                dl->AddCircle(g.c, rr, fade(IM_COL32(86, 224, 255, 255), .55f), 48, std::max(1.5f, h * .003f));
+            }
+        }
         if (c == C_LSTICK && fl && !g_pad.editing) {
             g.c.x = fl->fcx;
             g.c.y = fl->fcy;
@@ -1014,7 +1036,7 @@ void draw(float w, float h) {
         // touched any single button one of its bits happened to contain.
         const bool on = !g_pad.editing && (o.buttons & DEFS[c].buttons) == DEFS[c].buttons && DEFS[c].buttons != 0;
         const float a = dim ? .33f : 1.f;
-        disc(dl, g.c, g.r, on, DEFS[c].icon, DEFS[c].letter, sel, a);
+        disc(dl, g.c, g.r, on, DEFS[c].icon, DEFS[c].letter, sel, a, g_cfg.button_icons.load() == 1);
     }
     if (g_pad.editing) {
         g_alpha = 1.f;
@@ -1286,13 +1308,15 @@ void pump(NnsdkInput* input) {
         const long mnow = ms_now();
         for (size_t i = 0; i < g_macros.size();) {
             ComboMacro& m = g_macros[i];
+            // 组合键同时输入: k1 and k2 land together (the lead delay is ignored); otherwise sequential.
+            const long lead = g_cfg.combo_simultaneous.load() ? 0 : m.lead;
             const long dt = mnow - m.start;
-            if (dt >= m.lead + m.hold) {
+            if (dt >= lead + m.hold) {
                 g_macros.erase(g_macros.begin() + static_cast<long>(i));
                 continue;
             }
             mb |= m.k1;
-            if (dt >= m.lead) mb |= m.k2;
+            if (dt >= lead) mb |= m.k2;
             ++i;
         }
         o.buttons |= mb;

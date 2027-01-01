@@ -433,6 +433,12 @@ const COMBO_WINDOW_OPTS: ChoiceVal[] = [
 const PAD_SHOW_OPTS: ChoiceVal[] = [
   { value: 'auto', label: '自动' }, { value: 'on', label: '显示' }, { value: 'off', label: '隐藏' }
 ];
+const BUTTON_ICON_OPTS: ChoiceVal[] = [
+  { value: '0', label: '图形' }, { value: '1', label: '字母' }
+];
+const COMBO_RING_OPTS: ChoiceVal[] = [
+  { value: '1', label: '默认青蓝' }, { value: '0', label: '关闭' }
+];
 // HUD 调整（hud_adjustment）：part 序号与 Android RiseHudEditor.PARTS 一致（0 map,1 items,2 wirebug,3 scroll,4 radial,5 shortcut,6 ammo）
 interface HudPartDef { idx: number; label: string; hx: number; hy: number; w: number; h: number; }
 const HUD_PARTS: HudPartDef[] = [
@@ -993,7 +999,10 @@ struct Index {
   @State private leftEdgeOn: boolean = true;      // XTH 左侧滑按键 L
   @State private rightEdgeOn: boolean = true;     // XTH 右侧滑按键 R
   @State private comboWindow: string = '300';      // XTH 组合输入宽限时间 (touch_combo_window)
-  @State private padShowMode: string = 'auto';     // XTH 触控按键显示/隐藏: auto / on / off  // 'controles'/camera_swipe，默认开
+  @State private padShowMode: string = 'auto';     // XTH 触控按键显示/隐藏: auto / on / off
+  @State private buttonIcons: string = '0';        // XTH 触控按键图标: 图形 / 字母 (touch_button_icons)
+  @State private comboRing: string = '1';          // XTH 超范围划动蓝圈样式: 默认青蓝 / 关闭 (touch_combo_ring)
+  @State private comboSimultaneous: boolean = false; // XTH 组合键同时输入 (touch_combo_simultaneous)  // 'controles'/camera_swipe，默认开
   @State private swipeSpeed: number = 100;   // 'controles'/swipe_speed（25-500%，默认 100）
   @State private slideSwitchOn: boolean = true;  // 'controles'/slide（按键滑动切换）
   private slideDst: string = '';   // 滑动切换后的当前按键标签（''=仍为原键）
@@ -5503,6 +5512,30 @@ struct Index {
                   })
                 }, (c: ChoiceVal) => c.value)
               }.width('100%').height(34)
+              Row({ space: 6 }) {
+                Text('触控按键图标').fontSize(13).fontColor('#F0E4C8').layoutWeight(1)
+                ForEach(BUTTON_ICON_OPTS, (c: ChoiceVal) => {
+                  this.Chip(c.label, this.buttonIcons === c.value, () => {
+                    this.buttonIcons = c.value;
+                    this.pushTouchIniValue('touch_button_icons', c.value);
+                  })
+                }, (c: ChoiceVal) => c.value)
+              }.width('100%').height(34)
+              Row() {
+                Text('组合键同时输入').fontSize(13).fontColor('#F0E4C8').layoutWeight(1)
+                Toggle({ type: ToggleType.Switch, isOn: this.comboSimultaneous })
+                  .selectedColor('#C49646')
+                  .onChange((v: boolean) => { this.comboSimultaneous = v; this.pushTouchIniValue('touch_combo_simultaneous', v ? '1' : '0'); })
+              }.width('100%').height(34)
+              Row({ space: 6 }) {
+                Text('超范围划动蓝圈样式').fontSize(13).fontColor('#F0E4C8').layoutWeight(1)
+                ForEach(COMBO_RING_OPTS, (c: ChoiceVal) => {
+                  this.Chip(c.label, this.comboRing === c.value, () => {
+                    this.comboRing = c.value;
+                    this.pushTouchIniValue('touch_combo_ring', c.value);
+                  })
+                }, (c: ChoiceVal) => c.value)
+              }.width('100%').height(34)
               Row() {
                 Text('左侧滑按键（L）').fontSize(13).fontColor('#F0E4C8').layoutWeight(1)
                 Toggle({ type: ToggleType.Switch, isOn: this.leftEdgeOn })
@@ -6383,6 +6416,10 @@ struct Index {
         this.rightEdgeOn = red !== '0';
         const cw: string = mhrise.getIni('touch_combo_window') as string;
         this.comboWindow = (cw === '250' || cw === '400') ? cw : '300';
+        const bi: string = mhrise.getIni('touch_button_icons') as string;
+        this.buttonIcons = bi === '1' ? '1' : '0';
+        this.comboRing = (mhrise.getIni('touch_combo_ring') as string) !== '0' ? '1' : '0';
+        this.comboSimultaneous = (mhrise.getIni('touch_combo_simultaneous') as string) === '1';
       } catch (eTbd) { /* older runtime */ }
       this.wirebugControlsOn = wbc !== '0';
       this.padOpacity = Number(op);
