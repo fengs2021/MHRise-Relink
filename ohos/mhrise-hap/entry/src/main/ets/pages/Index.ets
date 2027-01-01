@@ -3789,6 +3789,23 @@ struct Index {
               vibrator.startVibration({ type: 'time', duration: VIB_MS[this.vibLevel] }, { id: 0, usage: 'touch' });
             }
           } catch (eV) { /* older runtime */ }
+          // 编辑器里拖动 ITEM BAR 框：运行时回报新的 HUD 偏移 -> 应用到游戏原生道具栏（hud part 1）。
+          try {
+            const hs: string = mhrise.touchHudPoll() as string;
+            if (hs.length > 0) {
+              const pp: string[] = hs.split(',');
+              const dxv: number = Number(pp[0]);
+              const dyv: number = Number(pp[1]);
+              if (!Number.isNaN(dxv) && !Number.isNaN(dyv)) {
+                if (this.hudPartPos.length < 14) this.hudPartPos = new Array<number>(14).fill(0);
+                this.hudPartPos[2] = Math.max(-1, Math.min(1, dxv));
+                this.hudPartPos[3] = Math.max(-1, Math.min(1, dyv));
+                this.hudPartPos = this.hudPartPos.slice();
+                this.publishHudAdjust();
+                this.saveHudAdjust();
+              }
+            }
+          } catch (eH) { /* older runtime */ }
           // 温度/热等级：batteryInfo/thermal 是同步系统查询，每 2 秒一次，推给运行时 HUD（XTH 同款）。
           this.devStatsTick++;
           if (this.devStatsTick >= 120) {
@@ -6044,6 +6061,8 @@ struct Index {
 
   private stateTick(): void {
     try { this.gameStateNow = mhrise.gameTouchState(); } catch (e) { /* ignore */ }
+    // 把当前道具栏 HUD 偏移推给运行时（编辑器里的 ITEM BAR 框从当前位置开始拖）。
+    try { mhrise.touchHudSet(this.hudPartPos[2] || 0, this.hudPartPos[3] || 0); } catch (eHud) { /* older runtime */ }
     // 6 格道具栏框：探针结果变化时更新 @State，否则 build 不会重画（之前框一直不出现）。
     const boxNow: number[] = (this.playing && this.showPad) ? this.itemBarWindowBox() : [];
     if (boxNow.length !== this.itemBarBoxArr.length ||

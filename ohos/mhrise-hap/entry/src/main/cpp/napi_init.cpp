@@ -216,6 +216,10 @@ TouchGetFn g_touch_poll_settings = nullptr;
 TouchGetFn g_touch_poll_vibrate = nullptr;
 using TouchStateFn = void (*)(unsigned);
 TouchStateFn g_touch_set_state = nullptr;  // push rise_touch::state() to the runtime pad (sheathed bit)
+using HudOffFn = void (*)(float, float);
+using HudPollFn = int (*)(float*, float*);
+HudOffFn g_touch_set_hud = nullptr;
+HudPollFn g_touch_poll_hud = nullptr;
 static std::atomic<int> g_touch_show_mode{0};  // 0 auto (hide w/ controller), 1 always on, 2 off
 using ThermalSetFn = void (*)(int32_t, int32_t);
 ThermalSetFn g_thermal_set = nullptr;
@@ -235,6 +239,8 @@ void ResolveTouchControls() {
     g_touch_visible = reinterpret_cast<TouchGetFn>(dlsym(lib, "nnsdk_touch_visible"));
     g_touch_set_gamepad = reinterpret_cast<TouchFlagFn>(dlsym(lib, "nnsdk_touch_set_gamepad"));
     g_touch_edit_begin = reinterpret_cast<TouchFlagFn>(dlsym(lib, "nnsdk_touch_edit_begin"));
+    g_touch_set_hud = reinterpret_cast<HudOffFn>(dlsym(lib, "nnsdk_touch_set_hud_offset"));
+    g_touch_poll_hud = reinterpret_cast<HudPollFn>(dlsym(lib, "nnsdk_touch_poll_hud_offset"));
     g_touch_editing = reinterpret_cast<TouchGetFn>(dlsym(lib, "nnsdk_touch_editing"));
     g_touch_set_state = reinterpret_cast<TouchStateFn>(dlsym(lib, "nnsdk_touch_set_game_state"));
     g_touch_poll_settings = reinterpret_cast<TouchGetFn>(dlsym(lib, "nnsdk_touch_poll_settings"));
@@ -1205,6 +1211,35 @@ void menu_confirm(bool down) {
     else g_input.buttons.fetch_and(~1ull);
 }
 
+napi_value TouchHudSet(napi_env env, napi_callback_info info) {
+    size_t argc = 2;
+    napi_value argv[2] = {nullptr};
+    double dx = 0, dy = 0;
+    if (napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr) != napi_ok || argc < 2 ||
+        !NumArg(env, argv[0], &dx) || !NumArg(env, argv[1], &dy))
+        return ThrowErr(env, "touchHudSet expects (dx, dy)");
+    ResolveTouchControls();
+    if (g_touch_set_hud) g_touch_set_hud(static_cast<float>(dx), static_cast<float>(dy));
+    napi_value out = nullptr;
+    napi_get_undefined(env, &out);
+    return out;
+}
+
+napi_value TouchHudPoll(napi_env env, napi_callback_info /*info*/) {
+    ResolveTouchControls();
+    float dx = 0, dy = 0;
+    if (!g_touch_poll_hud || !g_touch_poll_hud(&dx, &dy)) {
+        napi_value empty = nullptr;
+        napi_create_string_utf8(env, "", NAPI_AUTO_LENGTH, &empty);
+        return empty;
+    }
+    char buf[64];
+    snprintf(buf, sizeof buf, "%.5f,%.5f", dx, dy);
+    napi_value out = nullptr;
+    napi_create_string_utf8(env, buf, NAPI_AUTO_LENGTH, &out);
+    return out;
+}
+
 napi_value HudPosition(napi_env env, napi_callback_info info) {
     size_t argc = 3;
     napi_value argv[3] = {nullptr};
@@ -1959,6 +1994,8 @@ napi_value Init(napi_env env, napi_value exports) {
         {"setDeviceStats", nullptr, SetDeviceStats, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"cameraSwipe", nullptr, CameraSwipe, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"gameTouchState", nullptr, GameTouchState, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"touchHudSet", nullptr, TouchHudSet, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"touchHudPoll", nullptr, TouchHudPoll, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"hudPosition", nullptr, HudPosition, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"menuPoint", nullptr, MenuPoint, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"itemPouchPoint", nullptr, ItemPouchPoint, nullptr, nullptr, nullptr, napi_default, nullptr},

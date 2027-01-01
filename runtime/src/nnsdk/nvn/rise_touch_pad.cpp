@@ -69,6 +69,8 @@ struct PadCfg {
 };
 PadCfg g_cfg;
 std::atomic<unsigned> g_game_state{0};  // rise_touch::State bits, pushed from the shell
+std::atomic<float> g_hud_dx{0.f}, g_hud_dy{0.f};  // item bar HUD offset -> shell hudPosition
+std::atomic<bool> g_hud_dirty{false};
 float g_alpha = 1.f;  // opacity multiplier used by fade() while drawing the controls
 
 enum Ctl {
@@ -171,6 +173,8 @@ struct PadState {
     int drag = -1;         // the finger's control being dragged
     float drag_dx = 0, drag_dy = 0;
     bool weapon_menu = false;  // the W: button's list of Town + 14 weapon profiles is open
+    bool hud_drag = false;     // the editor's ITEM BAR box is being dragged
+    float hud_gx = 0, hud_gy = 0;
 };
 PadState g_pad;
 int g_layout_weapon = 0;        // 0 = common/town layout, 1..14 = weapon type+1 (Lua state bits 20..24)
@@ -1318,6 +1322,19 @@ void draw(float w, float h) {
     }
     if (g_pad.editing) {
         g_alpha = 1.f;
+        {
+            const float bw = w * .08f, bh = h * .12f;
+            const float cx = (.83f + g_hud_dx.load()) * w, cy = (.91f + g_hud_dy.load()) * h;
+            const ImVec2 a(cx - bw * .5f, cy - bh * .5f), b(cx + bw * .5f, cy + bh * .5f);
+            dl->AddRectFilled(a, b, IM_COL32(86, 224, 255, 36));
+            dl->AddRect(a, b, g_pad.hud_drag ? GLOW : IM_COL32(86, 224, 255, 220), 0.f, 0, std::max(2.f, h * .004f));
+            ImFont* hf = font_or_null();
+            if (hf) {
+                const float fs = std::max(10.f, h * .022f);
+                const ImVec2 ts = hf->CalcTextSizeA(fs, FLT_MAX, 0, "ITEM BAR");
+                dl->AddText(hf, fs, ImVec2(cx - ts.x * .5f, cy - ts.y * .5f), IM_COL32(86, 224, 255, 255), "ITEM BAR");
+            }
+        }
         draw_editor_panel(dl, w, h, g_pad);
     }
     g_alpha = 1.f;
@@ -1384,6 +1401,31 @@ bool finger(int32_t id, float x, float y, int state) {
     const float px = x * w, py = y * h;
 
     if (g_pad.editing) {  // the editor owns the fingers while it is open
+        {
+            const float bw = w * .08f, bh = h * .12f;
+            const float cx = (.83f + g_hud_dx.load()) * w, cy = (.91f + g_hud_dy.load()) * h;
+            const bool in_box = px >= cx - bw * .5f && px <= cx + bw * .5f && py >= cy - bh * .5f && py <= cy + bh * .5f;
+            if (state == 1 && in_box) {
+                g_pad.hud_drag = true;
+                g_pad.hud_gx = px - cx;
+                g_pad.hud_gy = py - cy;
+                Finger* hf2 = finger_slot(id, true);
+                if (hf2) hf2->ctl = -2;
+                return true;
+            }
+            if (g_pad.hud_drag && state == 3) {
+                g_hud_dx.store(std::clamp((px - g_pad.hud_gx) / w - .83f, -1.f, 1.f));
+                g_hud_dy.store(std::clamp((py - g_pad.hud_gy) / h - .91f, -1.f, 1.f));
+                g_hud_dirty.store(true);
+                return true;
+            }
+            if (g_pad.hud_drag && (state == 0 || state == 2)) {
+                g_pad.hud_drag = false;
+                Finger* hf2 = finger_slot(id, false);
+                if (hf2) *hf2 = Finger{};
+                return true;
+            }
+        }
         if (state == 1) {
             const int b = edit_button_at(px, py, w, h);
             if (b >= 0) {  // the panel: Save / Cancel / +/- / Hide / Grid / Defaults
@@ -1736,6 +1778,18 @@ void pump(NnsdkInput* input) {
 }
 
 void set_game_state(unsigned state) { g_game_state.store(state, std::memory_order_relaxed); }
+
+void set_hud_offset(float dx, float dy) {
+    g_hud_dx.store(std::clamp(dx, -1.f, 1.f));
+    g_hud_dy.store(std::clamp(dy, -1.f, 1.f));
+}
+
+bool poll_hud_offset(float* dx, float* dy) {
+    if (!g_hud_dirty.exchange(false)) return false;
+    if (dx) *dx = g_hud_dx.load();
+    if (dy) *dy = g_hud_dy.load();
+    return true;
+}
 
 bool visible() {
     std::lock_guard lock(g_mu);

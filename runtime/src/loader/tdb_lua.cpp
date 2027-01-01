@@ -16,6 +16,8 @@
 #include "loader/wide_screens.h"
 #include "loader/hud_layout.h"
 #include "loader/rise_touch.h"
+#include "loader/rise_hud_layout.h"
+#include "loader/rise_menu_pointer.h"
 #include "loader/mod_sound.h"
 #include "loader/other_hunters.h"
 #include "loader/tdb71.h"
@@ -688,6 +690,12 @@ void on_player_update(uintptr_t context, uintptr_t manager) {
   // Sample the game state with the TDB Lua script (rise_game_state.lua.h): the state bits carry
   // HuntHud/CanRun/Village/Menu and CanRun (bit 4) is set only while the weapon is sheathed.
   rise_touch::update(p.main, p.tdb, context, manager,
+      p.main.addr(update_rva) - p.encoded(update_method));
+  // HUD layout / menu-pointer samplers: without these the hudPosition NAPI only stored offsets and the
+  // game's HUD never moved (Settings -> Adjust HUD did nothing).
+  rise_hud_layout::update(p.main, p.tdb, context, manager,
+      p.main.addr(update_rva) - p.encoded(update_method));
+  rise_menu_pointer::update(p.main, p.tdb, context, manager,
       p.main.addr(update_rva) - p.encoded(update_method));
   if (!p.pending.load(std::memory_order_relaxed))
     return;

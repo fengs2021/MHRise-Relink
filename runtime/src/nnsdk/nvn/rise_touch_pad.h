@@ -30,6 +30,8 @@ bool visible();
 void set_visible(bool on);
 // Latest rise_touch::state() bits from the Lua sampler (pushed by the shell): CanRun (4) = weapon sheathed.
 void set_game_state(unsigned state);
+void set_hud_offset(float dx, float dy);
+bool poll_hud_offset(float* dx, float* dy);
 // A real gamepad is in the player's hands: the whole pad (gear included) stays off the screen, and its
 // fingers all go to the game. Set from the shell's gamepad watchdog (napi_init.cpp), MHGU-XX's TOUCH_AUTO.
 void set_gamepad_hidden(bool on);

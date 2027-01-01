@@ -20,4 +20,6 @@ int nnsdk_touch_editing(void);
 int nnsdk_touch_poll_vibrate(void);
 // Latest rise_touch::state() bits (CanRun=4: weapon sheathed). Pushed from the shell's state poll.
 void nnsdk_touch_set_game_state(unsigned state);
+void nnsdk_touch_set_hud_offset(float dx, float dy);
+int nnsdk_touch_poll_hud_offset(float* dx, float* dy);
 }
