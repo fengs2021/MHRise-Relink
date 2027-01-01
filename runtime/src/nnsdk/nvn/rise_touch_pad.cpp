@@ -162,6 +162,7 @@ struct PadState {
     bool grid = true;
     int drag = -1;         // the finger's control being dragged
     float drag_dx = 0, drag_dy = 0;
+    bool weapon_menu = false;  // the W: button's list of Town + 14 weapon profiles is open
 };
 PadState g_pad;
 int g_layout_weapon = 0;        // 0 = common/town layout, 1..14 = weapon type+1 (Lua state bits 20..24)
@@ -180,6 +181,10 @@ const char* weapon_short(int profile) {
                                           "SnS", "DB", "HH", "CB", "IG", "Bow"};
     return profile > 0 && profile <= 14 ? names[profile] : names[0];
 }
+const char* const WEAPON_LIST_LABEL[15] = {"Town", "Great Sword", "Switch Axe", "Long Sword", "Light Bowgun",
+    "Heavy Bowgun", "Hammer", "Gunlance", "Lance", "Sword&Shield", "Dual Blades", "Hunting Horn",
+    "Charge Axe", "Insect Glaive", "Bow"};
+constexpr int WEAPON_PROFILES = 15;
 
 std::atomic<uint64_t> g_fingers_down{0};  // bit per control, for the pressed look
 
@@ -323,6 +328,24 @@ void edit_panel(float w, float h, ImVec2* panel_org, float* panel_h, ImVec2 btn[
     *panel_org = ImVec2(x0 - pad, y0 - pad);
     *panel_h = bh * 2 + rowgap + pad * 2;
     *btn_sz = ImVec2(bw, bh);
+}
+
+// The W: button opens this list (XTH's 武器种类 list instead of a blind cycle): 15 profiles, 3 columns x 5 rows.
+void edit_weapon_panel(float w, float h, ImVec2 out[WEAPON_PROFILES], ImVec2* sz) {
+    const float bh = std::max(28.f, h * .072f);
+    const float pad = bh * .30f;
+    const float rowgap = bh * .28f;
+    const float bw = std::max(96.f, bh * 1.95f);
+    const float ch = bh * .85f;
+    const float cgap = ch * .20f;
+    const float total = bw * 3 + pad * 2;
+    const float x0 = (w - total) * .5f;
+    const float y0 = h * .035f + bh * 2 + rowgap + pad * 2 + bh * .20f;
+    for (int i = 0; i < WEAPON_PROFILES; i++) {
+        const int r = i / 3, c = i % 3;
+        out[i] = ImVec2(x0 + c * (bw + pad), y0 + r * (ch + cgap));
+    }
+    *sz = ImVec2(bw, ch);
 }
 
 // ---- drawing ------------------------------------------------------------------------------------------------
@@ -592,6 +615,25 @@ void plate(ImDrawList* dl, ImVec2 a, ImVec2 b, float line, float alpha, bool lit
     dl->AddRectFilled(ImVec2(a.x, b.y - line), ImVec2(b.x, b.y), fade(RED, alpha));
 }
 
+void draw_weapon_menu(ImDrawList* dl, float w, float h) {
+    ImVec2 cell[WEAPON_PROFILES], sz;
+    edit_weapon_panel(w, h, cell, &sz);
+    const float line = std::max(1.5f, h * .004f);
+    const float margin = sz.y * .28f;
+    plate(dl, ImVec2(cell[0].x - margin, cell[0].y - margin),
+          ImVec2(cell[2].x + sz.x + margin, cell[14].y + sz.y + margin), line, 1.f, false);
+    ImFont* font = font_or_null();
+    for (int i = 0; i < WEAPON_PROFILES; i++) {
+        const bool cur = i == g_layout_weapon;
+        plate(dl, cell[i], ImVec2(cell[i].x + sz.x, cell[i].y + sz.y), line * .8f, .95f, cur);
+        if (!font) continue;
+        const float fs = std::max(10.f, sz.y * .38f);
+        const ImVec2 ts = font->CalcTextSizeA(fs, FLT_MAX, 0, WEAPON_LIST_LABEL[i]);
+        dl->AddText(font, fs, ImVec2(cell[i].x + (sz.x - ts.x) * .5f, cell[i].y + (sz.y - ts.y) * .5f),
+                    cur ? GLOW : INK, WEAPON_LIST_LABEL[i]);
+    }
+}
+
 void draw_editor_panel(ImDrawList* dl, float w, float h, const PadState& s) {
     ImVec2 org, bsz, btn[E_COUNT];
     float ph = 0;
@@ -636,6 +678,7 @@ void draw_editor_panel(ImDrawList* dl, float w, float h, const PadState& s) {
         const ImVec2 ts = font->CalcTextSizeA(sz, FLT_MAX, 0, name);
         dl->AddText(font, sz, ImVec2((w - ts.x) * .5f, org.y + ph + h * .012f), GLOW, name);
     }
+    if (s.weapon_menu) draw_weapon_menu(dl, w, h);
 }
 
 // The editor's panel actions, applied under g_mu (finger()'s editing branch and editor_finger() share this).
@@ -647,6 +690,16 @@ int edit_button_at(float px, float py, float w, float h) {
     for (int i = 0; i < E_COUNT; i++)
         if (px >= btn[i].x && px <= btn[i].x + bsz.x && py >= btn[i].y && py <= btn[i].y + bsz.y) return i;
     return -1;
+}
+
+// -1 = the weapon list is closed; -2 = it is open and the finger is outside every cell.
+int edit_weapon_at(float px, float py, float w, float h) {
+    if (!g_pad.weapon_menu) return -1;
+    ImVec2 cell[WEAPON_PROFILES], sz;
+    edit_weapon_panel(w, h, cell, &sz);
+    for (int i = 0; i < WEAPON_PROFILES; i++)
+        if (px >= cell[i].x && px <= cell[i].x + sz.x && py >= cell[i].y && py <= cell[i].y + sz.y) return i;
+    return -2;
 }
 
 // ---- fingers ------------------------------------------------------------------------------------------------
@@ -928,6 +981,7 @@ void recompute_locked() {
 }
 
 void edit_button_apply(int b) {
+    if (b != E_WEAPON) g_pad.weapon_menu = false;
     switch (b) {
     case E_SIZE_DOWN:
     case E_SIZE_UP: {
@@ -945,11 +999,7 @@ void edit_button_apply(int b) {
         break;
     }
     case E_WEAPON:
-        save_layout_locked();                 // persist the profile being left
-        g_layout_weapon = (g_layout_weapon + 1) % 15;  // Town -> GS .. Bow -> Town
-        load_layout_locked();
-        g_pad.sel = -1;
-        g_pad.drag = -1;
+        g_pad.weapon_menu = !g_pad.weapon_menu;  // open the profile list (pick one with edit_weapon_pick)
         break;
     case E_HIDE:
         if (g_pad.sel >= 0) g_pad.layout.shown[g_pad.sel] = !g_pad.layout.shown[g_pad.sel];
@@ -966,6 +1016,7 @@ void edit_button_apply(int b) {
         load_layout_locked();  // discard the drags since the last save
         g_pad.editing = false;
         g_pad.drag = -1;
+        g_pad.weapon_menu = false;
         for (Finger& f : g_fingers) f = Finger{};
         recompute_locked();
         break;
@@ -973,6 +1024,7 @@ void edit_button_apply(int b) {
         save_layout_locked();
         g_pad.editing = false;
         g_pad.drag = -1;
+        g_pad.weapon_menu = false;
         for (Finger& f : g_fingers) f = Finger{};
         recompute_locked();
         break;
@@ -981,6 +1033,15 @@ void edit_button_apply(int b) {
     }
 }
 
+void edit_weapon_pick(int wp) {
+    if (wp < 0 || wp >= WEAPON_PROFILES) return;
+    save_layout_locked();          // persist the profile being left
+    g_layout_weapon = wp;
+    load_layout_locked();
+    g_pad.sel = -1;
+    g_pad.drag = -1;
+    g_pad.weapon_menu = false;
+}
 
 }  // namespace
 
@@ -1103,8 +1164,15 @@ bool editor_finger(int32_t id, float x, float y, int state) {
     const float px = x * w, py = y * h;
     if (state != 1) return true;  // the editor owns every finger while it is open
     const int b = edit_button_at(px, py, w, h);
-    if (b < 0) return true;
-    edit_button_apply(b);
+    if (b >= 0) {
+        edit_button_apply(b);
+        return true;
+    }
+    if (g_pad.weapon_menu) {
+        const int wp = edit_weapon_at(px, py, w, h);
+        if (wp >= 0) edit_weapon_pick(wp);
+        else g_pad.weapon_menu = false;
+    }
     return true;
 }
 
@@ -1150,6 +1218,14 @@ bool finger(int32_t id, float x, float y, int state) {
             if (b >= 0) {  // the panel: Save / Cancel / +/- / Hide / Grid / Defaults
                 edit_button_apply(b);
                 return true;
+            }
+            if (g_pad.weapon_menu) {
+                const int wp = edit_weapon_at(px, py, w, h);
+                if (wp >= 0) {
+                    edit_weapon_pick(wp);
+                    return true;
+                }
+                g_pad.weapon_menu = false;  // tap outside the list closes it
             }
         }
         Finger* f = finger_slot(id, state == 1);
@@ -1447,6 +1523,7 @@ void edit_begin() {
     g_pad.editing = true;
     g_pad.sel = -1;
     g_pad.drag = -1;
+    g_pad.weapon_menu = false;
     for (Finger& f : g_fingers) f = Finger{};  // no key stays held while the layout is edited
     recompute_locked();
     fprintf(stderr, "[touch] layout editor\n");
@@ -1457,6 +1534,7 @@ void edit_cancel() {
     std::lock_guard lock(g_mu);
     g_pad.editing = false;
     g_pad.drag = -1;
+    g_pad.weapon_menu = false;
     for (Finger& f : g_fingers) f = Finger{};
     recompute_locked();
 }
