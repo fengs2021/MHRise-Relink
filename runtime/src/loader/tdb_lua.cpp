@@ -501,6 +501,7 @@ bool load_scripts(lua_State *L, const fs::path &directory) {
       const char *error = lua_tostring(L, -1);
       auto message = path.filename().string() + ": " + (error ? error : "non-string Lua error");
       report(message.c_str(), true);
+      std::fprintf(stdout, "[RiseLua] script error: %s\n", message.c_str());
       mod_lua::script_error(message);
       lua_pop(L, 1);
       mod_lua::rollback(L, previous);
@@ -508,6 +509,7 @@ bool load_scripts(lua_State *L, const fs::path &directory) {
       ok = false;
     } else {
       report(("Loaded " + path.filename().string()).c_str());
+      std::fprintf(stdout, "[RiseLua] loaded %s\n", path.filename().string().c_str());
     }
   }
   return ok;

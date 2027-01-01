@@ -3,6 +3,12 @@
 #include "loader/live_read.h"
 #include "loader/lua_values.h"
 #include "loader/rise_touch.h"
+#include "loader/lua_mod_hooks.h"
+#include <cstring>
+#include "nnsdk/ini.h"
+#include <cstdio>
+#include <ctime>
+#include <filesystem>
 // Platform-neutral logging: hilog on the OHOS port (MHRISE_OHOS), Android log otherwise.
 #ifdef MHRISE_OHOS
 #include <hilog/log.h>
@@ -55,23 +61,53 @@ constexpr char radial_script[] =
 constexpr char shortcut_script[] =
 #include "rise_shortcut_layout.lua.h"
 ;
+constexpr char item_probe_script[] =
+#include "loader/rise_item_probe.lua.h"
+;
+
+// write_probe_file(name, text): writes <data>/<name> for the shell / the user (recovered whole, atomically).
+static int write_probe_file(lua_State *L) {
+    const char *name = luaL_checkstring(L, 1);
+    size_t size = 0;
+    const char *text = luaL_checklstring(L, 2, &size);
+    if (!name || !text || strstr(name, "..") || name[0] == '/') return 0;
+    std::string dir;
+    if (const char *priv = std::getenv("NIER_INTERNO")) dir = priv;
+    if (dir.empty()) dir = nnsdk::ini::data_dir();
+    if (dir.empty()) return 0;
+    const std::string path = dir + "/" + name;
+    if (FILE *f = fopen((path + ".tmp").c_str(), "wb")) {
+        fwrite(text, 1, size, f);
+        fclose(f);
+        std::rename((path + ".tmp").c_str(), path.c_str());
+    }
+    return 0;
+}
 struct Runtime {
     rise::ReadFrame frame;
     std::unique_ptr<lua_State, decltype(&lua_close)> vm{luaL_newstate(), lua_close};
     int functions[part_count];
     bool active[part_count]{};
     std::string errors[part_count];
+    int probe = LUA_NOREF;
+    int64_t last_probe = 0;
     Runtime(const Module &main, rise::Tdb &db, uintptr_t context, uintptr_t manager, uintptr_t base)
         : frame{main, db, context, manager, base} {
         if (!vm) throw std::runtime_error("HUD layout runtime allocation failed");
         auto *L = vm.get();
         luaL_requiref(L, "_G", luaopen_base, 1); lua_pop(L, 1);
+        luaL_requiref(L, "string", luaopen_string, 1); lua_pop(L, 1);
+        luaL_requiref(L, "table", luaopen_table, 1); lua_pop(L, 1);
+        luaL_requiref(L, "math", luaopen_math, 1); lua_pop(L, 1);
         mod_lua::open_values(L);
         rise::open_live_read(L, frame);
+        lua_pushcfunction(L, write_probe_file);
+        lua_setglobal(L, "write_probe_file");
         auto load = [&](const char *source) {
             if (luaL_loadstring(L, source) || lua_pcall(L, 0, 1, 0))
                 throw std::runtime_error(lua_tostring(L, -1) ? lua_tostring(L, -1) : "HUD layout script failed");
         };
+        load(item_probe_script); probe = luaL_ref(L, LUA_REGISTRYINDEX);
         load(transform); lua_setglobal(L, "create_hud_transform");
         load(map_script); functions[0] = luaL_ref(L, LUA_REGISTRYINDEX);
         load(item_script); functions[1] = luaL_ref(L, LUA_REGISTRYINDEX);
@@ -96,7 +132,6 @@ void update(const Module &main, rise::Tdb &db, uintptr_t context, uintptr_t mana
     static thread_local bool updating = false;
     if (updating || !context || !manager) return;
     static std::unique_ptr<Runtime> runtime;
-    if (!started.load() && std::all_of(positions.begin(), positions.end(), [](const auto &p) { return !p.load(); })) return;
     using Clock = std::chrono::steady_clock;
     const auto now = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now().time_since_epoch()).count();
     const bool follow_map = positions[0].load() &&
@@ -140,6 +175,27 @@ void update(const Module &main, rise::Tdb &db, uintptr_t context, uintptr_t mana
                     r.errors[i] = message;
                 }
             } else r.active[i] = lua_toboolean(L, -1);
+            lua_pop(L, 1);
+        }
+        if (now - r.last_probe >= 800) {
+            r.last_probe = now;
+            lua_rawgeti(L, LUA_REGISTRYINDEX, r.probe);
+            if (lua_pcall(L, 0, 1, 0)) {
+                const char *e = lua_tostring(L, -1);
+                std::string msg = std::string("ITEM_BAR_PROBE_ERROR: ") + (e ? e : "non-string");
+                lua_pushcfunction(L, write_probe_file);
+                lua_pushstring(L, "item_bar_tree.txt");
+                lua_pushlstring(L, msg.data(), msg.size());
+                lua_pcall(L, 2, 0, 0);
+                mod_lua::log_message(5, msg.c_str());
+            } else if (lua_type(L, -1) == LUA_TSTRING) {
+                size_t sz = 0;
+                const char *txt = lua_tolstring(L, -1, &sz);
+                lua_pushcfunction(L, write_probe_file);
+                lua_pushstring(L, "item_bar_tree.txt");
+                lua_pushlstring(L, txt, sz);
+                lua_pcall(L, 2, 0, 0);
+            }
             lua_pop(L, 1);
         }
         lua_gc(L, LUA_GCSTEP, 32);
