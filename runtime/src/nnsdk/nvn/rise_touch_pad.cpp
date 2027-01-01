@@ -1200,6 +1200,9 @@ bool finger(int32_t id, float x, float y, int state) {
                 if (fs->ctl == C_SETTINGS && fs->t0 > 0) {
                     if (ms_now() - fs->t0 >= 800) g_edit_request.store(1);
                     else g_settings_request.store(1);
+                    // A gear tap while hidden brings the buttons back too (the shell only re-sends visible on
+                    // change, so this local show persists until the next real hide).
+                    g_pad.visible = true;
                 }
                 *fs = Finger{};
                 recompute_locked();

@@ -1038,7 +1038,10 @@ napi_value SetTouchEx(napi_env env, napi_callback_info info) {
     // The port's own controls: they place themselves in fractions of the surface, so the shell's vp coordinates go
     // in normalized (the runtime's own scaling stays the only place that decides where a control is).
     int consumed = 0;
-    if (g_touch_finger && g_touch_visible && g_touch_visible() && g_touch_surface_w > 0 && g_touch_surface_h > 0) {
+    // Always feed the pad: while it is hidden (loading auto-hide / 触控按键显示隐藏) the runtime keeps the
+    // gear on screen and its finger() hidden branch turns a gear tap into the settings request. Gating this on
+    // g_touch_visible() left the gear drawn but untappable, so the pad could never be brought back.
+    if (g_touch_finger && g_touch_surface_w > 0 && g_touch_surface_h > 0) {
         consumed = g_touch_finger(id, static_cast<float>(xd) / g_touch_surface_w,
                                   static_cast<float>(yd) / g_touch_surface_h, state);
     }
