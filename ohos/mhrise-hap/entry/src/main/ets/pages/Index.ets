@@ -4274,6 +4274,26 @@ struct Index {
         this.Launcher()
       }
       if (this.playing) {
+        // 6 格道具栏触摸框（XTH 式所见即所得）：在游戏自己的道具栏上框出 6 个槽位，点哪格选哪格并用药；
+        // 只画边框（hitTestBehavior None），游戏原本的道具图标仍从下面显示。
+        if (this.itemBarWindowBox().length === 4) {
+          ForEach([0, 1, 2, 3, 4, 5], (k: number) => {
+            Row() {
+              Text('' + (k + 1))
+                .fontSize(9).fontColor('#CCE2B65C')
+            }
+            .justifyContent(FlexAlign.Center).alignItems(VerticalAlign.Center)
+            .width((this.itemBarWindowBox()[2] - this.itemBarWindowBox()[0]) / 6 - 2)
+            .height(this.itemBarWindowBox()[3] - this.itemBarWindowBox()[1])
+            .backgroundColor('#1A000000')
+            .borderWidth(1).borderColor('#88C49646').borderRadius(4)
+            .position({
+              x: this.itemBarWindowBox()[0] + k * ((this.itemBarWindowBox()[2] - this.itemBarWindowBox()[0]) / 6),
+              y: this.itemBarWindowBox()[1]
+            })
+            .hitTestBehavior(HitTestMode.None)
+          }, (k: number) => 'ib6-' + k)
+        }
         // 触控层只有一层：libnnsdk 的 ImGui overlay（nvn/rise_touch_pad.cpp）。
         // 旧的 ArkUI Canvas/Path 层已拆除 —— 不再挂载、不再参与命中；绘制、输入、编辑全部在运行时层。
         // （padVisible/padUseCanvas/enterEditLayout 等旧层代码保留在文件里但无挂载点，随后可删。）
