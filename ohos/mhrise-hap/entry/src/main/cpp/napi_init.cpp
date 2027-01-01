@@ -736,7 +736,17 @@ void RunExecute(napi_env /*env*/, void* data) {
     // Always write to the app sandbox (readable via hdc -b), not the user-picked
     // config folder which may be outside our shell-visible paths.
     {
-        const std::string log = "/data/storage/el2/base/haps/entry/files/loader_stdout.log";
+        // Log into the user-picked settings/data folder (cfgDir) so it can be read/copied from the file
+        // manager without hdc -b; fall back to the sandbox path if that folder is not writable.
+        const std::string sandbox = "/data/storage/el2/base/haps/entry/files/loader_stdout.log";
+        std::string log = sandbox;
+        if (!state->internal_dir.empty()) {
+            const std::string wanted = state->internal_dir + "/loader_stdout.log";
+            if (FILE* probe = fopen(wanted.c_str(), "a")) {
+                fclose(probe);
+                log = wanted;
+            }
+        }
         (void)freopen(log.c_str(), "w", stdout);
         (void)freopen(log.c_str(), "a", stderr);
         setvbuf(stdout, nullptr, _IOLBF, 0);

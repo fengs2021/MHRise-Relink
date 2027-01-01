@@ -2066,8 +2066,13 @@ struct Index {
   // 兜底：runtime 启动日志里有「[nvn] reloj del juego: us-16.0.1」，直接读出来显示。
   private versionFromRuntimeLog(): string {
     try {
-      const logPath: string = this.ctx === null ? '' : this.ctx.filesDir + '/loader_stdout.log';
-      if (logPath.length === 0 || !fs.accessSync(logPath)) return '';
+      // 日志现在写在设置文件夹（cfgDir）里，先读它，旧版沙箱路径作为兜底。
+      const cfgLog: string = this.cfgDir.length > 0 ? this.cfgDir + '/loader_stdout.log' : '';
+      const sandboxLog: string = this.ctx === null ? '' : this.ctx.filesDir + '/loader_stdout.log';
+      let logPath: string = '';
+      if (cfgLog.length > 0) { try { if (fs.accessSync(cfgLog)) logPath = cfgLog; } catch (eC) { /* ignore */ } }
+      if (logPath.length === 0) { try { if (sandboxLog.length > 0 && fs.accessSync(sandboxLog)) logPath = sandboxLog; } catch (eS) { /* ignore */ } }
+      if (logPath.length === 0) return '';
       const f: fs.File = fs.openSync(logPath, fs.OpenMode.READ_ONLY);
       const buf: ArrayBuffer = new ArrayBuffer(262144);
       const n: number = fs.readSync(f.fd, buf);
