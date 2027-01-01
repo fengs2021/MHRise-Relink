@@ -40,7 +40,7 @@ local function open_menu(gui)
     end
     return false
 end
-return function()
+local function base_state()
     local manager = sdk.get_managed_singleton('snow.player.PlayerManager')
     local hunter = manager and manager:call('findMasterPlayer()')
     local gui = sdk.get_managed_singleton('snow.gui.GuiManager')
@@ -55,5 +55,16 @@ return function()
     local village = call(game, 'getStatus()') == 1 and 32 or 0
     if hunter:call('isWeaponOn()') then return (gui:call('isOpenHud()') and 2 or 0) | village end
     return (gui:call('isOpenHud()') and 6 or 4) | village
+end
+-- 武器类型 (snow.player.PlayerBase._playerWeaponType, 0..13) in bits 20..24 (index 1..14, 0 = none/town):
+-- 0 GreatSword, 1 SlashAxe, 2 LongSword, 3 LightBowGun, 4 HeavyBowGun, 5 Hammer, 6 GunLance,
+-- 7 Lance, 8 ShortSword, 9 DualBlade, 10 Horn, 11 ChargeAxe, 12 InsectGlaive, 13 Bow.
+return function()
+    local state = base_state()
+    local manager = sdk.get_managed_singleton('snow.player.PlayerManager')
+    local hunter = manager and manager:call('findMasterPlayer()')
+    local t = hunter and hunter:get_field('_playerWeaponType')
+    if type(t) == 'number' and t >= 0 and t <= 13 and t % 1 == 0 then state = state | ((t + 1) << 20) end
+    return state
 end
 )lua"

@@ -164,7 +164,22 @@ struct PadState {
     float drag_dx = 0, drag_dy = 0;
 };
 PadState g_pad;
+int g_layout_weapon = 0;        // 0 = common/town layout, 1..14 = weapon type+1 (Lua state bits 20..24)
 bool g_gamepad_hidden = false;  // a real controller is in hand: draw nothing, take no fingers
+
+// XTH weapon profiles: in a quest the game state carries the weapon type (Lua _playerWeaponType in bits
+// 20..24, index 1..14); the touch layout then comes from that weapon's profile file, else the common one.
+int active_weapon_profile() {
+    const unsigned gs = g_game_state.load(std::memory_order_relaxed);
+    const int wt = static_cast<int>((gs >> 20) & 0x1Fu);
+    const bool quest_hud = (gs & 2u) != 0;  // HuntHud
+    return (quest_hud && wt > 0 && wt <= 14) ? wt : 0;
+}
+const char* weapon_short(int profile) {
+    static const char* const names[15] = {"Town", "GS", "SA", "LS", "LBG", "HBG", "Ham", "GL", "Lnc",
+                                          "SnS", "DB", "HH", "CB", "IG", "Bow"};
+    return profile > 0 && profile <= 14 ? names[profile] : names[0];
+}
 
 std::atomic<uint64_t> g_fingers_down{0};  // bit per control, for the pressed look
 
@@ -190,15 +205,18 @@ Layout defaults() {
 }
 
 std::string layout_path() {
-    // The app's working folder, beside mhr.ini (NIER_DATA), like MHGU-XX keeps touch_layout_relink.txt.
+    // The app's working folder, beside mhr.ini (NIER_DATA). Common layout: touch_layout_pad.txt; weapon
+    // profiles: touch_layout_pad_w<type>.txt (same # touchpad2 format).
     const char* env = getenv("NIER_DATA");
     std::string dir = (env && *env) ? env : ".";
-    return dir + "/touch_layout_pad.txt";
+    if (g_layout_weapon <= 0) return dir + "/touch_layout_pad.txt";
+    return dir + "/touch_layout_pad_w" + std::to_string(g_layout_weapon - 1) + ".txt";
 }
 
 void load_layout_locked() {
     Layout& l = g_pad.layout;
     l = defaults();
+    g_pad.loaded = true;  // a missing profile file simply means defaults for this profile
     FILE* f = fopen(layout_path().c_str(), "r");
     if (!f) return;
     char line[160];
@@ -286,8 +304,8 @@ int dpad_part(Geo g, float x, float y, bool held) {
 
 // The editor's panel: a row of buttons at the top (MHGU-XX's editor_panel), and this port's own labels.
 // XTH editor toolbar layout (two rows): scale -, scale +, opacity -, opacity +, grid / hide, defaults, cancel, save.
-enum EditBtn { E_SIZE_DOWN, E_SIZE_UP, E_ALPHA_DOWN, E_ALPHA_UP, E_GRID, E_HIDE, E_DEFAULT, E_CANCEL, E_SAVE, E_COUNT };
-const char* const EDIT_LABEL[E_COUNT] = {"-Size", "+Size", "-Alpha", "+Alpha", "Grid", "Hide", "Defaults", "Cancel", "Save"};
+enum EditBtn { E_SIZE_DOWN, E_SIZE_UP, E_ALPHA_DOWN, E_ALPHA_UP, E_GRID, E_WEAPON, E_HIDE, E_DEFAULT, E_CANCEL, E_SAVE, E_COUNT };
+const char* const EDIT_LABEL[E_COUNT] = {"-Size", "+Size", "-Alpha", "+Alpha", "Grid", "W:Town", "Hide", "Defaults", "Cancel", "Save"};
 constexpr int EDIT_COLS = 5;
 
 void edit_panel(float w, float h, ImVec2* panel_org, float* panel_h, ImVec2 btn[E_COUNT], ImVec2* btn_sz) {
@@ -320,12 +338,22 @@ const ImU32 PANEL_LIT = IM_COL32(96, 52, 30, 255);
 ImU32 fade(ImU32 c, float a) {
     return (c & 0x00ffffffu) | ((ImU32)std::clamp(((c >> 24) & 0xff) * a * g_alpha, 0.0f, 255.0f) << 24);
 }
+
 ImVec2 P(ImVec2 c, float s, float x, float y) { return ImVec2(c.x + x * s, c.y + y * s); }
 ImVec2 add(ImVec2 a, ImVec2 b, float k) { return ImVec2(a.x + b.x * k, a.y + b.y * k); }
 
 // ImGui's default font is always there once NewFrame ran, but a backend that failed to build its atlas leaves
 // GetFont() null: the discs still draw, the glyphs are skipped, and the overlay never dereferences null.
 ImFont* font_or_null() { return ImGui::GetFont(); }
+
+void edit_label(ImDrawList* dl, Geo g, const char* name, float h) {
+    ImFont* f = font_or_null();
+    if (!f || !name || !*name) return;
+    const float fs = std::max(10.f, h * .022f);
+    const ImVec2 ts = f->CalcTextSizeA(fs, FLT_MAX, 0, name);
+    dl->AddText(f, fs, ImVec2(g.c.x - ts.x * .5f, g.c.y + g.r + h * .006f), fade(INK, .9f), name);
+}
+
 
 void sword_along(ImDrawList* dl, ImVec2 c, ImVec2 u, float len, float bw, float guard, ImU32 col, ImU32 deep, bool fuller) {
     ImVec2 n(-u.y, u.x), base = add(c, u, -.18f * len), tip = add(c, u, .62f * len), sh = add(tip, u, -bw * 1.1f);
@@ -584,6 +612,10 @@ void draw_editor_panel(ImDrawList* dl, float w, float h, const PadState& s) {
                          static_cast<int>(s.layout.scale[s.sel] * 100.f));
                 t = buf;
             }
+        } else if (i == E_WEAPON) {
+            static char buf[24];
+            snprintf(buf, sizeof buf, "W:%s", weapon_short(g_layout_weapon));
+            t = buf;
         } else if (i == E_ALPHA_UP || i == E_ALPHA_DOWN) {
             static char buf[24];
             snprintf(buf, sizeof buf, "%s %d%%", i == E_ALPHA_UP ? "+" : "-",
@@ -689,6 +721,13 @@ void refresh_cfg() {
         g_cfg.wire.store(on("touch_wire", false));
         const int np = static_cast<int>(num("touch_profile", 0.f));
         if (np >= 0 && np != prof) prof = np;
+    }
+    if (!g_pad.editing) {
+        const int want = active_weapon_profile();
+        if (want != g_layout_weapon) {
+            g_layout_weapon = want;
+            load_layout_locked();
+        }
     }
     // Swipe-combo file: <NIER_DATA>/touch_combos.txt (written by the shell). Reload on change or profile switch.
     static long long last_combo_stamp = -1;
@@ -905,6 +944,13 @@ void edit_button_apply(int b) {
         nnsdk::ini::set("touch_opacity", std::to_string(op));
         break;
     }
+    case E_WEAPON:
+        save_layout_locked();                 // persist the profile being left
+        g_layout_weapon = (g_layout_weapon + 1) % 15;  // Town -> GS .. Bow -> Town
+        load_layout_locked();
+        g_pad.sel = -1;
+        g_pad.drag = -1;
+        break;
     case E_HIDE:
         if (g_pad.sel >= 0) g_pad.layout.shown[g_pad.sel] = !g_pad.layout.shown[g_pad.sel];
         break;
@@ -1023,6 +1069,7 @@ void draw(float w, float h) {
             }
             const float a = dim ? .33f : 1.f;
             stick_body(dl, g.c, ImVec2(g.c.x + kx, g.c.y + ky), g.r, lit, sel, a);
+            if (g_pad.editing) edit_label(dl, g, DEFS[c].name, h);
             continue;
         }
         if (c == C_DPAD) {
@@ -1030,6 +1077,7 @@ void draw(float w, float h) {
             const int part = (o.buttons & NUP) ? 1 : (o.buttons & NRIGHT) ? 2
                            : (o.buttons & NDOWN) ? 3 : (o.buttons & NLEFT) ? 4 : 0;
             dpad_draw(dl, g, part, sel);
+            if (g_pad.editing) edit_label(dl, g, DEFS[c].name, h);
             continue;
         }
         // == not !=: a combo (A+X) must light only when BOTH are held — with != it lit whenever the player
@@ -1037,6 +1085,7 @@ void draw(float w, float h) {
         const bool on = !g_pad.editing && (o.buttons & DEFS[c].buttons) == DEFS[c].buttons && DEFS[c].buttons != 0;
         const float a = dim ? .33f : 1.f;
         disc(dl, g.c, g.r, on, DEFS[c].icon, DEFS[c].letter, sel, a, g_cfg.button_icons.load() == 1);
+        if (g_pad.editing) edit_label(dl, g, DEFS[c].name, h);
     }
     if (g_pad.editing) {
         g_alpha = 1.f;
