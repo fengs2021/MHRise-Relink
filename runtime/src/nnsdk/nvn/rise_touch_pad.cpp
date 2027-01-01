@@ -94,7 +94,7 @@ const Def DEFS[C_COUNT] = {
     // MHGU-Xth's universal-layout defaults (runtime/touch.cpp DEFS + config.c defaults), mapped to MHRise's
     // control set. Default visible: attacks, dodge, guard, sheathe, +, D-pad, stick, settings; ZL/ZR/L/L3/R3/-/
     // right stick are hidden by default, exactly like [Touch] Show* in XTH.
-    {"stick", "Left stick", I_STICK, "", 0, false, .155f, .30f, .155f},
+    {"stick", "Left stick", I_STICK, "", 0, false, .290f, .27f, .115f},  // MHGU-XX-Relink default stick
     {"a", "Heavy attack  A", I_ATTACK, "A", NA, true, .160f, .33f, .078f},
     {"x", "Light attack  X", I_ATTACK, "X", NX, true, .340f, .17f, .078f},
     {"dodge", "Dodge  B", I_DODGE, "B", NB, true, .100f, .12f, .056f},
@@ -237,7 +237,7 @@ void load_layout_locked() {
     char line[160];
     // Version gate: the first build saved centres as fractions of WIDTH; the layout's real unit is a fraction of
     // HEIGHT from the control's edge. A file without this header is from that build — ignore it entirely.
-    if (!fgets(line, sizeof line, f) || strncmp(line, "# touchpad5", 11) != 0) {
+    if (!fgets(line, sizeof line, f) || strncmp(line, "# touchpad6", 11) != 0) {
         fclose(f);
         return;
     }
@@ -267,7 +267,7 @@ void save_layout_locked() {
         fprintf(stderr, "[touch] could not save %s\n", layout_path().c_str());
         return;
     }
-    fprintf(f, "# touchpad5: name, x (fraction of HEIGHT from the control's edge), y (from bottom), scale, shown\n");
+    fprintf(f, "# touchpad6: name, x (fraction of HEIGHT from the control's edge), y (from bottom), scale, shown\n");
     for (int i = 0; i < C_COUNT; i++)
         fprintf(f, "%s %.4f %.4f %.3f %d\n", DEFS[i].key, l.x[i], l.y[i], l.scale[i], l.shown[i] ? 1 : 0);
     fclose(f);
