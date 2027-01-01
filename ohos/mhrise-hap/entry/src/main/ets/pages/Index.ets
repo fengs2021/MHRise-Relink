@@ -1523,6 +1523,7 @@ struct Index {
     } catch (eSL) { /* no managed mods: nothing to renumber */ }
     // 告诉鸿蒙游戏服务这是什么应用、要什么规格（设备无 libgame_performance 时内部直接返回）。
     try { mhrise.gperfInit('com.mhrise.relink.ohos', '0.1.1'); } catch (eGP) { /* 库不存在 */ }
+    this.loadHudAdjust();
     this.installItemBarProbe();
     this.rumbleSync();     // 游戏震动 / 陀螺仪桥随进入游戏启动（开启时）
     void this.gyroSync();
@@ -6900,40 +6901,23 @@ struct Index {
   }
 
   private itemBarHits(x: number, y: number): boolean {
-    if (this.surfW <= 0 || this.surfH <= 0) return false;
-    const b: number[] = this.itemBarBounds();
-    if (b.length !== 6 || b[2] <= b[0] || b[3] <= b[1] || b[4] <= 0 || b[5] <= 0) return false;
-    let aspect: number = 16 / 9;
-    if (this.currentValue('aspect_4_3') === '1') aspect = 4 / 3;
-    else if (this.currentValue('aspect_16_10') === '1') aspect = 16 / 10;
-    else if (this.currentValue('aspect_21_9') === '1') aspect = 21 / 9;
-    else if (this.currentValue('aspect_stretch') === '1') aspect = this.surfW / this.surfH;
-    const pictureW: number = Math.min(this.surfW, this.surfH * aspect);
-    const pictureH: number = pictureW / aspect;
-    const left: number = (this.surfW - pictureW) * 0.5;
-    const top: number = (this.surfH - pictureH) * 0.5;
+    const box: number[] = this.itemBarWindowBox();
+    if (box.length !== 4) return false;
     const pad: number = 8;
-    if (x < left || x > left + pictureW || y < top || y > top + pictureH) return false;
-    return x >= left + b[0] / b[4] * pictureW - pad && x <= left + b[2] / b[4] * pictureW + pad
-      && y >= top + b[1] / b[5] * pictureH - pad && y <= top + b[3] / b[5] * pictureH + pad;
+    return x >= box[0] - pad && x <= box[2] + pad && y >= box[1] - pad && y <= box[3] + pad;
   }
 
-  // 6-slot touch selection: the item bar's window-space rect (same aspect mapping as itemBarHits).
   private itemBarWindowBox(): number[] {
     if (this.surfW <= 0 || this.surfH <= 0) return [];
-    const b: number[] = this.itemBarBounds();
-    if (b.length !== 6 || b[2] <= b[0] || b[3] <= b[1] || b[4] <= 0 || b[5] <= 0) return [];
-    let aspect: number = 16 / 9;
-    if (this.currentValue('aspect_4_3') === '1') aspect = 4 / 3;
-    else if (this.currentValue('aspect_16_10') === '1') aspect = 16 / 10;
-    else if (this.currentValue('aspect_21_9') === '1') aspect = 21 / 9;
-    else if (this.currentValue('aspect_stretch') === '1') aspect = this.surfW / this.surfH;
-    const pictureW: number = Math.min(this.surfW, this.surfH * aspect);
-    const pictureH: number = pictureW / aspect;
-    const left: number = (this.surfW - pictureW) * 0.5;
-    const top: number = (this.surfH - pictureH) * 0.5;
-    return [left + b[0] / b[4] * pictureW, top + b[1] / b[5] * pictureH,
-            left + b[2] / b[4] * pictureW, top + b[3] / b[5] * pictureH];
+    const dx: number = this.hudPartPos[2] || 0;
+    const dy: number = this.hudPartPos[3] || 0;
+    const cx: number = 0.83 + dx;
+    const cy: number = 0.91 + dy;
+    const x0: number = (cx - 0.04) * this.surfW;
+    const x1: number = (cx + 0.04) * this.surfW;
+    const y0: number = (cy - 0.06) * this.surfH;
+    const y1: number = (cy + 0.06) * this.surfH;
+    return [Math.max(0, x0), Math.max(0, y0), Math.min(this.surfW, x1), Math.min(this.surfH, y1)];
   }
 
   private itemBarDown(id: number, x: number, y: number): boolean {
