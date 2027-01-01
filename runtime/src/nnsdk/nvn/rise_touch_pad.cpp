@@ -61,6 +61,7 @@ struct PadCfg {
     std::atomic<bool> auto_run{false};        // touch_auto_run
     std::atomic<bool> auto_zr{false};         // touch_auto_zr
     std::atomic<int> button_drag{0};          // touch_button_drag: 0 超范围划动组合键 1 按住拖动转镜头 2 关闭
+    std::atomic<int> combo_window_ms{300};    // touch_combo_window: swipe-combo tolerance (strict/standard/lenient)
     std::atomic<bool> wire{false};            // touch_wire
 };
 PadCfg g_cfg;
@@ -129,7 +130,8 @@ unsigned char g_dir_mask[C_COUNT] = {}; // bound directions per control (g_mu)
 std::vector<ComboMacro> g_macros;       // running macros (g_macro_mu)
 std::mutex g_macro_mu;
 int g_combo_profile = 0;
-constexpr int SWIPE_WINDOW_MS = 300;
+// swipe-combo tolerance: touch_combo_window ini (strict 250 / standard 300 / lenient 400 ms)
+int swipe_window_ms() { return g_cfg.combo_window_ms.load(); }
 constexpr float SWIPE_THRESHOLD_VP = 24.f;
 
 int ctl_of_key(const char* key) {
@@ -280,18 +282,25 @@ int dpad_part(Geo g, float x, float y, bool held) {
 
 
 // The editor's panel: a row of buttons at the top (MHGU-XX's editor_panel), and this port's own labels.
-enum EditBtn { E_SIZE_DOWN, E_SIZE_UP, E_HIDE, E_GRID, E_DEFAULT, E_CANCEL, E_SAVE, E_COUNT };
-const char* const EDIT_LABEL[E_COUNT] = {"-", "+", "Hide", "Grid", "Defaults", "Cancel", "Save"};
+// XTH editor toolbar layout (two rows): scale -, scale +, opacity -, opacity +, grid / hide, defaults, cancel, save.
+enum EditBtn { E_SIZE_DOWN, E_SIZE_UP, E_ALPHA_DOWN, E_ALPHA_UP, E_GRID, E_HIDE, E_DEFAULT, E_CANCEL, E_SAVE, E_COUNT };
+const char* const EDIT_LABEL[E_COUNT] = {"-Size", "+Size", "-Alpha", "+Alpha", "Grid", "Hide", "Defaults", "Cancel", "Save"};
+constexpr int EDIT_COLS = 5;
 
 void edit_panel(float w, float h, ImVec2* panel_org, float* panel_h, ImVec2 btn[E_COUNT], ImVec2* btn_sz) {
     const float bh = std::max(28.f, h * .072f);
     const float pad = bh * .30f;
-    const float bw = std::max(52.f, bh * 1.55f);
-    const float total = bw * E_COUNT + pad * (E_COUNT - 1);
+    const float rowgap = bh * .28f;
+    const float bw = std::max(96.f, bh * 1.95f);
+    const float total = bw * EDIT_COLS + pad * (EDIT_COLS - 1);
     const float x0 = (w - total) * .5f;
-    for (int i = 0; i < E_COUNT; i++) btn[i] = ImVec2(x0 + i * (bw + pad), h * .035f);
-    *panel_org = ImVec2(x0 - pad, h * .035f - pad);
-    *panel_h = bh + pad * 2;
+    const float y0 = h * .035f;
+    for (int i = 0; i < E_COUNT; i++) {
+        const int r = i / EDIT_COLS, c = i % EDIT_COLS;
+        btn[i] = ImVec2(x0 + c * (bw + pad), y0 + r * (bh + rowgap));
+    }
+    *panel_org = ImVec2(x0 - pad, y0 - pad);
+    *panel_h = bh * 2 + rowgap + pad * 2;
     *btn_sz = ImVec2(bw, bh);
 }
 
@@ -547,7 +556,8 @@ void draw_editor_panel(ImDrawList* dl, float w, float h, const PadState& s) {
     float ph = 0;
     edit_panel(w, h, &org, &ph, btn, &bsz);
     const float line = std::max(1.5f, h * .004f);
-    plate(dl, org, ImVec2(org.x + bsz.x * E_COUNT + (bsz.x * .3f) * (E_COUNT - 1) + bsz.x * .6f, org.y + ph), line, 1.f, false);
+    const float padx = btn[1].x - btn[0].x - bsz.x;
+    plate(dl, org, ImVec2(btn[EDIT_COLS - 1].x + bsz.x + padx, org.y + ph), line, 1.f, false);
     for (int i = 0; i < E_COUNT; i++) {
         const bool save = i == E_SAVE;
         plate(dl, btn[i], ImVec2(btn[i].x + bsz.x, btn[i].y + bsz.y), line * .8f, save ? 1.f : .95f, save);
@@ -557,10 +567,15 @@ void draw_editor_panel(ImDrawList* dl, float w, float h, const PadState& s) {
             // The selected control's size, so the row reads without a tooltip.
             if (s.sel >= 0) {
                 static char buf[24];
-                snprintf(buf, sizeof buf, "%s %d", i == E_SIZE_UP ? "+" : "-",
+                snprintf(buf, sizeof buf, "%s %d%%", i == E_SIZE_UP ? "+" : "-",
                          static_cast<int>(s.layout.scale[s.sel] * 100.f));
                 t = buf;
             }
+        } else if (i == E_ALPHA_UP || i == E_ALPHA_DOWN) {
+            static char buf[24];
+            snprintf(buf, sizeof buf, "%s %d%%", i == E_ALPHA_UP ? "+" : "-",
+                     static_cast<int>(g_cfg.opacity.load() * 100.f + .5f));
+            t = buf;
         }
         ImFont* font = font_or_null();
         if (!font) continue;
@@ -654,6 +669,7 @@ void refresh_cfg() {
         g_cfg.auto_run.store(on("touch_auto_run", false));
         g_cfg.auto_zr.store(on("touch_auto_zr", false));
         g_cfg.button_drag.store(std::clamp(static_cast<int>(num("touch_button_drag", 0.f)), 0, 2));
+        g_cfg.combo_window_ms.store(std::clamp(static_cast<int>(num("touch_combo_window", 300.f)), 150, 600));
         g_cfg.wire.store(on("touch_wire", false));
         const int np = static_cast<int>(num("touch_profile", 0.f));
         if (np >= 0 && np != prof) prof = np;
@@ -863,6 +879,14 @@ void edit_button_apply(int b) {
         if (g_pad.sel < 0) break;
         const float d = b == E_SIZE_UP ? .1f : -.1f;
         g_pad.layout.scale[g_pad.sel] = std::clamp(g_pad.layout.scale[g_pad.sel] + d, .5f, 2.5f);
+        break;
+    }
+    case E_ALPHA_DOWN:
+    case E_ALPHA_UP: {
+        const int op = std::clamp(static_cast<int>(g_cfg.opacity.load() * 100.f + .5f) +
+                                  (b == E_ALPHA_UP ? 5 : -5), 20, 100);
+        g_cfg.opacity.store(op / 100.f);
+        nnsdk::ini::set("touch_opacity", std::to_string(op));
         break;
     }
     case E_HIDE:
@@ -1136,7 +1160,7 @@ bool finger(int32_t id, float x, float y, int state) {
     } else if (state == 3) {
         if (!f || f->ctl < 0) return false;
         // ---- XTH-style button drag (MHGU-Xth 0.2.9): hold a button and drag turns the camera while
-        // the button stays held. A short flick inside SWIPE_WINDOW_MS in a bound direction still plays the
+        // the button stays held. A short flick inside the combo window in a bound direction still plays the
         // swipe combo; an unbound direction, a control with no bindings, or a drag after the window
         // becomes a camera drag instead.
         if (DEFS[f->ctl].buttons != 0) {
@@ -1148,7 +1172,7 @@ bool finger(int32_t id, float x, float y, int state) {
             const int drag_mode = g_cfg.button_drag.load();
             // 0 超范围划动组合键: combo first, past the window = camera; 1 按住拖动转镜头: camera only;
             // 2 关闭: combos only, a button drag never turns the camera (XTH 按键划动 ButtonCamera).
-            if (drag_mode != 1 && !f->gesture_done && bound && age <= SWIPE_WINDOW_MS &&
+            if (drag_mode != 1 && !f->gesture_done && bound && age <= swipe_window_ms() &&
                 dist >= h * (SWIPE_THRESHOLD_VP / 352.f)) {
                 f->gesture_done = true;
                 const float ang = std::atan2(dy, dx) * 180.f / PI;
@@ -1177,7 +1201,7 @@ bool finger(int32_t id, float x, float y, int state) {
                 }
             }
             if (drag_mode != 2 && !f->suppress && !f->cam &&
-                (age > SWIPE_WINDOW_MS || !bound || drag_mode == 1) && dist >= h * 0.03f) {
+                (age > swipe_window_ms() || !bound || drag_mode == 1) && dist >= h * 0.03f) {
                 f->cam = true;
                 f->gesture_done = true;
                 f->cam_dx = dx; f->cam_dy = dy;

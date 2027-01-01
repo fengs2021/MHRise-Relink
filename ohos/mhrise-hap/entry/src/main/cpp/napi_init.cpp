@@ -216,6 +216,7 @@ TouchGetFn g_touch_poll_settings = nullptr;
 TouchGetFn g_touch_poll_vibrate = nullptr;
 using TouchStateFn = void (*)(unsigned);
 TouchStateFn g_touch_set_state = nullptr;  // push rise_touch::state() to the runtime pad (sheathed bit)
+static std::atomic<int> g_touch_show_mode{0};  // 0 auto (hide w/ controller), 1 always on, 2 off
 using ThermalSetFn = void (*)(int32_t, int32_t);
 ThermalSetFn g_thermal_set = nullptr;
 using PowerSetFn = void (*)(int32_t, int32_t);
@@ -1159,6 +1160,7 @@ napi_value TouchOverlay(napi_env env, napi_callback_info info) {
     }
     if (action == "visible" && has_value && g_touch_set_visible) g_touch_set_visible(value != 0 ? 1 : 0);
     else if (action == "edit" && g_touch_edit_begin) g_touch_edit_begin(1);
+    else if (action == "showmode" && has_value) g_touch_show_mode.store(value == 2 ? 2 : (value == 1 ? 1 : 0));
     const int state = (action == "editing" && g_touch_editing) ? g_touch_editing()
                      : (action == "visible" && g_touch_visible) ? g_touch_visible()
                                                                : 0;
@@ -1455,7 +1457,9 @@ void InitGamepad() {
                 clock_gettime(CLOCK_MONOTONIC, &ts);
                 const int64_t now = static_cast<int64_t>(ts.tv_sec) * 1000000000LL + ts.tv_nsec;
                 const int64_t idle = now - last;
-                const bool want_hidden = idle < (g_gp_hidden ? kShowAfterNs : kHideAfterNs);
+                // 触控按键显示/隐藏: Auto hides while a controller is in use; 显示 (on) keeps the pad on screen.
+                const bool auto_mode = g_touch_show_mode.load(std::memory_order_relaxed) == 0;
+                const bool want_hidden = auto_mode && idle < (g_gp_hidden ? kShowAfterNs : kHideAfterNs);
                 if (want_hidden != g_gp_hidden) {
                     g_gp_hidden = want_hidden;
                     g_touch_set_gamepad(want_hidden ? 1 : 0);

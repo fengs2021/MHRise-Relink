@@ -425,6 +425,14 @@ const BUTTON_DRAG_OPTS: ChoiceVal[] = [
 const CAMERA_TAP_L_OPTS: ChoiceVal[] = [
   { value: '0', label: '关闭' }, { value: '1', label: '单击' }, { value: '2', label: '双击' }
 ];
+// XTH 组合输入宽限时间 (ComboInputWindow): swipe-combo tolerance in ms.
+const COMBO_WINDOW_OPTS: ChoiceVal[] = [
+  { value: '250', label: '严格' }, { value: '300', label: '标准' }, { value: '400', label: '宽松' }
+];
+// XTH 触控按键显示/隐藏: Auto / On / Off.
+const PAD_SHOW_OPTS: ChoiceVal[] = [
+  { value: 'auto', label: '自动' }, { value: 'on', label: '显示' }, { value: 'off', label: '隐藏' }
+];
 // HUD 调整（hud_adjustment）：part 序号与 Android RiseHudEditor.PARTS 一致（0 map,1 items,2 wirebug,3 scroll,4 radial,5 shortcut,6 ammo）
 interface HudPartDef { idx: number; label: string; hx: number; hy: number; w: number; h: number; }
 const HUD_PARTS: HudPartDef[] = [
@@ -983,7 +991,9 @@ struct Index {
   @State private touchButtonDrag: string = '0';   // XTH 按键划动 mode (mhr.ini touch_button_drag)
   @State private cameraTapL: string = '1';        // XTH 点击屏幕触发 L 切视角 (camera_tap_l)
   @State private leftEdgeOn: boolean = true;      // XTH 左侧滑按键 L
-  @State private rightEdgeOn: boolean = true;     // XTH 右侧滑按键 R  // 'controles'/camera_swipe，默认开
+  @State private rightEdgeOn: boolean = true;     // XTH 右侧滑按键 R
+  @State private comboWindow: string = '300';      // XTH 组合输入宽限时间 (touch_combo_window)
+  @State private padShowMode: string = 'auto';     // XTH 触控按键显示/隐藏: auto / on / off  // 'controles'/camera_swipe，默认开
   @State private swipeSpeed: number = 100;   // 'controles'/swipe_speed（25-500%，默认 100）
   @State private slideSwitchOn: boolean = true;  // 'controles'/slide（按键滑动切换）
   private slideDst: string = '';   // 滑动切换后的当前按键标签（''=仍为原键）
@@ -5455,15 +5465,11 @@ struct Index {
                 () => { void this.convertSaveZip(); })
             } else if (this.settingsSection === 8) {
               this.SecTitle('触控 · 外观')
-              Row() {
-                Text('显示虚拟手柄').fontSize(13).fontColor('#F0E4C8').layoutWeight(1)
-                Toggle({ type: ToggleType.Switch, isOn: this.showPad })
-                  .selectedColor('#C49646')
-                  .onChange((v: boolean) => {
-                    this.showPad = v;
-                    this.padPref('tactil', v ? '1' : '0');
-                    this.pushPadVisible();
-                  })
+              Row({ space: 6 }) {
+                Text('触控按键显示/隐藏').fontSize(13).fontColor('#F0E4C8').layoutWeight(1)
+                ForEach(PAD_SHOW_OPTS, (c: ChoiceVal) => {
+                  this.Chip(c.label, this.padShowMode === c.value, () => { this.setPadShowMode(c.value); })
+                }, (c: ChoiceVal) => c.value)
               }.width('100%').height(34)
               this.StepperRow('不透明度', this.padOpacity, 20, 100, 5, '%', 'padOpacity')
               this.StepperRow('大小', this.padScale, 60, 160, 5, '%', 'padScale')
@@ -5485,6 +5491,15 @@ struct Index {
                   this.Chip(c.label, this.touchButtonDrag === c.value, () => {
                     this.touchButtonDrag = c.value;
                     this.pushTouchIniValue('touch_button_drag', c.value);
+                  })
+                }, (c: ChoiceVal) => c.value)
+              }.width('100%').height(34)
+              Row({ space: 6 }) {
+                Text('组合输入宽限时间').fontSize(13).fontColor('#F0E4C8').layoutWeight(1)
+                ForEach(COMBO_WINDOW_OPTS, (c: ChoiceVal) => {
+                  this.Chip(c.label, this.comboWindow === c.value, () => {
+                    this.comboWindow = c.value;
+                    this.pushTouchIniValue('touch_combo_window', c.value);
                   })
                 }, (c: ChoiceVal) => c.value)
               }.width('100%').height(34)
@@ -6150,6 +6165,15 @@ struct Index {
     this.pushTouchIniValue('touch_profile', '' + this.swipeProfile);
   }
 
+  // XTH 触控按键显示/隐藏: auto = hide while a controller is in use (NAPI showmode 0), on = always, off = hidden.
+  private setPadShowMode(mode: string): void {
+    this.padShowMode = mode;
+    this.showPad = mode !== 'off';
+    this.padPref('tactil', this.showPad ? '1' : '0');
+    try { mhrise.touchOverlay('showmode', mode === 'auto' ? 0 : (mode === 'on' ? 1 : 2)); } catch (e) { /* older runtime */ }
+    this.pushPadVisible();
+  }
+
   // 显示虚拟手柄 + 加载中隐藏常规虚拟键（module_loading_controls）：合成后推给 runtime overlay。
   private pushPadVisible(force: boolean = false): void {
     let on: boolean = this.showPad;
@@ -6357,6 +6381,8 @@ struct Index {
         this.leftEdgeOn = led !== '0';
         const red: string = mhrise.getIni('touch_right_edge') as string;
         this.rightEdgeOn = red !== '0';
+        const cw: string = mhrise.getIni('touch_combo_window') as string;
+        this.comboWindow = (cw === '250' || cw === '400') ? cw : '300';
       } catch (eTbd) { /* older runtime */ }
       this.wirebugControlsOn = wbc !== '0';
       this.padOpacity = Number(op);
@@ -6364,6 +6390,12 @@ struct Index {
       this.padDead = Number(dz);
       this.showDpad = dp !== '0';
       this.showPad = tp !== '0';
+      try {
+        const psm = await store.get('touch_show_mode', this.showPad ? 'auto' : 'off') as string;
+        this.padShowMode = psm === 'on' ? 'on' : (psm === 'off' ? 'off' : 'auto');
+        this.showPad = this.padShowMode !== 'off';
+        try { mhrise.touchOverlay('showmode', this.padShowMode === 'auto' ? 0 : (this.padShowMode === 'on' ? 1 : 2)); } catch (eSm) { /* older */ }
+      } catch (ePsm) { /* keep defaults */ }
       this.androidBackSettings = ab === '1';
       this.stickTapOn = ts !== '0';
       this.floatingStickOn = fl === '1';
