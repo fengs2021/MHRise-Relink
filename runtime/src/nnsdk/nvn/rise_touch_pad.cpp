@@ -1322,7 +1322,9 @@ bool finger(int32_t id, float x, float y, int state) {
             const int drag_mode = g_cfg.button_drag.load();
             // 0 超范围划动组合键: combo first, past the window = camera; 1 按住拖动转镜头: camera only;
             // 2 关闭: combos only, a button drag never turns the camera (XTH 按键划动 ButtonCamera).
-            if (drag_mode != 1 && !f->gesture_done && bound && age <= swipe_window_ms() &&
+            // XTH RadiusCombo (default 超范围划动组合键): dragging a button triggers ONLY its bound swipe
+            // combos; it never turns the camera (that is the separate 拖动转镜头 / CameraDrag mode).
+            if (drag_mode == 0 && !f->gesture_done && bound && age <= swipe_window_ms() &&
                 dist >= h * (SWIPE_THRESHOLD_VP / 352.f)) {
                 f->gesture_done = true;
                 const float ang = std::atan2(dy, dx) * 180.f / PI;
@@ -1350,8 +1352,7 @@ bool finger(int32_t id, float x, float y, int state) {
                     return true;
                 }
             }
-            if (drag_mode != 2 && !f->suppress && !f->cam &&
-                (age > swipe_window_ms() || !bound || drag_mode == 1) && dist >= h * 0.03f) {
+            if (drag_mode == 1 && !f->suppress && !f->cam && dist >= h * 0.03f) {
                 f->cam = true;
                 f->gesture_done = true;
                 f->cam_dx = dx; f->cam_dy = dy;
