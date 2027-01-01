@@ -91,24 +91,25 @@ struct Def {
 // MHGU-XX's places, with MHRise's control set: the stick bottom-left, the right thumb's arc of A/X/B, guard and
 // triggers around it, the menus in a column at the left edge.
 const Def DEFS[C_COUNT] = {
-    {"stick", "Left stick", I_STICK, "", 0, false, .155f, .30f, .155f},
-    // Face diamond at the old ArkUI layer's proven places (converted to this file's unit): A right, X top,
-    // Y left, B bottom. Separate buttons — the pill's seam kept catching fat thumbs as "X+A".
-    {"a", "Attack  A", I_ATTACK, "A", NA, true, .094f, .602f, .062f},
-    {"x", "Attack  X", I_ATTACK, "X", NX, true, .154f, .742f, .062f},
-    {"dodge", "Dodge  B", I_DODGE, "B", NB, true, .10f, .12f, .056f},
-    {"guard", "Guard  R", I_SHIELD, "R", NR, true, .505f, .095f, .058f},
-    {"zr", "Special  ZR", I_BURST, "ZR", NZR, true, .075f, .68f, .045f},
-    {"zl", "Target  ZL", I_TARGET, "ZL", NZL, true, .19f, .70f, .045f},
-    {"l", "Camera  L", I_CAMERA, "L", NL, true, .31f, .64f, .045f},
-    {"menu", "Menu  +", I_MENU, "+", NPLUS, false, .065f, .55f, .046f},
-    {"map", "Left stick click", I_MAP, "L3", NLSTICK, false, .065f, .43f, .046f},
-    {"settings", "Settings", I_GEAR, "SET", 0, false, .065f, .67f, .040f},
-    {"sheathe", "Y", I_SHEATHE, "Y", NY, true, .214f, .602f, .062f},
-    {"camup", "Camera up  R3", I_CAMERA, "R3", NRSTICK, true, .44f, .60f, .042f},
-    {"rstick", "Right stick", I_STICK, "", 0, true, .155f, .62f, .120f},
-    {"dpad", "D-pad", I_MAP, "", 0, false, .155f, .62f, .100f},
-    {"minus", "Minus  -", I_MENU, "-", NMINUS, false, .065f, .24f, .040f},
+    // MHRise default layout: left thumb owns a big low stick plus a left column of menus; the right thumb
+    // gets a spread fan (A main, X above-left, B low, Y upper-left, R low, L/ZL/ZR on the shoulder arc),
+    // with clean gaps so the old A/X/Y/B/ZL/ZR pile-up cannot happen. Every control can still be moved.
+    {"stick", "Left stick", I_STICK, "", 0, false, .160f, .26f, .150f},
+    {"a", "Attack  A", I_ATTACK, "A", NA, true, .090f, .55f, .070f},
+    {"x", "Attack  X", I_ATTACK, "X", NX, true, .230f, .64f, .062f},
+    {"dodge", "Dodge  B", I_DODGE, "B", NB, true, .085f, .16f, .060f},
+    {"guard", "Guard  R", I_SHIELD, "R", NR, true, .350f, .11f, .055f},
+    {"zr", "Special  ZR", I_BURST, "ZR", NZR, true, .070f, .77f, .050f},
+    {"zl", "Target  ZL", I_TARGET, "ZL", NZL, true, .165f, .86f, .050f},
+    {"l", "Camera  L", I_CAMERA, "L", NL, true, .290f, .86f, .046f},
+    {"menu", "Menu  +", I_MENU, "+", NPLUS, false, .060f, .62f, .046f},
+    {"map", "Left stick click", I_MAP, "L3", NLSTICK, false, .060f, .50f, .046f},
+    {"settings", "Settings", I_GEAR, "SET", 0, false, .060f, .76f, .040f},
+    {"sheathe", "Y", I_SHEATHE, "Y", NY, true, .300f, .50f, .058f},
+    {"camup", "Camera up  R3", I_CAMERA, "R3", NRSTICK, true, .430f, .57f, .044f},
+    {"rstick", "Right stick", I_STICK, "", 0, true, .160f, .62f, .110f},
+    {"dpad", "D-pad", I_MAP, "", 0, false, .155f, .55f, .080f},
+    {"minus", "Minus  -", I_MENU, "-", NMINUS, false, .060f, .38f, .040f},
     // No macro/combo keys: MHGU's charge-blade X+A is not an MHRise input, and four unexplained buttons on the
     // pad only confuse. Multi-button presses stay possible via the editor's codes field later if ever needed.
 };
@@ -214,6 +215,8 @@ Layout defaults() {
     }
     // The gear is this layer's settings entry now (the ArkUI hotzone was removed): tap = shell settings,
     // long press = this layout editor. Drawn with a letter badge; the drawn gear glyph comes later.
+    // The right stick is off by default (camera is the drag-anywhere gesture); enable it in the editor if wanted.
+    l.shown[C_RSTICK] = false;
     return l;
 }
 
@@ -235,7 +238,7 @@ void load_layout_locked() {
     char line[160];
     // Version gate: the first build saved centres as fractions of WIDTH; the layout's real unit is a fraction of
     // HEIGHT from the control's edge. A file without this header is from that build — ignore it entirely.
-    if (!fgets(line, sizeof line, f) || strncmp(line, "# touchpad2", 11) != 0) {
+    if (!fgets(line, sizeof line, f) || strncmp(line, "# touchpad3", 11) != 0) {
         fclose(f);
         return;
     }
@@ -265,7 +268,7 @@ void save_layout_locked() {
         fprintf(stderr, "[touch] could not save %s\n", layout_path().c_str());
         return;
     }
-    fprintf(f, "# touchpad2: name, x (fraction of HEIGHT from the control's edge), y (from bottom), scale, shown\n");
+    fprintf(f, "# touchpad3: name, x (fraction of HEIGHT from the control's edge), y (from bottom), scale, shown\n");
     for (int i = 0; i < C_COUNT; i++)
         fprintf(f, "%s %.4f %.4f %.3f %d\n", DEFS[i].key, l.x[i], l.y[i], l.scale[i], l.shown[i] ? 1 : 0);
     fclose(f);
