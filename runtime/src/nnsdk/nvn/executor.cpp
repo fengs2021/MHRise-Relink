@@ -4706,7 +4706,11 @@ bool Executor::astc_level(Texture& t, const LevelLayout& lv, const uint8_t* bloc
             LoadTimer timer(*this, kLdDeswizzle, slice_astc);
             cached = astc::load(key, slice_astc, a.data);
         }
-        if (!cached && lv.depth <= 1 && size_t{lv.width} * lv.height >= kAstcDeferTexels && !NVN_FLAG("sync_astc")) {
+        // OHOS: big textures used to be encoded in the background (AstcEncode thread) while the game kept
+        // drawing; until that finished the level was missing and the material rendered black ("some renders
+        // not loaded yet"). Default is now encode-before-upload; opt into the old background path with
+        // <data>/async_astc if wanted.
+        if (!cached && lv.depth <= 1 && size_t{lv.width} * lv.height >= kAstcDeferTexels && NVN_FLAG("async_astc")) {
             AstcJob job;
             job.texture = &t;
             job.image = t.image;
