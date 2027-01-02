@@ -1,5 +1,6 @@
 #pragma once
 #include <string>
+#include <vector>
 struct lua_State;
 namespace mod_lua {
 void open_imgui(lua_State *);
@@ -10,6 +11,7 @@ bool ui_visible();
 // Shown in the Errors panel even if a script fails before registering controls
 void script_error(const std::string &message);
 void clear_script_errors();
+std::vector<std::string> script_errors_snapshot();
 // One that stopped happening (a callback or hook that has run without it since)
 void script_error_over(const std::string &message);
 } // namespace mod_lua

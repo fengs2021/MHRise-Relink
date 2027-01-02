@@ -154,9 +154,80 @@ local function walk(node, depth, out, budget)
     end
 end
 
+
+local function sig(m)
+    local params = {}
+    local ok, types = pcall(m.get_param_types, m)
+    if ok and types then
+        for i, p in ipairs(types) do params[i] = p and p:get_full_name() or "?" end
+    end
+    local okr, ret = pcall(m.get_return_type, m)
+    local oks, st = pcall(m.is_static, m)
+    return string.format("%s%s(%s) : %s", (oks and st) and "static " or "", m:get_name(),
+                         table.concat(params, ", "), (okr and ret) and ret:get_full_name() or "void")
+end
+local function dump_methods(typeName, label, out, budget, pattern)
+    local td = sdk.find_type_definition(typeName)
+    out[#out + 1] = "--- methods " .. label .. " (" .. typeName .. ") ---"
+    if not td then out[#out + 1] = "(type not found)"; return end
+    local ok, ms = pcall(function() return td:get_methods() end)
+    if not ok or not ms then out[#out + 1] = "(no methods)"; return end
+    local n = 0
+    for _, m in ipairs(ms) do
+        if budget.n <= 0 then break end
+        local oks, text = pcall(sig, m)
+        text = oks and text or "?"
+        if (not pattern) or text:lower():find(pattern) then
+            out[#out + 1] = text
+            budget.n = budget.n - 1
+            n = n + 1
+        end
+    end
+    out[#out + 1] = "(total " .. #ms .. ", listed " .. n .. ")"
+end
+local function dump_fields_filtered(typeName, obj, label, out, budget, pattern)
+    local td = sdk.find_type_definition(typeName)
+    out[#out + 1] = "--- fields " .. label .. " (" .. typeName .. ") ---"
+    if not td then out[#out + 1] = "(type not found)"; return end
+    local ok, fs = pcall(function() return td:get_fields() end)
+    if not ok or not fs then out[#out + 1] = "(no fields)"; return end
+    local seen = {}
+    for _, f in ipairs(fs) do
+        if budget.n <= 0 then break end
+        local okn, name = pcall(function() return f:get_name() end)
+        if okn and name and not seen[name] then
+            seen[name] = true
+            local okst, st = pcall(function() return f:is_static() end)
+            if not (okst and st) then
+                local lname = name:lower()
+                if (not pattern) or lname:find(pattern) then
+                    local v = nil
+                    if obj then v = sf(obj, name) end
+                    local okty, ft = pcall(function() return f:get_type() end)
+                    local fty = "?"
+                    if okty and ft then local o, fn = pcall(function() return ft:get_full_name() end); if o then fty = tostring(fn) end end
+                    out[#out + 1] = string.format("%s : %s = %s", tostring(name), fty, valstr(v))
+                    budget.n = budget.n - 1
+                end
+            end
+        end
+    end
+end
+local function dump_fields_depth(obj, maxdepth, out, budget)
+    if not obj then return end
+    dump_fields(obj, "self", 0, out, budget, maxdepth)
+end
+local function try_text(obj, label, out)
+    if not obj then return end
+    for _, mn in ipairs({"get_Text()", "get_text()", "get_String()", "get_Value()", "get_Message()"}) do
+        local ok, v = pcall(obj.call, obj, mn)
+        out[#out + 1] = label .. ":" .. mn .. " = " .. (ok and valstr(v) or "ERR")
+    end
+end
+
 return function()
     local out = {}
-    local budget = {n = 2500}
+    local budget = {n = 5000}
     leaf_seen = {}
     out[#out + 1] = "=== item probe v2 ==="
     local okg, gm = pcall(function() return sdk.get_managed_singleton('snow.gui.GuiManager') end)
@@ -185,6 +256,40 @@ return function()
                 end
             end
         end
+    end
+    out[#out + 1] = "===== introspection v3 ====="
+    dump_methods("snow.gui.GuiHud_ItemActionSlider", "GuiHud_ItemActionSlider", out, budget, "item")
+    dump_methods("snow.gui.GuiHud_ItemActionSlider", "GuiHud_ItemActionSlider", out, budget, "slider")
+    dump_methods("snow.gui.GuiHud_ItemActionSlider", "GuiHud_ItemActionSlider", out, budget, "update")
+    dump_methods("snow.gui.GuiHud_ItemActionSlider", "GuiHud_ItemActionSlider", out, budget, "set")
+    dump_methods("snow.gui.GuiHud_ItemActionSlider", "GuiHud_ItemActionSlider", out, budget, "get")
+    local iconTd = sdk.find_type_definition("snow.gui.SnowGuiCommonBehavior.ItemIcon")
+    if iconTd then
+        out[#out + 1] = "--- ItemIcon fields ---"
+        local okf, fs = pcall(function() return iconTd:get_fields() end)
+        if okf and fs then for _, f in ipairs(fs) do local okn,n=pcall(function() return f:get_name() end); if okn then local okt, t = pcall(function() return f:get_type() end); out[#out+1] = tostring(n).." : "..(okt and t and t:get_full_name() or "?"); budget.n=budget.n-1 end end end
+    end
+    dump_methods("snow.gui.SnowGuiCommonBehavior.ItemIcon", "ItemIcon", out, budget, "item")
+    dump_methods("snow.gui.SnowGuiCommonBehavior.ItemIcon", "ItemIcon", out, budget, "set")
+    dump_methods("snow.gui.SnowGuiCommonBehavior.ItemIcon", "ItemIcon", out, budget, "update")
+    dump_methods("snow.gui.SnowGuiCommonBehavior.ItemIcon", "ItemIcon", out, budget, "get")
+    dump_methods("via.gui.Text", "via.gui.Text", out, budget, nil)
+    dump_methods("via.gui.Texture", "via.gui.Texture", out, budget, nil)
+    local dataMgr = sdk.get_managed_singleton("snow.data.DataManager")
+    out[#out + 1] = "DataManager = " .. valstr(dataMgr)
+    dump_fields_filtered("snow.data.DataManager", dataMgr, "DataManager", out, budget, "item")
+    dump_fields_filtered("snow.data.DataManager", dataMgr, "DataManager", out, budget, "pouch")
+    dump_methods("snow.data.DataManager", "DataManager", out, budget, "item")
+    local ply = sdk.get_managed_singleton("snow.player.PlayerManager")
+    out[#out + 1] = "PlayerManager = " .. valstr(ply)
+    dump_fields_filtered("snow.player.PlayerManager", ply, "PlayerManager", out, budget, "item")
+    dump_fields_filtered("snow.player.PlayerManager", ply, "PlayerManager", out, budget, "slider")
+    dump_fields_filtered("snow.gui.GuiManager", gm, "GuiManager", out, budget, "item")
+    dump_fields_filtered("snow.gui.GuiManager", gm, "GuiManager", out, budget, "slider")
+    if okc and hud then
+        try_text(sf(hud, "_ItemNameText"), "_ItemNameText", out)
+        try_text(sf(hud, "_ItemNumText"), "_ItemNumText", out)
+        try_text(sf(hud, "_ActionNameText"), "_ActionNameText", out)
     end
     return table.concat(out, "\n")
 end

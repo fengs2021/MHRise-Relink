@@ -14,6 +14,21 @@ local function child(obj, name)
     end
     return nil
 end
+-- recursive search (up to 6 levels) so the target is found whether the view root is the slider panel itself
+-- or its parent: pnl_ItemSlider sits under pnl_ItemActionSlider.
+local function find_deep(obj, name, depth)
+    if not obj or depth > 6 then return nil end
+    local c, guard = call(obj, "get_Child"), 0
+    while c and guard < 512 do
+        local n = call(c, "get_Name")
+        if n == name then return c end
+        local d = find_deep(c, name, depth + 1)
+        if d then return d end
+        c = call(c, "get_Next")
+        guard = guard + 1
+    end
+    return nil
+end
 -- HUD part 'items' moves only the right half (pnl_ItemSlider: the item / potion bar). The left half
 -- (pnl_ActionSlider: riding / action slots) stays where the game put it.
 return function(dx, dy)
@@ -24,7 +39,7 @@ return function(dx, dy)
     local component = panel and panel:call('get_Component()')
     local view = component and component:call('get_View()')
     if not view then return false end
-    local target = child(view, 'pnl_ItemSlider')
+    local target = child(view, 'pnl_ItemSlider') or find_deep(view, 'pnl_ItemSlider', 0)
     if not target then return apply(view, dx, dy) end
     return apply(target, dx, dy, view)
 end

@@ -1282,6 +1282,10 @@ void mod_lua::clear_script_errors() {
   std::lock_guard lock(errors_mutex);
   errors.clear();
 }
+std::vector<std::string> mod_lua::script_errors_snapshot() {
+  std::lock_guard lock(errors_mutex);
+  return errors;
+}
 static void draw_errors() {
   std::lock_guard lock(errors_mutex);
   if (errors.empty()) ImGui::TextDisabled("No active script errors.");

@@ -50,6 +50,7 @@ using namespace rise;
 
 std::mutex report_mutex;
 std::string panel_text;
+std::vector<std::string> loaded_scripts;
 
 void write_log(int priority, const char *message) {
   __android_log_write(priority, "RiseLua", message);
@@ -510,6 +511,7 @@ bool load_scripts(lua_State *L, const fs::path &directory) {
     } else {
       report(("Loaded " + path.filename().string()).c_str());
       std::fprintf(stdout, "[RiseLua] loaded %s\n", path.filename().string().c_str());
+      { std::lock_guard lock(report_mutex); loaded_scripts.push_back(path.filename().string()); }
     }
   }
   return ok;
@@ -843,3 +845,36 @@ bool run_tdb_autorun(const Module &main, const fs::path &directory) {
     return false;
   }
 }
+
+
+// ---- OHOS shell bridges: Lua/TDB report panel (weak declarations in ohos napi_init.cpp) ----
+std::string rise_lua_report_text() {
+  std::string text;
+  {
+    std::unique_lock lua_lock(mod_lua::lua_mutex(), std::try_to_lock);
+    if (lua_lock.owns_lock()) {
+      const auto &s = resident_gc.stats();
+      if (s.heap_bytes) {
+        char line[200];
+        snprintf(line, sizeof(line), "Lua GC: %.1f MiB, last active slice %lld/%d us, peak step %lld us, %llu cycles\n",
+                 double(s.heap_bytes) / 1048576, (long long)s.slice_us, s.budget_us,
+                 (long long)s.peak_step_us, (unsigned long long)s.cycles);
+        text = line;
+      }
+    }
+  }
+  if (!resident_vm) text += "Lua runtime: not started (no scripts loaded yet)\n";
+  else text += resident_frame ? "Lua runtime: running\n" : "Lua runtime: loaded, waiting for first frame\n";
+  {
+    std::lock_guard lock(report_mutex);
+    text += panel_text;
+  }
+  return text;
+}
+
+std::vector<std::string> rise_lua_scripts() {
+  std::lock_guard lock(report_mutex);
+  return loaded_scripts;
+}
+
+std::vector<std::string> rise_lua_errors() { return mod_lua::script_errors_snapshot(); }
