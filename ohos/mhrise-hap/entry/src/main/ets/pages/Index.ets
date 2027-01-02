@@ -417,7 +417,7 @@ const HUD_POS_VALUES: ChoiceVal[] = [
   { value: '0', label: '左上' }, { value: '1', label: '上中' }, { value: '2', label: '右上' },
   { value: '3', label: '左下' }, { value: '4', label: '下中' }, { value: '5', label: '右下' }];
 const HUD_SIZE_VALUES: ChoiceVal[] = [{ value: '0', label: '小' }, { value: '1', label: '标准' }, { value: '2', label: '大' }];
-const ITEM_BAR_MODE_VALUES: ChoiceVal[] = [{ value: '0', label: '按住 L + Y/A' }, { value: '1', label: '十字键左右' }];
+const ITEM_BAR_MODE_VALUES: ChoiceVal[] = [{ value: '0', label: '右摇杆' }, { value: '1', label: '十字键' }];
 // XTH 按键划动 (ButtonCamera): 超范围划动组合键 = RadiusCombo (default), 拖动转镜头 = CameraDrag, 关闭 = Disabled.
 const BUTTON_DRAG_OPTS: ChoiceVal[] = [
   { value: '0', label: '超范围划动组合键' }, { value: '1', label: '拖动转镜头' }, { value: '2', label: '关闭' }
@@ -493,7 +493,7 @@ const PRESET_SLOTS: number[] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14
 
 // 金手指文件（<gameDir>/mods/<MOD>/cheats/<name>.txt，关闭时文件名为 <name>.txt.off）
 interface BlankTouch { x: number; y: number; t: number; moved: boolean; }
-interface ItemBarTouchState { id: number; stepX: number; startY: number; stepDist: number; horizontal: boolean; vertical: boolean; }
+interface ItemBarTouchState { id: number; cx: number; cy: number; x: number; y: number; radius: number; joy: boolean; timer: number; }
 // 快捷轮盘触摸（radial_item_touch）：按下显示中的快捷轮盘图标即接管该触点，松手按选中扇区发 L(+R3)
 interface RadialTouch { id: number; phase: number; started: number; cx: number; cy: number; rx: number; ry: number; click: boolean; x: number; y: number; selected: boolean; released: boolean; }
 interface QuestInfo { file: string; id: number; name: string; on: boolean; }
@@ -893,7 +893,7 @@ struct Index {
   @State private autoRunOn: boolean = false;       // 'controles'/auto_run_enabled（模块 auto_run）
   @State private loadingControlsOn: boolean = false; // 已取消：加载动画不再隐藏触控
   @State private questTouchAOn: boolean = true;     // 'controles'/module_quest_touch_a
-  @State private itemBarSwipeMode: string = '0';    // 'controles'/item_bar_touch_mode 0=按住L 1=十字键
+  @State private itemBarSwipeMode: string = '0';    // 'controles'/item_bar_touch_mode 0=右摇杆 1=十字键
   @State private itemBarTapUse: boolean = true;     // 'controles'/item_bar_touch_tap_use
   @State private sceneLayoutOn: boolean = false;    // 'controles'/module_scene_layout
   @State private hudAdjustOpen: boolean = false;
@@ -4110,6 +4110,10 @@ struct Index {
   }
 
   private padMissUp(t: TouchObject, cancel: boolean): void {
+    if (this.itemBarTouch !== null && this.itemBarTouch.id === t.id) {
+      if (cancel) this.itemBarCancel(); else this.itemBarUp(t.id, t.x, t.y);
+      return;
+    }
     if (this.camFingers.delete(t.id)) this.camFingerUp();
     else this.sendTouchEx(t.id, t.x, t.y, cancel ? 2 : 0);
     // 轻点空白 = 短促按 A（安卓 blank_area_as_A）；拖动过、超时或取消都不算轻点
@@ -4297,6 +4301,14 @@ struct Index {
         this.Launcher()
       }
       if (this.playing) {
+        // 长按道具栏时的摇杆圈：青色圆圈 + 线条（只画不碰，命中由道具栏触摸逻辑处理）。
+        if (this.itemJoyOn) {
+          Canvas(this.itemJoyCtx)
+            .width('100%')
+            .height('100%')
+            .hitTestBehavior(HitTestMode.None)
+            .onReady(() => { this.drawItemJoy(); })
+        }
         // 触控层只有一层：libnnsdk 的 ImGui overlay（nvn/rise_touch_pad.cpp）。
         // 旧的 ArkUI Canvas/Path 层已拆除 —— 不再挂载、不再参与命中；绘制、输入、编辑全部在运行时层。
         // （padVisible/padUseCanvas/enterEditLayout 等旧层代码保留在文件里但无挂载点，随后可删。）
@@ -5599,7 +5611,7 @@ struct Index {
               }.width('100%').height(34)
               this.SecTitle('道具栏')
               Row({ space: 6 }) {
-                Text('道具栏滑动方式').fontSize(13).fontColor('#F0E4C8').layoutWeight(1)
+                Text('长按摇杆联动').fontSize(13).fontColor('#F0E4C8').layoutWeight(1)
                 ForEach(ITEM_BAR_MODE_VALUES, (c: ChoiceVal) => {
                   this.Chip(c.label, this.itemBarSwipeMode === c.value, () => {
                     this.itemBarSwipeMode = c.value;
@@ -5608,7 +5620,7 @@ struct Index {
                 }, (c: ChoiceVal) => c.value)
               }.width('100%').height(34)
               Row() {
-                Text('点按/滑动后自动使用道具').fontSize(13).fontColor('#F0E4C8').layoutWeight(1)
+                Text('单击使用当前道具').fontSize(13).fontColor('#F0E4C8').layoutWeight(1)
                 Toggle({ type: ToggleType.Switch, isOn: this.itemBarTapUse })
                   .selectedColor('#C49646')
                   .onChange((v: boolean) => { this.itemBarTapUse = v; this.padPref('item_bar_touch_tap_use', v ? '1' : '0'); })
@@ -6783,15 +6795,18 @@ struct Index {
   private radialTouch: RadialTouch | null = null;
   private radialTimer: number = -1;
   private itemBarTouch: ItemBarTouchState | null = null;
-  private itemBarPending: number[] = [];
-  private itemBarMask: number = 0;
-  private itemBarSending: boolean = false;
-  private itemBarTimer: number = -1;
-  private itemBarTapUseAfter: boolean = false;   // 点按槽位：走完选格步进后自动使用
-  private itemBarHoldL: boolean = false;          // 纯按键方案：手指按住期间 L 保持按下（展开游戏原生道具栏）
-  private itemBarUseAfter: boolean = false;       // 步进走完后松 L 再按 Y 使用
+  private itemBarUseTimer: number = -1;          // 单击后 Y 短按的释放
+  private itemBarDpadBit: number = 0;             // 十字键模式下当前按住的方向
   private itemBarBoundsCache: number[] = [];
   private itemBarBoundsAt: number = 0;
+  // 长按道具栏时的摇杆圈（青色圆圈 + 线条）：画在 ArkUI Canvas 上，不参与命中。
+  @State private itemJoyOn: boolean = false;
+  private itemJoyCtx: CanvasRenderingContext2D = new CanvasRenderingContext2D(new RenderingContextSettings(true));
+  private itemJoyCx: number = 0;
+  private itemJoyCy: number = 0;
+  private itemJoyX: number = 0;
+  private itemJoyY: number = 0;
+  private itemJoyR: number = 0;
   private sceneActive: number = -1;   // scene_layout：0 村庄 1 任务 -1 未知
   @State private gperfLine: string = '';   // 游戏服务返回的 CPU/GPU/温度等级（无库时为空）
   private sceneSnap: string[] = ['', ''];  // 两场景的布局+组合键快照（JSON）
@@ -6879,121 +6894,155 @@ struct Index {
   }
 
   private itemBarWindowBox(): number[] {
-    // 游戏原生道具栏（右半边 pnl_ItemSlider）中心实测归一化位置 (0.917, 0.903)，随 hud_adjust 偏移移动。
-    // 不需要任何 Lua：HUD part 1 的偏移就是 pnl_ItemSlider 的位移。
+    // 运行时算好的道具栏矩形（画布坐标经 pillarbox 映射到窗口后归一化），与游戏实际绘制位置一致。
     if (this.surfW <= 0 || this.surfH <= 0) return [];
-    const dx: number = this.hudPartPos[2] || 0;
-    const dy: number = this.hudPartPos[3] || 0;
-    const cx: number = 0.917 + dx;
-    const cy: number = 0.903 + dy;
-    const hw: number = 0.045;
-    const hh: number = 0.062;
-    const x0: number = (cx - hw) * this.surfW;
-    const x1: number = (cx + hw) * this.surfW;
-    const y0: number = (cy - hh) * this.surfH;
-    const y1: number = (cy + hh) * this.surfH;
-    return [Math.max(0, x0), Math.max(0, y0), Math.min(this.surfW, x1), Math.min(this.surfH, y1)];
+    try {
+      const r: number[] = mhrise.touchItemRect() as number[];
+      if (r !== undefined && r.length === 4 && r[2] > r[0] && r[3] > r[1]) {
+        return [r[0] * this.surfW, r[1] * this.surfH, r[2] * this.surfW, r[3] * this.surfH];
+      }
+    } catch (e) { /* older runtime */ }
+    // 兜底：画布中心 (1770, 972) + hud_adjust 偏移，按 16:9 画布等比居中映射到窗口。
+    const cw: number = 1920;
+    const ch: number = 1080;
+    const sc: number = Math.min(this.surfW / cw, this.surfH / ch);
+    const ox: number = (this.surfW - cw * sc) / 2;
+    const oy: number = (this.surfH - ch * sc) / 2;
+    const cx: number = ox + (1770 + (this.hudPartPos[2] || 0) * cw) * sc;
+    const cy: number = oy + (972 + (this.hudPartPos[3] || 0) * ch) * sc;
+    return [cx - 150 * sc, cy - 60 * sc, cx + 150 * sc, cy + 60 * sc];
   }
 
-  // 纯游戏按键方案（不依赖 Lua）：
-  //   手指按在道具栏 → 按住 L，游戏自己展开原生道具栏（真实图标/名称/数量，所见即所得）；
-  //   左右滑动 → 保持 L + 短按 Y（左）/ A（右）（或十字键左右），一步步切换选中的道具；
-  //   抬手 → 松开 L 关闭滑块，再短按 Y 使用刚选中的道具（点按 = 直接用当前道具）。
+  // ---- 道具栏触摸（纯游戏按键）：单击 = 按 Y 使用当前道具；长按 = 按住 L（游戏展开原生道具栏 + 快捷栏轮盘），
+  //      手指同时变成一个摇杆（青色圆圈 + 线条），联动右摇杆（或十字键）驱动游戏内的道具轮盘。----
   private itemBarDown(id: number, x: number, y: number): boolean {
     if (this.itemBarTouch !== null) return false;
-    const stepDist: number = Math.max(this.surfH * 0.055, 22);
-    this.itemBarTouch = { id: id, stepX: x, startY: y, stepDist: stepDist, horizontal: false, vertical: false };
-    this.itemBarPending = [];
-    this.itemBarUseAfter = false;
-    this.itemBarHoldL = true;
-    this.pressQuiet(NPAD_L);   // hold L: the game opens its own item slider (real icons + names)
+    const radius: number = Math.max(this.surfH * 0.11, 40);
+    const g: ItemBarTouchState = { id: id, cx: x, cy: y, x: x, y: y, radius: radius, joy: false, timer: -1 };
+    this.itemBarTouch = g;
+    g.timer = setTimeout(() => { this.itemBarStartJoy(); }, 220);   // 长按 -> 按住 L + 摇杆
     return true;
+  }
+
+  private itemBarStartJoy(): void {
+    const g: ItemBarTouchState | null = this.itemBarTouch;
+    if (g === null || g.joy) return;
+    g.joy = true;
+    g.timer = -1;
+    this.pressQuiet(NPAD_L);            // 按住 L：游戏展开原生道具栏与快捷栏轮盘
+    if (this.camStopTimer >= 0) { clearTimeout(this.camStopTimer); this.camStopTimer = -1; }
+    this.camRx = 0;
+    this.camRy = 0;
+    this.itemJoyCx = g.cx;
+    this.itemJoyCy = g.cy;
+    this.itemJoyX = g.x;
+    this.itemJoyY = g.y;
+    this.itemJoyR = g.radius;
+    this.itemJoyOn = true;
+    this.itemBarStick(g);
+    this.drawItemJoy();
   }
 
   private itemBarMove(id: number, x: number, y: number): void {
     const g: ItemBarTouchState | null = this.itemBarTouch;
-    if (g === null || g.id !== id || g.vertical) return;
-    const dx: number = x - g.stepX;
-    if (!g.horizontal) {
-      const dy: number = Math.abs(y - g.startY);
-      if (dy >= g.stepDist && dy > Math.abs(dx)) g.vertical = true;
-      if (g.vertical || Math.abs(dx) < g.stepDist || Math.abs(dx) < dy * 1.35) return;
-      g.horizontal = true;
+    if (g === null || g.id !== id) return;
+    g.x = x;
+    g.y = y;
+    if (!g.joy) {
+      if (Math.hypot(x - g.cx, y - g.cy) < 14) return;   // 还没到长按时间也没滑动：继续等
+      if (g.timer >= 0) { clearTimeout(g.timer); g.timer = -1; }
+      this.itemBarStartJoy();
+      return;
     }
-    const steps: number = Math.trunc(Math.abs(dx) / g.stepDist);
-    if (steps === 0) return;
-    g.stepX += (dx < 0 ? -1 : 1) * steps * g.stepDist;
-    const dir: number = dx < 0 ? -1 : 1;
-    const accepted: number = Math.min(steps, 4);
-    for (let i = 0; i < accepted; i++) this.itemBarPending.push(dir);
-    if (this.itemBarPending.length > 6) this.itemBarPending = this.itemBarPending.slice(-6);
-    this.itemBarPump();
+    this.itemBarStick(g);
+    this.itemJoyX = x;
+    this.itemJoyY = y;
+    this.drawItemJoy();
   }
 
-  private itemBarPump(): void {
-    if (this.itemBarSending) return;
-    if (this.itemBarPending.length > 0) {
-      const dpad: boolean = this.itemBarSwipeMode === '1';
-      const dir: number = this.itemBarPending.shift() as number;
-      const button: number = dpad ? (dir < 0 ? NPAD_DLEFT : NPAD_DRIGHT) : (dir < 0 ? NPAD_Y : NPAD_A);
-      this.itemBarSending = true;
-      if (this.itemBarTimer >= 0) clearTimeout(this.itemBarTimer);
-      this.pressQuiet(NPAD_L);   // L stays held for the whole drag: selector stays open
-      this.pressQuiet(button);
-      this.itemBarTimer = setTimeout(() => {
-        this.itemBarTimer = -1;
-        this.release(button);
-        if (dpad) { this.release(NPAD_DLEFT); this.release(NPAD_DRIGHT); }
-        else { this.release(NPAD_Y); this.release(NPAD_A); }
-        this.itemBarSending = false;
-        if (this.itemBarPending.length > 0) {
-          this.itemBarTimer = setTimeout(() => { this.itemBarTimer = -1; this.itemBarPump(); }, 40);
-        } else {
-          this.itemBarFinish();
-        }
-      }, 70);
+  private itemBarStick(g: ItemBarTouchState): void {
+    const dx: number = (g.x - g.cx) / g.radius;
+    const dy: number = (g.y - g.cy) / g.radius;
+    const len: number = Math.hypot(dx, dy);
+    let sx: number = 0;
+    let sy: number = 0;
+    if (len > 0.22) {
+      const k: number = Math.min(1, len) / len;
+      sx = dx * k;
+      sy = dy * k;
+    }
+    if (this.itemBarSwipeMode === '1') {
+      this.itemBarDpad(sx, sy);
     } else {
-      this.itemBarFinish();
+      try { mhrise.setStick(1, sx, -sy); } catch (e) { /* native not loaded */ }
     }
   }
 
-  private itemBarFinish(): void {
-    if (this.itemBarTouch !== null || this.itemBarSending || this.itemBarPending.length > 0) return;
-    if (this.itemBarHoldL) {
-      this.itemBarHoldL = false;
-      this.release(NPAD_L);   // close the game's item slider first
+  private itemBarDpad(sx: number, sy: number): void {
+    let want: number = 0;
+    if (Math.abs(sx) >= Math.abs(sy)) {
+      if (sx > 0.55) want = NPAD_DRIGHT;
+      else if (sx < -0.55) want = NPAD_DLEFT;
+    } else {
+      if (sy > 0.55) want = NPAD_DDOWN;
+      else if (sy < -0.55) want = NPAD_DUP;
     }
-    if (this.itemBarUseAfter && this.itemBarTapUse) {
-      this.itemBarUseAfter = false;
-      if (this.itemBarTimer >= 0) clearTimeout(this.itemBarTimer);
-      this.itemBarTimer = setTimeout(() => {
-        this.itemBarTimer = -1;
-        this.pressQuiet(NPAD_Y);
-        this.itemBarTimer = setTimeout(() => { this.release(NPAD_Y); this.itemBarTimer = -1; }, 90);
-      }, 80);
+    if (want === this.itemBarDpadBit) return;
+    if (this.itemBarDpadBit !== 0) this.release(this.itemBarDpadBit);
+    if (want !== 0) this.pressQuiet(want);
+    this.itemBarDpadBit = want;
+  }
+
+  private itemBarReleaseJoy(): void {
+    try { mhrise.setStick(1, 0, 0); } catch (e) { /* native not loaded */ }
+    if (this.itemBarDpadBit !== 0) {
+      this.release(this.itemBarDpadBit);
+      this.itemBarDpadBit = 0;
     }
+    this.release(NPAD_L);
+    this.itemJoyOn = false;
   }
 
   private itemBarUp(id: number, x: number, y: number): void {
     const g: ItemBarTouchState | null = this.itemBarTouch;
     if (g === null || g.id !== id) return;
-    this.itemBarMove(id, x, y);
-    const tap: boolean = !g.horizontal && !g.vertical && this.itemBarPending.length === 0 &&
-      !this.itemBarSending;
+    if (g.timer >= 0) { clearTimeout(g.timer); g.timer = -1; }
     this.itemBarTouch = null;
-    if (tap) {
-      if (this.itemBarHoldL) { this.itemBarHoldL = false; this.release(NPAD_L); }
-      if (this.itemBarTapUse) {
-        this.itemBarUseAfter = false;
-        this.pressQuiet(NPAD_Y);
-        if (this.itemBarTimer >= 0) clearTimeout(this.itemBarTimer);
-        this.itemBarTimer = setTimeout(() => { this.release(NPAD_Y); this.itemBarTimer = -1; }, 90);
-      }
-    } else {
-      this.itemBarUseAfter = true;
-      if (this.itemBarPending.length > 0) this.itemBarPump();
-      else if (!this.itemBarSending) this.itemBarFinish();
+    if (g.joy) {
+      this.itemBarReleaseJoy();          // 松手：右摇杆回中并松开 L（不自动使用）
+      return;
     }
+    if (!this.itemBarTapUse) return;
+    this.pressQuiet(NPAD_Y);             // 单击 = 使用当前道具
+    if (this.itemBarUseTimer >= 0) clearTimeout(this.itemBarUseTimer);
+    this.itemBarUseTimer = setTimeout(() => { this.release(NPAD_Y); this.itemBarUseTimer = -1; }, 90);
+  }
+
+  private itemBarCancel(): void {
+    const g: ItemBarTouchState | null = this.itemBarTouch;
+    if (g !== null && g.timer >= 0) clearTimeout(g.timer);
+    this.itemBarTouch = null;
+    this.itemBarReleaseJoy();
+  }
+
+  private drawItemJoy(): void {
+    if (!this.itemJoyOn) return;
+    const ctx: CanvasRenderingContext2D = this.itemJoyCtx;
+    ctx.clearRect(0, 0, this.surfW, this.surfH);
+    ctx.strokeStyle = '#FF56E0FF';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(this.itemJoyCx, this.itemJoyCy, this.itemJoyR, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(this.itemJoyCx, this.itemJoyCy);
+    ctx.lineTo(this.itemJoyX, this.itemJoyY);
+    ctx.stroke();
+    ctx.fillStyle = '#FF56E0FF';
+    ctx.beginPath();
+    ctx.arc(this.itemJoyX, this.itemJoyY, 5, 0, Math.PI * 2);
+    ctx.fill();
   }
 
   // ---- 快捷轮盘触摸（radial_item_touch / RiseRadialTouch）----
@@ -7132,13 +7181,7 @@ struct Index {
         return;
       }
       if (this.itemBarTouch !== null && this.itemBarTouch.id === t.id) {
-        if (kind === 3) {
-          this.itemBarTouch = null; this.itemBarPending = []; this.itemBarUseAfter = false; this.itemBarHoldL = false;
-          if (this.itemBarTimer >= 0) { clearTimeout(this.itemBarTimer); this.itemBarTimer = -1; }
-          this.itemBarSending = false;
-          this.release(NPAD_L); this.release(NPAD_A); this.release(NPAD_Y);
-          this.release(NPAD_DLEFT); this.release(NPAD_DRIGHT);
-        }
+        if (kind === 3) this.itemBarCancel();
         else this.itemBarUp(t.id, t.x, t.y);
         return;
       }

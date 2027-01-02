@@ -32,6 +32,10 @@ void set_visible(bool on);
 void set_game_state(unsigned state);
 void set_hud_offset(float dx, float dy);
 bool poll_hud_offset(float* dx, float* dy);
+// The game's HUD canvas (1920x1080 at 16:9) and the item slider's rect normalized to the window, so the shell can
+// hit-test the item bar where the game really draws it (the canvas is fitted and centred inside the window).
+void set_canvas(float width, float height);
+bool item_rect(float out[4]);
 // A real gamepad is in the player's hands: the whole pad (gear included) stays off the screen, and its
 // fingers all go to the game. Set from the shell's gamepad watchdog (napi_init.cpp), MHGU-XX's TOUCH_AUTO.
 void set_gamepad_hidden(bool on);

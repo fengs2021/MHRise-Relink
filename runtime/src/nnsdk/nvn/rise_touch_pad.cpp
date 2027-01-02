@@ -207,6 +207,19 @@ struct Geo {
 };
 
 float g_w = 0, g_h = 0;  // the last drawn extent
+// The game's HUD canvas (1920x1080 at 16:9) is fitted into the window (pillarboxed / letterboxed, centred), so
+// canvas coordinates are not window pixels: the editor's ITEM BAR box and the shell's hit rect go through fit().
+std::atomic<float> g_canvas_w{1920.f}, g_canvas_h{1080.f};
+// The item slider's centre in canvas units with no HUD offset, measured from the game's own layout (the five item
+// icons sit at x 1660/1705/1770/1835/1880, y 972; checked on screen against two different HUD offsets).
+constexpr float kItemBaseX = 1770.f, kItemBaseY = 972.f, kItemHalfW = 150.f, kItemHalfH = 60.f;
+struct Fit { float scale, off_x, off_y; };
+Fit fit() {
+    const float w = g_w, h = g_h, cw = g_canvas_w.load(), ch = g_canvas_h.load();
+    if (w <= 0 || h <= 0 || cw <= 0 || ch <= 0) return {1.f, 0.f, 0.f};
+    const float s = std::min(w / cw, h / ch);
+    return {s, (w - cw * s) * .5f, (h - ch * s) * .5f};
+}
 float g_h_ref() { return g_h; }  // swipe reach uses the canvas height (24vp unit)
 
 Layout defaults() {
@@ -1323,16 +1336,19 @@ void draw(float w, float h) {
     if (g_pad.editing) {
         g_alpha = 1.f;
         {
-            const float bw = w * .08f, bh = h * .12f;
-            const float cx = (.83f + g_hud_dx.load()) * w, cy = (.91f + g_hud_dy.load()) * h;
-            const ImVec2 a(cx - bw * .5f, cy - bh * .5f), b(cx + bw * .5f, cy + bh * .5f);
-            dl->AddRectFilled(a, b, IM_COL32(86, 224, 255, 36));
-            dl->AddRect(a, b, g_pad.hud_drag ? GLOW : IM_COL32(86, 224, 255, 220), 0.f, 0, std::max(2.f, h * .004f));
-            ImFont* hf = font_or_null();
-            if (hf) {
-                const float fs = std::max(10.f, h * .022f);
-                const ImVec2 ts = hf->CalcTextSizeA(fs, FLT_MAX, 0, "ITEM BAR");
-                dl->AddText(hf, fs, ImVec2(cx - ts.x * .5f, cy - ts.y * .5f), IM_COL32(86, 224, 255, 255), "ITEM BAR");
+            // The box sits on the game's real item slider (canvas -> window through fit()): WYSIWYG.
+            float r[4] = {0, 0, 0, 0};
+            if (item_rect(r)) {
+                const ImVec2 a(r[0] * w, r[1] * h), b(r[2] * w, r[3] * h);
+                const ImVec2 c((a.x + b.x) * .5f, (a.y + b.y) * .5f);
+                dl->AddRectFilled(a, b, IM_COL32(86, 224, 255, 36));
+                dl->AddRect(a, b, g_pad.hud_drag ? GLOW : IM_COL32(86, 224, 255, 220), 0.f, 0, std::max(2.f, h * .004f));
+                ImFont* hf = font_or_null();
+                if (hf) {
+                    const float fs = std::max(10.f, h * .022f);
+                    const ImVec2 ts = hf->CalcTextSizeA(fs, FLT_MAX, 0, "ITEM BAR");
+                    dl->AddText(hf, fs, ImVec2(c.x - ts.x * .5f, c.y - ts.y * .5f), IM_COL32(86, 224, 255, 255), "ITEM BAR");
+                }
             }
         }
         draw_editor_panel(dl, w, h, g_pad);
@@ -1402,9 +1418,11 @@ bool finger(int32_t id, float x, float y, int state) {
 
     if (g_pad.editing) {  // the editor owns the fingers while it is open
         {
-            const float bw = w * .08f, bh = h * .12f;
-            const float cx = (.83f + g_hud_dx.load()) * w, cy = (.91f + g_hud_dy.load()) * h;
-            const bool in_box = px >= cx - bw * .5f && px <= cx + bw * .5f && py >= cy - bh * .5f && py <= cy + bh * .5f;
+            float r[4] = {0, 0, 0, 0};
+            const bool have = item_rect(r);
+            const ImVec2 a(r[0] * w, r[1] * h), b(r[2] * w, r[3] * h);
+            const float cx = (a.x + b.x) * .5f, cy = (a.y + b.y) * .5f;
+            const bool in_box = have && px >= a.x && px <= b.x && py >= a.y && py <= b.y;
             if (state == 1 && in_box) {
                 g_pad.hud_drag = true;
                 g_pad.hud_gx = px - cx;
@@ -1414,8 +1432,13 @@ bool finger(int32_t id, float x, float y, int state) {
                 return true;
             }
             if (g_pad.hud_drag && state == 3) {
-                g_hud_dx.store(std::clamp((px - g_pad.hud_gx) / w - .83f, -1.f, 1.f));
-                g_hud_dy.store(std::clamp((py - g_pad.hud_gy) / h - .91f, -1.f, 1.f));
+                // window pixels -> canvas-normalized HUD offset: centre = off + (base + d * canvas) * scale
+                const Fit f = fit();
+                const float ncx = px - g_pad.hud_gx, ncy = py - g_pad.hud_gy;
+                const float dx = ((ncx - f.off_x) / f.scale - kItemBaseX) / g_canvas_w.load();
+                const float dy = ((ncy - f.off_y) / f.scale - kItemBaseY) / g_canvas_h.load();
+                g_hud_dx.store(std::clamp(dx, -1.f, 1.f));
+                g_hud_dy.store(std::clamp(dy, -1.f, 1.f));
                 g_hud_dirty.store(true);
                 return true;
             }
@@ -1782,6 +1805,22 @@ void set_game_state(unsigned state) { g_game_state.store(state, std::memory_orde
 void set_hud_offset(float dx, float dy) {
     g_hud_dx.store(std::clamp(dx, -1.f, 1.f));
     g_hud_dy.store(std::clamp(dy, -1.f, 1.f));
+}
+
+void set_canvas(float width, float height) {
+    if (width > 0 && height > 0) { g_canvas_w.store(width); g_canvas_h.store(height); }
+}
+
+// The item slider's rect normalized to the window (0..1), where the game really draws it.
+bool item_rect(float out[4]) {
+    if (g_w <= 0 || g_h <= 0 || !out) return false;
+    const Fit f = fit();
+    const float cx = f.off_x + (kItemBaseX + g_hud_dx.load() * g_canvas_w.load()) * f.scale;
+    const float cy = f.off_y + (kItemBaseY + g_hud_dy.load() * g_canvas_h.load()) * f.scale;
+    const float hw = kItemHalfW * f.scale, hh = kItemHalfH * f.scale;
+    out[0] = (cx - hw) / g_w; out[1] = (cy - hh) / g_h;
+    out[2] = (cx + hw) / g_w; out[3] = (cy + hh) / g_h;
+    return true;
 }
 
 bool poll_hud_offset(float* dx, float* dy) {

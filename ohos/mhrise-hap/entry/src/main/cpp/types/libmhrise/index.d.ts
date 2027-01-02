@@ -19,7 +19,8 @@ export const cameraSwipe: (dx: number, dy: number, eligible: boolean) => number;
 export const gameTouchState: () => number; // rise_touch::State bits (Menu=1, HuntHud=2, ItemPouch=16, Village=32, Loading=64...); Menu while the Lua sampling stack is unported, 0 when the runtime lacks the stack
 export const hudPosition: (part: number, x: number, y: number) => void;
 export const touchHudSet: (dx: number, dy: number) => void;
-export const touchHudPoll: () => string; // screen-normalized HUD part drag position (-1..1); matches GameActivity.hudPosition
+export const touchHudPoll: () => string;
+export const touchItemRect: () => number[]; // item slider rect normalized to the surface [x0,y0,x1,y1]; [] when unknown // screen-normalized HUD part drag position (-1..1); matches GameActivity.hudPosition
 export const menuPoint: (action: number, x: number, y: number) => void; // tap on the live menu, action codes as GameActivity.menuPoint (2 cancel; 4 move; x,y in [0,1])
 export const itemPouchPoint: (action: number, x: number, y: number) => void; // item-pouch drag selects its grid item, action codes as GameActivity.itemPouchPoint (2 cancel; 1 move; x,y in [0,1])
 

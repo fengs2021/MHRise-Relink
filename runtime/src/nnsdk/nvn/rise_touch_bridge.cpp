@@ -31,5 +31,7 @@ int nnsdk_touch_poll_vibrate(void) { return nvn::touchpad::consume_vibrate_reque
 void nnsdk_touch_set_game_state(unsigned state) { nvn::touchpad::set_game_state(state); }
 void nnsdk_touch_set_hud_offset(float dx, float dy) { nvn::touchpad::set_hud_offset(dx, dy); }
 int nnsdk_touch_poll_hud_offset(float* dx, float* dy) { return nvn::touchpad::poll_hud_offset(dx, dy) ? 1 : 0; }
+void nnsdk_touch_set_canvas(float width, float height) { nvn::touchpad::set_canvas(width, height); }
+int nnsdk_touch_item_rect(float* out4) { return nvn::touchpad::item_rect(out4) ? 1 : 0; }
 
 }  // extern "C"

@@ -136,7 +136,9 @@ void update(const Module &main, rise::Tdb &db, uintptr_t context, uintptr_t mana
     const auto now = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now().time_since_epoch()).count();
     const bool follow_map = positions[0].load() &&
         (rise_touch::state() & (rise_touch::HuntHud | rise_touch::Menu | rise_touch::ItemPouch | rise_touch::Loading)) == rise_touch::HuntHud;
-    if (!follow_map && now < next_check.load() && revision.load() == applied_revision.load()) return;
+    // The shortcut wheel (part 5) follows the item bar, so it is re-applied every frame, not only every 250 ms.
+    const bool follow_shortcut = true;
+    if (!follow_map && !follow_shortcut && now < next_check.load() && revision.load() == applied_revision.load()) return;
     std::unique_lock lock(mod_lua::lua_mutex(), std::try_to_lock);
     if (!lock.owns_lock()) return;
     struct Guard { bool &flag; Guard(bool &v) : flag(v) { flag = true; } ~Guard() { flag = false; } } entered(updating);
@@ -144,7 +146,7 @@ void update(const Module &main, rise::Tdb &db, uintptr_t context, uintptr_t mana
     std::array<uint64_t, part_count> requested{};
     for (int i = 0; i < part_count; ++i) requested[i] = positions[i].load();
     const bool regular_update = now >= next_check.load() || version != applied_revision.load();
-    if (!regular_update && !(follow_map && runtime && runtime->active[0])) return;
+    if (!regular_update && !(follow_map && runtime && runtime->active[0]) && !follow_shortcut) return;
     if (regular_update) {
         next_check.store(now + 250);
         applied_revision.store(version);
@@ -156,8 +158,8 @@ void update(const Module &main, rise::Tdb &db, uintptr_t context, uintptr_t mana
         r.frame.context = context; r.frame.manager = manager;
         auto *L = r.vm.get();
         for (int i = 0; i < part_count; ++i) {
-            if (!regular_update && i != 0) continue;
-            if (!requested[i] && !r.active[i]) continue;
+            if (!regular_update && i != 0 && i != 5) continue;
+            if (!requested[i] && !r.active[i] && i != 5) continue;
             const auto pair = std::bit_cast<std::array<float, 2>>(requested[i]);
             lua_rawgeti(L, LUA_REGISTRYINDEX, r.functions[i]);
             lua_pushnumber(L, pair[0]); lua_pushnumber(L, pair[1]);
