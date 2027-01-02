@@ -1161,6 +1161,44 @@ const char* dir_arrow(int d) {
     return d >= 0 && d < 8 ? arrows[d] : "+";
 }
 
+// The binding for a control's swipe direction (0 up .. 7 up-left), if any.
+const ComboBinding* binding_of(int src, int dir) {
+    for (const ComboBinding& b : g_bindings)
+        if (b.src == src && b.dir == dir) return &b;
+    return nullptr;
+}
+
+// Ghostly combo button badge: dark translucent rounded pill, coloured rim, soft drop shadow, text inside.
+// scale 1 = normal; alpha fades the whole thing (fade() also applies the user's overlay opacity).
+void combo_badge(ImDrawList* dl, ImVec2 c, const char* text, ImU32 col, float alpha, float scale) {
+    ImFont* font = font_or_null();
+    if (!font || !text || !*text || alpha <= 0.01f) return;
+    const float h = g_h_ref();
+    const float fs = std::max(12.f, h * .030f) * scale;
+    const ImVec2 ts = font->CalcTextSizeA(fs, FLT_MAX, 0, text);
+    const float padx = fs * .55f, pady = fs * .24f;
+    const ImVec2 a(c.x - ts.x * .5f - padx, c.y - ts.y * .5f - pady);
+    const ImVec2 b(c.x + ts.x * .5f + padx, c.y + ts.y * .5f + pady);
+    const float round = fs * .48f;
+    dl->AddRectFilled(ImVec2(a.x + fs * .10f, a.y + fs * .16f), ImVec2(b.x + fs * .10f, b.y + fs * .16f),
+                      fade(IM_COL32(0, 0, 0, 170), alpha), round);
+    dl->AddRectFilled(a, b, fade(IM_COL32(20, 14, 12, 225), alpha * .92f), round);
+    dl->AddRect(a, b, fade(col, alpha), round, 0, std::max(1.5f, fs * .095f));
+    dl->AddText(font, fs, ImVec2(c.x - ts.x * .5f, c.y - ts.y * .5f),
+                fade(IM_COL32(250, 240, 220, 255), alpha), text);
+    // soft outer glow (one faint, slightly larger rim) so it reads as a ghost of the combo key
+    dl->AddRect(ImVec2(a.x - fs * .06f, a.y - fs * .06f), ImVec2(b.x + fs * .06f, b.y + fs * .06f),
+                fade(col, alpha * .22f), round + fs * .05f, 0, std::max(1.f, fs * .07f));
+}
+
+// Text for a swipe binding: "ZL+A ↑" / "ZR ↑".
+void combo_binding_label(const ComboBinding& b, int dir, char* out, size_t sz) {
+    const char* n1 = b.k1 ? DEFS[ctl_of_buttons(b.k1)].letter : "";
+    const char* n2 = b.k2 ? DEFS[ctl_of_buttons(b.k2)].letter : "";
+    if (b.k1 && b.k2) snprintf(out, sz, "%s+%s %s", n1, n2, dir_arrow(dir));
+    else snprintf(out, sz, "%s %s", (b.k1 ? n1 : n2), dir_arrow(dir));
+}
+
 // One colour per direction (8): the fired-combo ring/label reuse it.
 ImU32 combo_dir_color(int d) {
     static const ImU32 cols[8] = {
@@ -1212,18 +1250,63 @@ void draw_swipe_anim(ImDrawList* dl, Geo g, int ctl, long now) {
     const float reach = std::max(g.r * 1.15f, g_h_ref() * (SWIPE_THRESHOLD_VP / 352.f));
     const float line = std::max(1.5f, g_h_ref() * .004f);
     if (g_cfg.combo_ring.load()) draw_range_gradient(dl, g.c, reach, true, line);
-    // subtle 45-degree sector fills so each bound direction is visible (direction colour, low alpha)
+    // Which direction is the finger on this control pointing at right now (if any)?
+    int active_dir = -1;
+    const Finger* active_f = nullptr;
+    for (const Finger& f : g_fingers) {
+        if (f.id < 0 || f.ctl != ctl) continue;
+        const float fx = f.px - g.c.x, fy = f.py - g.c.y;
+        const float d = std::hypot(fx, fy);
+        if (d < std::max(g.r * .30f, g_h_ref() * (SWIPE_THRESHOLD_VP / 352.f) * .45f)) continue;
+        float ang = std::atan2(fy, fx) * 180.f / PI;
+        int dir = static_cast<int>(std::lround((ang + 90.f) / 45.f));
+        dir = ((dir % 8) + 8) % 8;
+        if (mask & (1u << dir)) { active_dir = dir; active_f = &f; break; }
+    }
+    // 45-degree sector fans for every bound direction; the active one glows, its rim/edges get crisp lines
     for (int d = 0; d < 8; d++) {
         if (!(mask & (1u << d))) continue;
         const float a0 = (d * 45.f - 90.f - 22.5f) * PI / 180.f, a1 = a0 + 45.f * PI / 180.f;
         const float breathe = .5f + .5f * std::sin((now % 900) / 900.f * 2.f * PI + d);
+        const bool active = (d == active_dir);
+        const ImU32 col = combo_dir_color(d);
         dl->PathClear();
-        dl->PathLineTo(g.c);
+        // donut-like wedge: start a bit outside the rim so the key face stays readable
+        const float r0 = g.r * .70f;
+        dl->PathLineTo(ImVec2(g.c.x + std::cos(a0) * r0, g.c.y + std::sin(a0) * r0));
         for (int k = 0; k <= 8; k++) {
             const float ang = a0 + (a1 - a0) * k / 8.f;
             dl->PathLineTo(ImVec2(g.c.x + std::cos(ang) * reach, g.c.y + std::sin(ang) * reach));
         }
-        dl->PathFillConvex(fade(combo_dir_color(d), .06f + .04f * breathe));
+        dl->PathLineTo(ImVec2(g.c.x + std::cos(a1) * r0, g.c.y + std::sin(a1) * r0));
+        dl->PathFillConvex(fade(col, active ? (.30f + .12f * breathe) : (.07f + .05f * breathe)));
+        if (active) {
+            // bright outer arc + two radial edges from the rim out to the reach
+            dl->PathClear();
+            for (int k = 0; k <= 10; k++) {
+                const float ang = a0 + (a1 - a0) * k / 10.f;
+                dl->PathLineTo(ImVec2(g.c.x + std::cos(ang) * reach, g.c.y + std::sin(ang) * reach));
+            }
+            dl->PathStroke(fade(col, .85f), false, line * 1.6f);
+            dl->AddLine(ImVec2(g.c.x + std::cos(a0) * r0, g.c.y + std::sin(a0) * r0),
+                        ImVec2(g.c.x + std::cos(a0) * reach, g.c.y + std::sin(a0) * reach),
+                        fade(col, .55f), line * 1.1f);
+            dl->AddLine(ImVec2(g.c.x + std::cos(a1) * r0, g.c.y + std::sin(a1) * r0),
+                        ImVec2(g.c.x + std::cos(a1) * reach, g.c.y + std::sin(a1) * reach),
+                        fade(col, .55f), line * 1.1f);
+        }
+        // arrow glyph at the sector's mid-angle, near its rim (dim; bright when active)
+        ImFont* font = font_or_null();
+        if (font) {
+            const char* arrow = dir_arrow(d);
+            const float fs = std::max(11.f, g_h_ref() * .028f);
+            const float am = (a0 + a1) * .5f;
+            const float rr = reach * .82f;
+            const ImVec2 ts = font->CalcTextSizeA(fs, FLT_MAX, 0, arrow);
+            dl->AddText(font, fs, ImVec2(g.c.x + std::cos(am) * rr - ts.x * .5f,
+                                        g.c.y + std::sin(am) * rr - ts.y * .5f),
+                        fade(col, active ? 1.f : .55f), arrow);
+        }
     }
     // gold pointer at the finger's current radius (clamped to the range)
     for (const Finger& f : g_fingers) {
@@ -1231,6 +1314,24 @@ void draw_swipe_anim(ImDrawList* dl, Geo g, int ctl, long now) {
         const float d = std::hypot(f.px - g.c.x, f.py - g.c.y);
         if (d > g.r * 1.02f)
             dl->AddCircle(g.c, std::min(d, reach), IM_COL32(245, 190, 80, 235), 64, line * 1.4f);
+    }
+    // ghost combo badge for the active direction: "ZL+A ↑" / "ZR ↑" floating just beyond the fan rim
+    if (active_dir >= 0 && active_f) {
+        const ComboBinding* b = binding_of(ctl, active_dir);
+        if (b) {
+            char text[96];
+            combo_binding_label(*b, active_dir, text, sizeof text);
+            const float ang = (active_dir * 45.f - 90.f) * PI / 180.f;
+            const float ux = std::cos(ang), uy = std::sin(ang);
+            const float d = std::hypot(active_f->px - g.c.x, active_f->py - g.c.y);
+            const float prog = std::clamp(d / reach, 0.f, 1.f);
+            const float breathe = .5f + .5f * std::sin((now % 620) / 620.f * 2.f * PI);
+            // outer rim position, then a little further out in the swipe direction; badge fades in with progress
+            const ImVec2 c(g.c.x + ux * (reach + g_h_ref() * .040f),
+                           g.c.y + uy * (reach + g_h_ref() * .040f));
+            combo_badge(dl, c, text, combo_dir_color(active_dir),
+                        .55f + .30f * prog + .10f * breathe, .82f + .20f * prog);
+        }
     }
 }
 
@@ -1263,10 +1364,10 @@ void draw_arc_fan(ImDrawList* dl, ImVec2 c, float radius, int dir, float fractio
     }
 }
 
-// A fired swipe combo: expanding ring on the origin control + "K1+K2 ↑" text for its lifetime.
+// A fired swipe combo: expanding ring + XTH cyan gradient fan + ghost "ZL+A ↑" badge at the origin control.
 void draw_combo_effect(ImDrawList* dl, float w, float h, long now) {
     std::lock_guard ml(g_macro_mu);
-    ImFont* font = font_or_null();
+    const float line = std::max(1.5f, h * .0045f);
     for (const ComboMacro& m : g_macros) {
         if (m.src < 0 || m.src >= C_COUNT) continue;
         const long dt = now - m.start;
@@ -1280,17 +1381,60 @@ void draw_combo_effect(ImDrawList* dl, float w, float h, long now) {
             const float fade01 = 1.f - dt / static_cast<float>(ARC_MS);
             draw_arc_fan(dl, g.c, std::max(g.r * 1.15f, h * (SWIPE_THRESHOLD_VP / 352.f)), m.dir & 7, fr, fade01);
         }
-        if (!font) continue;
+        // expanding ring pulse in the direction colour
+        const float ringR = g.r * (1.15f + .75f * t);
+        dl->AddCircle(g.c, ringR, fade(combo_dir_color(m.dir & 7), (1.f - t) * .65f), 48, line * 1.5f);
+        // ghost combo badge ("ZL+A ↑") pops in above the origin control and fades out near the end
         char label[96];
         const char* n1 = m.k1 ? DEFS[ctl_of_buttons(m.k1)].letter : "";
         const char* n2 = m.k2 ? DEFS[ctl_of_buttons(m.k2)].letter : "";
         if (m.k1 && m.k2) snprintf(label, sizeof label, "%s+%s %s", n1, n2, dir_arrow(m.dir));
         else snprintf(label, sizeof label, "%s %s", (m.k1 ? n1 : n2), dir_arrow(m.dir));
-        const float fs = std::max(12.f, g.r * .55f);
-        const ImVec2 ts = font->CalcTextSizeA(fs, FLT_MAX, 0, label);
-        const float ty = g.c.y - g.r - h * (.012f + .035f * t);
-        dl->AddText(font, fs, ImVec2(g.c.x - ts.x * .5f, ty),
-                    fade(combo_dir_color(m.dir & 7), 1.f - t * .6f), label);
+        const float pop = dt < 120 ? (.78f + .22f * (dt / 120.f)) : 1.f;
+        const float outA = 1.f - std::max(0.f, (t - .55f) / .45f);
+        const float breathe = .5f + .5f * std::sin((now % 500) / 500.f * 2.f * PI);
+        const ImVec2 bp(g.c.x, g.c.y - g.r - h * (.055f + .025f * t));
+        combo_badge(dl, bp, label, combo_dir_color(m.dir & 7), outA * (.88f + .12f * breathe), pop);
+    }
+}
+
+// Finger A slid onto finger B's control: draw the held combination ("A+X") as a ghost badge at the midpoint
+// between the two controls, a pulsing connector and rings on both keys.
+void draw_slide_combo(ImDrawList* dl, float w, float h, long now) {
+    ImFont* font = font_or_null();
+    const float line = std::max(1.5f, h * .0045f);
+    for (const Finger& f : g_fingers) {
+        if (f.id < 0 || f.ctl < 0 || f.ctl >= C_COUNT || !f.slide_buttons || !f.slide_active) continue;
+        int tgt = -1;
+        for (int i = 0; i < C_COUNT; i++) {
+            if (i == f.ctl || i == C_SETTINGS || i == C_DPAD || i == C_LSTICK || i == C_RSTICK) continue;
+            const uint64_t b = DEFS[i].buttons;
+            if (!b || (b & (b - 1)) != 0) continue;  // single-button controls only
+            if ((f.slide_buttons & b) == b) { tgt = i; break; }
+        }
+        if (tgt < 0) continue;
+        const Geo s = place(g_pad.layout, f.ctl, w, h);
+        const Geo d = place(g_pad.layout, tgt, w, h);
+        const float pulse = .5f + .5f * std::sin((now % 800) / 800.f * 2.f * PI);
+        const ImU32 col = IM_COL32(255, 214, 92, 255);
+        dl->AddCircle(s.c, s.r * (1.06f + .07f * pulse), fade(col, .55f + .25f * pulse), 48, line * 1.3f);
+        dl->AddCircle(d.c, d.r * (1.12f + .09f * pulse), fade(col, .72f + .22f * pulse), 48, line * 1.7f);
+        // dotted-chain connector from the origin control to the target control
+        constexpr int N = 16;
+        for (int k = 0; k < N; k++) {
+            const float t0 = (k + .08f * pulse) / N, t1 = t0 + .55f / N;
+            const ImVec2 a(s.c.x + (d.c.x - s.c.x) * t0, s.c.y + (d.c.y - s.c.y) * t0);
+            const ImVec2 b(s.c.x + (d.c.x - s.c.x) * t1, s.c.y + (d.c.y - s.c.y) * t1);
+            dl->AddLine(a, b, fade(IM_COL32(255, 214, 92, 255), .30f + .35f * pulse), line * 1.2f);
+        }
+        if (font) {
+            const char* n1 = DEFS[f.ctl].letter ? DEFS[f.ctl].letter : "";
+            const char* n2 = DEFS[tgt].letter ? DEFS[tgt].letter : "";
+            char label[64];
+            snprintf(label, sizeof label, "%s+%s", n1, n2);
+            const ImVec2 mid((s.c.x + d.c.x) * .5f, (s.c.y + d.c.y) * .5f - h * .045f);
+            combo_badge(dl, mid, label, col, .85f + .12f * pulse, .95f + .06f * pulse);
+        }
     }
 }
 
@@ -1392,6 +1536,11 @@ void draw(float w, float h) {
         const float a = dim ? .33f : 1.f;
         disc(dl, g.c, g.r, on, DEFS[c].icon, DEFS[c].letter, sel, a, g_cfg.button_icons.load() == 1);
         if (g_pad.editing) edit_label(dl, g, DEFS[c].name, h);
+    }
+    if (!g_pad.editing) {
+        const long tnow = ms_now();
+        draw_combo_effect(dl, w, h, tnow);
+        draw_slide_combo(dl, w, h, tnow);
     }
     if (g_pad.editing) {
         g_alpha = 1.f;

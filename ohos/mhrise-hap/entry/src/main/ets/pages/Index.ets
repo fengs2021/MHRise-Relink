@@ -45,7 +45,7 @@ const NPAD_DLEFT: number = 12;
 const NPAD_DUP: number = 13;
 const NPAD_DRIGHT: number = 14;
 const NPAD_DDOWN: number = 15;
-const BUILD_TAG: string = 'u101';   // 显示在设置标题旁，确认装的到底是哪一版
+const BUILD_TAG: string = 'u102';   // 显示在设置标题旁，确认装的到底是哪一版
 
 interface Opt {
   tag: string;
