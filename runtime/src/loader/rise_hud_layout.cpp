@@ -64,6 +64,9 @@ constexpr char shortcut_script[] =
 constexpr char item_probe_script[] =
 #include "loader/rise_item_probe.lua.h"
 ;
+constexpr char quick_quest_script[] =
+#include "loader/rise_quick_quest.lua.h"
+;
 
 // write_probe_file(name, text): writes <data>/<name> for the shell / the user (recovered whole, atomically).
 static int write_probe_file(lua_State *L) {
@@ -83,6 +86,34 @@ static int write_probe_file(lua_State *L) {
     }
     return 0;
 }
+// quick_quest_on(): true when mhr.ini (in the settings/data folder) has quick_quest enabled.
+static int lua_quick_quest_on(lua_State *L) {
+    bool on = false;
+    std::string dir;
+    if (const char *priv = std::getenv("NIER_INTERNO")) dir = priv;
+    if (const char *data = std::getenv("NIER_DATA")) dir = data;
+    if (dir.empty()) dir = nnsdk::ini::data_dir();
+    if (!dir.empty()) {
+        if (FILE *f = fopen((dir + "/mhr.ini").c_str(), "r")) {
+            char line[256];
+            while (fgets(line, sizeof line, f)) {
+                char *p = line;
+                while (*p == ' ' || *p == '\t') ++p;
+                if (strncmp(p, "quick_quest", 11) != 0) continue;
+                char *eq = strchr(p, '=');
+                if (!eq) continue;
+                char *v = eq + 1;
+                while (*v == ' ' || *v == '\t') ++v;
+                on = !(v[0] == 0 || v[0] == '\n' || v[0] == '\r' || v[0] == '0' || strncmp(v, "off", 3) == 0 || strncmp(v, "false", 5) == 0);
+                break;
+            }
+            fclose(f);
+        }
+    }
+    lua_pushboolean(L, on ? 1 : 0);
+    return 1;
+}
+
 struct Runtime {
     rise::ReadFrame frame;
     std::unique_ptr<lua_State, decltype(&lua_close)> vm{luaL_newstate(), lua_close};
@@ -91,6 +122,7 @@ struct Runtime {
     std::string errors[part_count];
     int probe = LUA_NOREF;
     int64_t last_probe = 0;
+    int quick = LUA_NOREF;
     Runtime(const Module &main, rise::Tdb &db, uintptr_t context, uintptr_t manager, uintptr_t base)
         : frame{main, db, context, manager, base} {
         if (!vm) throw std::runtime_error("HUD layout runtime allocation failed");
@@ -103,11 +135,14 @@ struct Runtime {
         rise::open_live_read(L, frame);
         lua_pushcfunction(L, write_probe_file);
         lua_setglobal(L, "write_probe_file");
+        lua_pushcfunction(L, lua_quick_quest_on);
+        lua_setglobal(L, "quick_quest_on");
         auto load = [&](const char *source) {
             if (luaL_loadstring(L, source) || lua_pcall(L, 0, 1, 0))
                 throw std::runtime_error(lua_tostring(L, -1) ? lua_tostring(L, -1) : "HUD layout script failed");
         };
         load(item_probe_script); probe = luaL_ref(L, LUA_REGISTRYINDEX);
+        load(quick_quest_script); quick = luaL_ref(L, LUA_REGISTRYINDEX);
         load(transform); lua_setglobal(L, "create_hud_transform");
         load(map_script); functions[0] = luaL_ref(L, LUA_REGISTRYINDEX);
         load(item_script); functions[1] = luaL_ref(L, LUA_REGISTRYINDEX);
@@ -179,6 +214,10 @@ void update(const Module &main, rise::Tdb &db, uintptr_t context, uintptr_t mana
                 }
             } else r.active[i] = lua_toboolean(L, -1);
             lua_pop(L, 1);
+        }
+        if (r.quick != LUA_NOREF) {
+            lua_rawgeti(L, LUA_REGISTRYINDEX, r.quick);
+            if (lua_pcall(L, 0, 0, 0)) lua_pop(L, 1);
         }
         lua_gc(L, LUA_GCSTEP, 32);
     } catch (const std::exception &e) {

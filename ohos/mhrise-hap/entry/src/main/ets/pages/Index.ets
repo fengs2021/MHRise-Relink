@@ -45,7 +45,7 @@ const NPAD_DLEFT: number = 12;
 const NPAD_DUP: number = 13;
 const NPAD_DRIGHT: number = 14;
 const NPAD_DDOWN: number = 15;
-const BUILD_TAG: string = 'u103';   // 显示在设置标题旁，确认装的到底是哪一版
+const BUILD_TAG: string = 'u104';   // 显示在设置标题旁，确认装的到底是哪一版
 
 interface Opt {
   tag: string;
@@ -274,6 +274,7 @@ const ALL_FLAGS: FlagDef[] = [
   { key: 'verbose_log', help: '将每次绘制的状态、纹理等写入 log.txt，会降低性能。仅建议在收集报告时开启。', label: '详细日志', section: 4, group: '', inverted: false },
   { key: 'perf_stats', help: '每 10 秒将 CPU 耗时分布写入日志，开启后游玩一分钟再保存报告即可。', label: '性能统计', section: 4, group: '', inverted: false },
   { key: 'no_pipeline_skip', help: '忽略 pipeline_skip.txt 里的“驱动崩溃保护名单”，重新编译被跳过的管线。名单里的 8 个管线目前被永久跳过，对应材质（如随从/武器）会一直不加载；开启后重试，若驱动真崩溃会重新记入名单。', label: '重试被跳过的管线', section: 4, group: '', inverted: false },
+  { key: 'quick_quest', help: '测试用：启动后自动跳过标题/菜单，进入村庄后自动打开任务柜台、选第一个任务并出发（类似 MHGU 的 QUICKHUNT）。下次启动生效。', label: '自动进任务（测试）', section: 4, group: '', inverted: false },
   { key: 'breadcrumbs', help: 'GPU 执行标记：写入 GPU 执行进度标记，便于定位驱动卡死的位置。', label: 'GPU 执行标记', section: 4, group: '', inverted: false },
   { key: 'keep_dead_functions', help: '在交给驱动前移除未调用的着色器代码。部分高通驱动曾因这些代码拒绝角色管线，导致角色变黑。', label: '移除未使用的着色器函数', section: 4, group: '', inverted: true },
   { key: 'no_spirv_opt_brx', help: '优化包含 switch（BRX）的着色器，解决部分驱动的编译问题。', label: '对含 switch 的着色器运行 spirv-opt', section: 4, group: '', inverted: true },
@@ -966,6 +967,9 @@ struct Index {
   private wheelBranchY: number = 0;
 
 
+  private quickQuestOn: boolean = false;
+  private quickQuestDone: boolean = false;
+  private quickQuestNext: number = 0;
   private hudPartPos: number[] = new Array<number>(14).fill(0);   // [x0,y0,x1,y1,...] 每 part 的屏幕归一化位置（0=默认）
 
   private autoRunPressed: boolean = false;          // 自动奔跑当前是否按住 R
@@ -1581,6 +1585,7 @@ struct Index {
     // 告诉鸿蒙游戏服务这是什么应用、要什么规格（设备无 libgame_performance 时内部直接返回）。
     try { mhrise.gperfInit('com.mhrise.relink.ohos', '0.1.1'); } catch (eGP) { /* 库不存在 */ }
     this.loadHudAdjust();
+    this.loadQuickQuest();
     this.rumbleSync();     // 游戏震动 / 陀螺仪桥随进入游戏启动（开启时）
     void this.gyroSync();
     if (this.stateTimer < 0) this.stateTimer = setInterval(() => this.stateTick(), 250);
@@ -5277,7 +5282,7 @@ struct Index {
 
               this.SecTitle('日志')
               ForEach(this.flagItems, (f: FlagItem) => {
-                if (f.key === 'verbose_log' || f.key === 'breadcrumbs' || f.key === 'no_pipeline_skip') { this.FlagRow(f) }
+                if (f.key === 'verbose_log' || f.key === 'breadcrumbs' || f.key === 'no_pipeline_skip' || f.key === 'quick_quest') { this.FlagRow(f) }
               }, (f: FlagItem) => f.key + (f.on ? '1' : '0'))
               this.ActionRow('分析一帧 GPU 耗时', '执行',
                 '将一帧各渲染阶段耗时写入日志。请在性能差的位置使用。',
@@ -6187,6 +6192,18 @@ struct Index {
 
   private stateTick(): void {
     try { this.gameStateNow = mhrise.gameTouchState(); } catch (e) { /* ignore */ }
+    // 自动进任务（测试）：跳过标题/菜单阶段，当画面还不是村庄(32)/任务中(2)时每 0.9 秒按一下 A；
+    // 进入村庄后停止，由运行时 Lua 自动接任务并出发。
+    if (this.quickQuestOn && !this.quickQuestDone) {
+      const st: number = this.gameStateNow;
+      if ((st & 32) !== 0 || (st & 2) !== 0) {
+        this.quickQuestDone = true;
+      } else if (Date.now() >= this.quickQuestNext) {
+        this.quickQuestNext = Date.now() + 900;
+        this.pressQuiet(NPAD_A);
+        setTimeout(() => { this.release(NPAD_A); }, 120);
+      }
+    }
     // 把当前道具栏 HUD 偏移推给运行时（编辑器里的 ITEM BAR 框从当前位置开始拖）。
     try { mhrise.touchHudSet(this.hudPartPos[2] || 0, this.hudPartPos[3] || 0); } catch (eHud) { /* older runtime */ }
     if (!this.touchIniSynced && this.cfgDir.length > 0) {
@@ -8862,6 +8879,27 @@ struct Index {
     }
     this.hudPartPos = arr;
     this.publishHudAdjust();
+  }
+
+  private loadQuickQuest(): void {
+    this.quickQuestOn = false;
+    this.quickQuestDone = false;
+    this.quickQuestNext = 0;
+    try {
+      if (this.cfgDir.length === 0) return;
+      const text: string = fs.readTextSync(this.cfgDir + '/mhr.ini');
+      for (const line of text.split('\n')) {
+        const t: string = line.trim();
+        if (t.indexOf('quick_quest') === 0) {
+          const eq: number = t.indexOf('=');
+          if (eq > 0) {
+            const v: string = t.substring(eq + 1).trim();
+            this.quickQuestOn = v.length > 0 && v !== '0' && v !== 'off' && v !== 'false';
+          }
+          break;
+        }
+      }
+    } catch (e) { /* no ini yet */ }
   }
 
   private publishHudAdjust(): void {
