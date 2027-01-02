@@ -417,7 +417,7 @@ const HUD_POS_VALUES: ChoiceVal[] = [
   { value: '0', label: '左上' }, { value: '1', label: '上中' }, { value: '2', label: '右上' },
   { value: '3', label: '左下' }, { value: '4', label: '下中' }, { value: '5', label: '右下' }];
 const HUD_SIZE_VALUES: ChoiceVal[] = [{ value: '0', label: '小' }, { value: '1', label: '标准' }, { value: '2', label: '大' }];
-const ITEM_BAR_MODE_VALUES: ChoiceVal[] = [{ value: '0', label: '按住 L' }, { value: '1', label: '十字键左右' }];
+const ITEM_BAR_MODE_VALUES: ChoiceVal[] = [{ value: '0', label: '按住 L + Y/A' }, { value: '1', label: '十字键左右' }];
 // XTH 按键划动 (ButtonCamera): 超范围划动组合键 = RadiusCombo (default), 拖动转镜头 = CameraDrag, 关闭 = Disabled.
 const BUTTON_DRAG_OPTS: ChoiceVal[] = [
   { value: '0', label: '超范围划动组合键' }, { value: '1', label: '拖动转镜头' }, { value: '2', label: '关闭' }
@@ -895,7 +895,6 @@ struct Index {
   @State private questTouchAOn: boolean = true;     // 'controles'/module_quest_touch_a
   @State private itemBarSwipeMode: string = '0';    // 'controles'/item_bar_touch_mode 0=按住L 1=十字键
   @State private itemBarTapUse: boolean = true;     // 'controles'/item_bar_touch_tap_use
-  @State private itemBarBoxArr: number[] = [];       // 道具栏 6 格框位置（stateTick 刷新）
   @State private sceneLayoutOn: boolean = false;    // 'controles'/module_scene_layout
   @State private hudAdjustOpen: boolean = false;
   @State private activeActionBar: number = 0;              // 当前动作栏 0..20（action_bars 模块）
@@ -1524,7 +1523,6 @@ struct Index {
     // 告诉鸿蒙游戏服务这是什么应用、要什么规格（设备无 libgame_performance 时内部直接返回）。
     try { mhrise.gperfInit('com.mhrise.relink.ohos', '0.1.1'); } catch (eGP) { /* 库不存在 */ }
     this.loadHudAdjust();
-    this.installItemBarProbe();
     this.rumbleSync();     // 游戏震动 / 陀螺仪桥随进入游戏启动（开启时）
     void this.gyroSync();
     if (this.stateTimer < 0) this.stateTimer = setInterval(() => this.stateTick(), 250);
@@ -4299,26 +4297,6 @@ struct Index {
         this.Launcher()
       }
       if (this.playing) {
-        // 6 格道具栏触摸框（XTH 式所见即所得）：在游戏自己的道具栏上框出 6 个槽位，点哪格选哪格并用药；
-        // 只画边框（hitTestBehavior None），游戏原本的道具图标仍从下面显示。
-        if (this.itemBarBoxArr.length === 4) {
-          ForEach([0, 1, 2, 3, 4, 5], (k: number) => {
-            Row() {
-              Text('' + (k + 1))
-                .fontSize(9).fontColor('#CCE2B65C')
-            }
-            .justifyContent(FlexAlign.Center).alignItems(VerticalAlign.Center)
-            .width((this.itemBarBoxArr[2] - this.itemBarBoxArr[0]) / 6 - 2)
-            .height(this.itemBarBoxArr[3] - this.itemBarBoxArr[1])
-            .backgroundColor('#1A000000')
-            .borderWidth(1).borderColor('#88C49646').borderRadius(4)
-            .position({
-              x: this.itemBarBoxArr[0] + k * ((this.itemBarBoxArr[2] - this.itemBarBoxArr[0]) / 6),
-              y: this.itemBarBoxArr[1]
-            })
-            .hitTestBehavior(HitTestMode.None)
-          }, (k: number) => 'ib6-' + k)
-        }
         // 触控层只有一层：libnnsdk 的 ImGui overlay（nvn/rise_touch_pad.cpp）。
         // 旧的 ArkUI Canvas/Path 层已拆除 —— 不再挂载、不再参与命中；绘制、输入、编辑全部在运行时层。
         // （padVisible/padUseCanvas/enterEditLayout 等旧层代码保留在文件里但无挂载点，随后可删。）
@@ -5630,7 +5608,7 @@ struct Index {
                 }, (c: ChoiceVal) => c.value)
               }.width('100%').height(34)
               Row() {
-                Text('点按道具栏使用当前道具').fontSize(13).fontColor('#F0E4C8').layoutWeight(1)
+                Text('点按/滑动后自动使用道具').fontSize(13).fontColor('#F0E4C8').layoutWeight(1)
                 Toggle({ type: ToggleType.Switch, isOn: this.itemBarTapUse })
                   .selectedColor('#C49646')
                   .onChange((v: boolean) => { this.itemBarTapUse = v; this.padPref('item_bar_touch_tap_use', v ? '1' : '0'); })
@@ -6070,15 +6048,6 @@ struct Index {
     try { this.gameStateNow = mhrise.gameTouchState(); } catch (e) { /* ignore */ }
     // 把当前道具栏 HUD 偏移推给运行时（编辑器里的 ITEM BAR 框从当前位置开始拖）。
     try { mhrise.touchHudSet(this.hudPartPos[2] || 0, this.hudPartPos[3] || 0); } catch (eHud) { /* older runtime */ }
-    // 6 格道具栏框：探针结果变化时更新 @State，否则 build 不会重画（之前框一直不出现）。
-    const boxNow: number[] = (this.playing && this.showPad) ? this.itemBarWindowBox() : [];
-    if (boxNow.length !== this.itemBarBoxArr.length ||
-        (boxNow.length === 4 && (Math.abs(boxNow[0] - this.itemBarBoxArr[0]) > 1 ||
-         Math.abs(boxNow[1] - this.itemBarBoxArr[1]) > 1 ||
-         Math.abs(boxNow[2] - this.itemBarBoxArr[2]) > 1 ||
-         Math.abs(boxNow[3] - this.itemBarBoxArr[3]) > 1))) {
-      this.itemBarBoxArr = boxNow;
-    }
     if (!this.touchIniSynced && this.cfgDir.length > 0) {
       // 游戏启动（g_data_dir 就绪）后再写：以真实数据目录的 mhr.ini 是否已含 touch_ 键为准。
       let written: boolean = false;
@@ -6819,6 +6788,8 @@ struct Index {
   private itemBarSending: boolean = false;
   private itemBarTimer: number = -1;
   private itemBarTapUseAfter: boolean = false;   // 点按槽位：走完选格步进后自动使用
+  private itemBarHoldL: boolean = false;          // 纯按键方案：手指按住期间 L 保持按下（展开游戏原生道具栏）
+  private itemBarUseAfter: boolean = false;       // 步进走完后松 L 再按 Y 使用
   private itemBarBoundsCache: number[] = [];
   private itemBarBoundsAt: number = 0;
   private sceneActive: number = -1;   // scene_layout：0 村庄 1 任务 -1 未知
@@ -6908,22 +6879,34 @@ struct Index {
   }
 
   private itemBarWindowBox(): number[] {
+    // 游戏原生道具栏（右半边 pnl_ItemSlider）中心实测归一化位置 (0.917, 0.903)，随 hud_adjust 偏移移动。
+    // 不需要任何 Lua：HUD part 1 的偏移就是 pnl_ItemSlider 的位移。
     if (this.surfW <= 0 || this.surfH <= 0) return [];
     const dx: number = this.hudPartPos[2] || 0;
     const dy: number = this.hudPartPos[3] || 0;
-    const cx: number = 0.83 + dx;
-    const cy: number = 0.91 + dy;
-    const x0: number = (cx - 0.04) * this.surfW;
-    const x1: number = (cx + 0.04) * this.surfW;
-    const y0: number = (cy - 0.06) * this.surfH;
-    const y1: number = (cy + 0.06) * this.surfH;
+    const cx: number = 0.917 + dx;
+    const cy: number = 0.903 + dy;
+    const hw: number = 0.045;
+    const hh: number = 0.062;
+    const x0: number = (cx - hw) * this.surfW;
+    const x1: number = (cx + hw) * this.surfW;
+    const y0: number = (cy - hh) * this.surfH;
+    const y1: number = (cy + hh) * this.surfH;
     return [Math.max(0, x0), Math.max(0, y0), Math.min(this.surfW, x1), Math.min(this.surfH, y1)];
   }
 
+  // 纯游戏按键方案（不依赖 Lua）：
+  //   手指按在道具栏 → 按住 L，游戏自己展开原生道具栏（真实图标/名称/数量，所见即所得）；
+  //   左右滑动 → 保持 L + 短按 Y（左）/ A（右）（或十字键左右），一步步切换选中的道具；
+  //   抬手 → 松开 L 关闭滑块，再短按 Y 使用刚选中的道具（点按 = 直接用当前道具）。
   private itemBarDown(id: number, x: number, y: number): boolean {
     if (this.itemBarTouch !== null) return false;
-    const stepDist: number = Math.max(this.surfH * 0.07, 22);
+    const stepDist: number = Math.max(this.surfH * 0.055, 22);
     this.itemBarTouch = { id: id, stepX: x, startY: y, stepDist: stepDist, horizontal: false, vertical: false };
+    this.itemBarPending = [];
+    this.itemBarUseAfter = false;
+    this.itemBarHoldL = true;
+    this.pressQuiet(NPAD_L);   // hold L: the game opens its own item slider (real icons + names)
     return true;
   }
 
@@ -6940,84 +6923,76 @@ struct Index {
     const steps: number = Math.trunc(Math.abs(dx) / g.stepDist);
     if (steps === 0) return;
     g.stepX += (dx < 0 ? -1 : 1) * steps * g.stepDist;
-    const dpad: boolean = this.itemBarSwipeMode === '1';
-    const button: number = dpad ? (dx < 0 ? NPAD_DLEFT : NPAD_DRIGHT)
-      : (dx < 0 ? NPAD_Y : NPAD_A);
     const dir: number = dx < 0 ? -1 : 1;
-    if (this.itemBarPending.length > 0 && this.itemBarPending[this.itemBarPending.length - 1] !== button) {
-      this.itemBarPending = [];
-    }
-    const maxPending: number = 3;
-    const accepted: number = Math.min(Math.abs(steps), maxPending - this.itemBarPending.length);
-    for (let i = 0; i < accepted; i++) this.itemBarPending.push(dir < 0 ? -1 : 1);
-    this.itemBarSchedule();
+    const accepted: number = Math.min(steps, 4);
+    for (let i = 0; i < accepted; i++) this.itemBarPending.push(dir);
+    if (this.itemBarPending.length > 6) this.itemBarPending = this.itemBarPending.slice(-6);
+    this.itemBarPump();
   }
 
-  private itemBarSchedule(): void {
-    if (this.itemBarPending.length === 0 || this.itemBarSending) return;
-    const dpad: boolean = this.itemBarSwipeMode === '1';
-    const dir: number = this.itemBarPending.shift() as number;
-    const button: number = dpad ? (dir < 0 ? NPAD_DLEFT : NPAD_DRIGHT) : (dir < 0 ? NPAD_Y : NPAD_A);
-    this.itemBarSending = true;
-    const bits: number[] = dpad ? [button] : [NPAD_L, button];
-    for (const b of bits) this.pressQuiet(b);
-    if (this.itemBarTimer >= 0) clearTimeout(this.itemBarTimer);
-    this.itemBarTimer = setTimeout(() => {
-      this.itemBarTimer = -1;
-      if (dpad) { this.release(NPAD_DLEFT); this.release(NPAD_DRIGHT); }
-      else { this.release(NPAD_Y); this.release(NPAD_A); }
-      if (!dpad && this.itemBarTouch !== null) this.pressQuiet(NPAD_L);
-      this.itemBarSending = false;
-      if (this.itemBarPending.length > 0) {
-        if (this.itemBarTimer >= 0) clearTimeout(this.itemBarTimer);
-        this.itemBarTimer = setTimeout(() => { this.itemBarTimer = -1; this.itemBarSchedule(); }, 45);
-      } else if (!dpad) {
-        this.release(NPAD_L);
-        if (this.itemBarTapUseAfter) {  // 6-slot tap-select: use the newly selected item
-          this.itemBarTapUseAfter = false;
-          this.pressQuiet(NPAD_Y);
-          if (this.itemBarTimer >= 0) clearTimeout(this.itemBarTimer);
-          this.itemBarTimer = setTimeout(() => { this.release(NPAD_Y); this.itemBarTimer = -1; }, 90);
+  private itemBarPump(): void {
+    if (this.itemBarSending) return;
+    if (this.itemBarPending.length > 0) {
+      const dpad: boolean = this.itemBarSwipeMode === '1';
+      const dir: number = this.itemBarPending.shift() as number;
+      const button: number = dpad ? (dir < 0 ? NPAD_DLEFT : NPAD_DRIGHT) : (dir < 0 ? NPAD_Y : NPAD_A);
+      this.itemBarSending = true;
+      if (this.itemBarTimer >= 0) clearTimeout(this.itemBarTimer);
+      this.pressQuiet(NPAD_L);   // L stays held for the whole drag: selector stays open
+      this.pressQuiet(button);
+      this.itemBarTimer = setTimeout(() => {
+        this.itemBarTimer = -1;
+        this.release(button);
+        if (dpad) { this.release(NPAD_DLEFT); this.release(NPAD_DRIGHT); }
+        else { this.release(NPAD_Y); this.release(NPAD_A); }
+        this.itemBarSending = false;
+        if (this.itemBarPending.length > 0) {
+          this.itemBarTimer = setTimeout(() => { this.itemBarTimer = -1; this.itemBarPump(); }, 40);
+        } else {
+          this.itemBarFinish();
         }
-      }
-    }, 75);
+      }, 70);
+    } else {
+      this.itemBarFinish();
+    }
+  }
+
+  private itemBarFinish(): void {
+    if (this.itemBarTouch !== null || this.itemBarSending || this.itemBarPending.length > 0) return;
+    if (this.itemBarHoldL) {
+      this.itemBarHoldL = false;
+      this.release(NPAD_L);   // close the game's item slider first
+    }
+    if (this.itemBarUseAfter && this.itemBarTapUse) {
+      this.itemBarUseAfter = false;
+      if (this.itemBarTimer >= 0) clearTimeout(this.itemBarTimer);
+      this.itemBarTimer = setTimeout(() => {
+        this.itemBarTimer = -1;
+        this.pressQuiet(NPAD_Y);
+        this.itemBarTimer = setTimeout(() => { this.release(NPAD_Y); this.itemBarTimer = -1; }, 90);
+      }, 80);
+    }
   }
 
   private itemBarUp(id: number, x: number, y: number): void {
     const g: ItemBarTouchState | null = this.itemBarTouch;
     if (g === null || g.id !== id) return;
     this.itemBarMove(id, x, y);
-    const tap: boolean = !g.horizontal && !g.vertical;
+    const tap: boolean = !g.horizontal && !g.vertical && this.itemBarPending.length === 0 &&
+      !this.itemBarSending;
     this.itemBarTouch = null;
-    if (!this.itemBarSending) {
-      while (this.itemBarPending.length > 1) this.itemBarPending.pop();
-      if (this.itemBarPending.length === 0) {
-        if (this.itemBarMask !== 0) { this.itemBarMask = 0; this.release(NPAD_L); }
-      }
-    }
-    if (tap && this.itemBarTapUse) {
-      // XTH-style 6-slot bar: tapping a slot cycles the bar to that slot (offset from the centred
-      // selection), then uses the item. Slot width = bar width / 6; max 3 steps either way.
-      const box: number[] = this.itemBarWindowBox();
-      let steps: number = 0;
-      if (box.length === 4) {
-        const slotW: number = (box[2] - box[0]) / 6;
-        if (slotW > 0) {
-          const centre: number = (box[0] + box[2]) / 2;
-          steps = Math.round((x - centre) / slotW);
-          steps = Math.max(-3, Math.min(3, steps));
-        }
-      }
-      if (steps === 0) {
+    if (tap) {
+      if (this.itemBarHoldL) { this.itemBarHoldL = false; this.release(NPAD_L); }
+      if (this.itemBarTapUse) {
+        this.itemBarUseAfter = false;
         this.pressQuiet(NPAD_Y);
         if (this.itemBarTimer >= 0) clearTimeout(this.itemBarTimer);
         this.itemBarTimer = setTimeout(() => { this.release(NPAD_Y); this.itemBarTimer = -1; }, 90);
-      } else {
-        this.itemBarTapUseAfter = true;
-        const dir: number = steps > 0 ? 1 : -1;
-        for (let i = 0; i < Math.abs(steps); i++) this.itemBarPending.push(dir);
-        this.itemBarSchedule();
       }
+    } else {
+      this.itemBarUseAfter = true;
+      if (this.itemBarPending.length > 0) this.itemBarPump();
+      else if (!this.itemBarSending) this.itemBarFinish();
     }
   }
 
@@ -7157,7 +7132,13 @@ struct Index {
         return;
       }
       if (this.itemBarTouch !== null && this.itemBarTouch.id === t.id) {
-        if (kind === 3) { this.itemBarTouch = null; this.release(NPAD_L); this.release(NPAD_A); this.release(NPAD_Y); }
+        if (kind === 3) {
+          this.itemBarTouch = null; this.itemBarPending = []; this.itemBarUseAfter = false; this.itemBarHoldL = false;
+          if (this.itemBarTimer >= 0) { clearTimeout(this.itemBarTimer); this.itemBarTimer = -1; }
+          this.itemBarSending = false;
+          this.release(NPAD_L); this.release(NPAD_A); this.release(NPAD_Y);
+          this.release(NPAD_DLEFT); this.release(NPAD_DRIGHT);
+        }
         else this.itemBarUp(t.id, t.x, t.y);
         return;
       }

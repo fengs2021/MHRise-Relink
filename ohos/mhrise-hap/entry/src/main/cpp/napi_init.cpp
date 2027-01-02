@@ -679,21 +679,12 @@ int MHRiseRunOnce(const std::string& exefs, const std::string& nnsdk,
             if (out) fclose(out);
         }
     }
-    // Always install the Lua probes into the settings folder's reframework/autorun (the shell-side copy
-    // apparently never landed there): item-bar bounds + a GUI tree dump used to map the item slider's slots.
+    // Item-bar touch now uses plain gamepad buttons (hold L to open the game's own item slider, Y/A to step,
+    // release to use), so the old Lua probe scripts are no longer needed: remove any copy we dropped earlier.
     {
-        const std::string rfw = data + "/reframework";
-        const std::string autoDir = rfw + "/autorun";
-        mkdir(data.c_str(), 0775);
-        mkdir(rfw.c_str(), 0775);
-        mkdir(autoDir.c_str(), 0775);
-        auto put = [&](const char* name, const char* text) {
-            FILE* f = fopen((autoDir + "/" + name).c_str(), "w");
-            if (f) { fputs(text, f); fclose(f); Trace("probe_lua", std::string("wrote ") + autoDir + "/" + name); }
-            else Trace("probe_lua_fail", autoDir + "/" + name);
-        };
-        put("dsh_item_bar_bounds.lua", kBuiltinItemBarProbeLua);
-        put("dsh_item_bar_tree.lua", kBuiltinItemBarTreeLua);
+        const std::string autoDir = data + "/reframework/autorun";
+        unlink((autoDir + "/dsh_item_bar_bounds.lua").c_str());
+        unlink((autoDir + "/dsh_item_bar_tree.lua").c_str());
     }
     Trace("env", "NIER_DATA=" + data + " (root=" + root + ") NIER_INTERNO=" + internal_dir);
     RunConfig cfg;

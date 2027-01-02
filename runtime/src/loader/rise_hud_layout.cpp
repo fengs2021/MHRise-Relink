@@ -177,33 +177,6 @@ void update(const Module &main, rise::Tdb &db, uintptr_t context, uintptr_t mana
             } else r.active[i] = lua_toboolean(L, -1);
             lua_pop(L, 1);
         }
-        if (now - r.last_probe >= 800) {
-            r.last_probe = now;
-            lua_rawgeti(L, LUA_REGISTRYINDEX, r.probe);
-            if (lua_pcall(L, 0, 1, 0)) {
-                const char *e = lua_tostring(L, -1);
-                std::string msg = std::string("ITEM_BAR_PROBE_ERROR: ") + (e ? e : "non-string");
-                lua_pushcfunction(L, write_probe_file);
-                lua_pushstring(L, "item_probe.txt");
-                lua_pushlstring(L, msg.data(), msg.size());
-                lua_pcall(L, 2, 0, 0);
-                mod_lua::log_message(5, msg.c_str());
-            } else if (lua_type(L, -1) == LUA_TSTRING) {
-                size_t sz = 0;
-                const char *txt = lua_tolstring(L, -1, &sz);
-                lua_pushcfunction(L, write_probe_file);
-                lua_pushstring(L, "item_probe.txt");
-                lua_pushlstring(L, txt, sz);
-                lua_pcall(L, 2, 0, 0);
-                char hb[64];
-                int n = snprintf(hb, sizeof hb, "ok %lld %zu\n", (long long)now, sz);
-                lua_pushcfunction(L, write_probe_file);
-                lua_pushstring(L, "item_probe_status.txt");
-                lua_pushlstring(L, hb, (size_t)(n > 0 ? n : 0));
-                lua_pcall(L, 2, 0, 0);
-            }
-            lua_pop(L, 1);
-        }
         lua_gc(L, LUA_GCSTEP, 32);
     } catch (const std::exception &e) {
 #ifdef MHRISE_OHOS
