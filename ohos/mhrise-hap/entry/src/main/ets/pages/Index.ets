@@ -90,6 +90,12 @@ interface ChoiceVal {
   value: string;
   label: string;
 }
+// @Builder 按引用传递（$$）：参数用对象传递，状态变化才能刷新 @Builder 内部的 UI（按值传递不会刷新）
+interface ChipRef { label: string; on: boolean; tap: () => void; }
+interface StepperRef { title: string; value: number; min: number; max: number; step: number; unit: string; which: string; }
+interface ChoiceRowRef { title: string; key: string; values: ChoiceVal[]; }
+interface ChoiceRowDefRef { title: string; key: string; values: ChoiceVal[]; defVal: string; }
+interface RadioGroupRef { title: string; group: string; items: FlagItem[]; }
 // 滑动镜头触点采样（对齐安卓 TouchPad.Finger 的 camera 分支）
 interface CameraFinger {
   lastX: number;
@@ -146,10 +152,7 @@ const ALL_FLAGS: FlagDef[] = [
   { key: 'dynres_wide', help: '加载结束后从最低档起步，再逐步升上来。关闭时加载后从满分辨率起步。立即生效。', label: '宽范围', section: 0, group: 'dynres', inverted: false },
   { key: 'resolution_extreme', help: '允许动态分辨率降到 0.44 / 0.40 两档（960p 基线下约 426×240 与 384×216）。再往下降能明显减轻 GPU 负载与发热，但放大到屏幕后会糊。默认关闭，只在你确认 0.5 档仍不够用时打开。立即生效。', label: '极限降分辨率', section: 0, group: 'dynres', inverted: false },
   { key: 'no_dynamic_resolution', help: '', label: '关闭', section: 0, group: 'dynres', inverted: false },
-  { key: 'fps_20', help: '20 至 60 帧之间游戏保持正常速度。限制帧率可降低功耗与发热。游戏默认 30 帧，加载画面请求 60 帧。', label: '20', section: 0, group: 'fpscap', inverted: false },
-  { key: 'fps_25', help: '20 至 60 帧之间游戏保持正常速度。限制帧率可降低功耗与发热。游戏默认 30 帧，加载画面请求 60 帧。', label: '25', section: 0, group: 'fpscap', inverted: false },
-  { key: 'fps_40', help: '40 帧适合 120 Hz 屏，在 60 Hz 屏上可能轻微抖动。游戏默认 30 帧，加载画面请求 60 帧。', label: '40', section: 0, group: 'fpscap', inverted: false },
-  { key: 'fps_45', help: '在 60 Hz 屏上 45 帧可能轻微抖动。游戏默认 30 帧，加载画面请求 60 帧。', label: '45', section: 0, group: 'fpscap', inverted: false },
+  { key: 'fps_30', help: '30 帧：游戏默认上限，省电、低发热。', label: '30', section: 0, group: 'fpscap', inverted: false },
   { key: '60fps', help: '最流畅的上限，功耗与发热最高。游戏默认 30 帧，加载画面请求 60 帧。', label: '60', section: 0, group: 'fpscap', inverted: false },
   // 图形（1）
   { key: 'no_shadows', help: '绘制猎人、怪物及场景的阴影。关闭可减少 GPU 负载；着色器模式随此设置在下次启动时切换。', label: '阴影', section: 1, group: '', inverted: true },
@@ -800,6 +803,7 @@ struct Index {
   @State private settingsSection: number = 11;
   @State private appVersion: string = '';   // 从 bundleInfo 读，见 aboutToAppear
   @State private flagItems: FlagItem[] = [];   // 全部开关与单选候选（数据驱动渲染）
+  @State private iniRev: number = 0;            // 每次写 ini 自增：让依赖 ini 值的设置行（@Builder）刷新
   @State private warmText: string = '';
   @State private shaderCacheInfo: string = '';
   @State private gameDirStatus: string = '';
@@ -3707,17 +3711,17 @@ struct Index {
       Text(this.padSel >= 0 ? ('外观：' + this.ctlLabel(this.padSel as Ctl)) : '外观')
         .fontSize(12).fontColor('#E2B65C')
       Row({ space: 6 }) {
-        this.Chip('形状 ' + this.editStyleLabel(0), false, () => { this.editStyleCycle(0); })
-        this.Chip('图标 ' + this.editStyleLabel(1), false, () => { this.editStyleCycle(1); })
+        this.Chip({label: '形状 ' + this.editStyleLabel(0), on: false, tap: () => { this.editStyleCycle(0); }})
+        this.Chip({label: '图标 ' + this.editStyleLabel(1), on: false, tap: () => { this.editStyleCycle(1); }})
       }
       Row({ space: 6 }) {
-        this.Chip('底色 ' + this.editStyleLabel(2), false, () => { this.editStyleCycle(2); })
-        this.Chip(this.editStyleLabel(3), false, () => { this.editStyleCycle(3); })
+        this.Chip({label: '底色 ' + this.editStyleLabel(2), on: false, tap: () => { this.editStyleCycle(2); }})
+        this.Chip({label: this.editStyleLabel(3), on: false, tap: () => { this.editStyleCycle(3); }})
       }
       Row({ space: 6 }) {
-        this.Chip('描边 −', false, () => { this.editOutlineStep(-10); })
-        this.Chip('描边 ' + this.padOutlineOf(this.padSel as Ctl), false, () => { /* display */ })
-        this.Chip('描边 +', false, () => { this.editOutlineStep(10); })
+        this.Chip({label: '描边 −', on: false, tap: () => { this.editOutlineStep(-10); }})
+        this.Chip({label: '描边 ' + this.padOutlineOf(this.padSel as Ctl), on: false, tap: () => { /* display */ }})
+        this.Chip({label: '描边 +', on: false, tap: () => { this.editOutlineStep(10); }})
       }
     }
     .padding(8)
@@ -4489,6 +4493,7 @@ struct Index {
   setIniValue(name: string, value: string): void {
     try {
       mhrise.setIni(name, value);
+      this.iniRev = this.iniRev + 1;
       console.info('[MHRisePanel] setIni ' + name + '=' + value);
     } catch (e) {
       console.error('[MHRisePanel] setIni threw: ' + JSON.stringify(e));
@@ -4572,6 +4577,9 @@ struct Index {
   }
 
   currentValue(key: string): string {
+    // 读 iniRev 让用到它的 @Builder 在任意设置写入后重新求值（getIni 是原生调用，本身不会被状态系统跟踪）
+    const rev: number = this.iniRev;
+    void rev;
     try { return mhrise.getIni(key); } catch (e) { return ''; }
   }
 
@@ -4616,16 +4624,16 @@ struct Index {
   }
 
   @Builder
-  Chip(label: string, on: boolean, tap: () => void) {
-    Text(label)
+  Chip($$: ChipRef) {
+    Text($$.label)
       .fontSize(this.msp(15))
-      .fontColor(on ? '#E2B65C' : '#F0E4C8')
-      .backgroundColor(on ? '#66C49646' : '#FF2C1614')
+      .fontColor($$.on ? '#E2B65C' : '#F0E4C8')
+      .backgroundColor($$.on ? '#66C49646' : '#FF2C1614')
       .borderRadius(this.mdp(2))
       .borderWidth(this.mdp(1))
-      .borderColor(on ? '#E2B65C' : '#C49646')
+      .borderColor($$.on ? '#E2B65C' : '#C49646')
       .padding({ left: this.mdp(10), right: this.mdp(10), top: this.mdp(6), bottom: this.mdp(6) })
-      .onClick(() => { tap(); })
+      .onClick(() => { $$.tap(); })
   }
 
   // 安卓 action()：左标签 + 右侧动作按钮；desc 由按钮展开说明（v1 无文件选择器的提示行也用它）。
@@ -4634,7 +4642,7 @@ struct Index {
     Column({ space: this.mdp(2) }) {
       Row() {
         Text(title).fontSize(this.msp(16)).fontColor('#F0E4C8').layoutWeight(1)
-        this.Chip(btn, this.helpKey === 'act:' + title, () => { tap(); })
+        this.Chip({label: btn, on: this.helpKey === 'act:' + title, tap: () => { tap(); }})
       }.width('100%')
       if (this.helpKey === 'act:' + title) {
         Text(desc).fontSize(this.msp(12)).fontColor('#B09C84').width('100%')
@@ -4688,37 +4696,37 @@ struct Index {
   }
 
   @Builder
-  RadioGroup(title: string, group: string, items: FlagItem[]) {
+  RadioGroup($$: RadioGroupRef) {
     Column() {
       Row() {
-        Text(title).fontSize(this.msp(16)).fontColor('#F0E4C8').layoutWeight(1)
-        Text(this.radioLabel(group, items)).fontSize(this.msp(16)).fontColor('#E2B65C')
-        Text(this.openRow === 'r:' + group ? '⌃' : '⌄')
+        Text($$.title).fontSize(this.msp(16)).fontColor('#F0E4C8').layoutWeight(1)
+        Text(this.radioLabel($$.group, $$.items)).fontSize(this.msp(16)).fontColor('#E2B65C')
+        Text(this.openRow === 'r:' + $$.group ? '⌃' : '⌄')
           .fontSize(this.msp(16)).fontColor('#E2B65C').margin({ left: this.mdp(6) })
         Text('?')
           .fontSize(this.msp(13)).fontColor('#E2B65C').fontWeight(FontWeight.Bold)
           .width(this.mdp(22)).height(this.mdp(22)).textAlign(TextAlign.Center)
           .borderRadius(this.mdp(11)).borderWidth(this.mdp(1)).borderColor('#C49646')
           .margin({ left: this.mdp(10) })
-          .onClick(() => { this.helpKey = this.helpKey === group ? '' : group; })
+          .onClick(() => { this.helpKey = this.helpKey === $$.group ? '' : $$.group; })
       }
       .width('100%')
-      .onClick(() => { this.openRow = this.openRow === 'r:' + group ? '' : 'r:' + group; })
-      if (this.openRow === 'r:' + group) {
+      .onClick(() => { this.openRow = this.openRow === 'r:' + $$.group ? '' : 'r:' + $$.group; })
+      if (this.openRow === 'r:' + $$.group) {
         Flex({ wrap: FlexWrap.Wrap }) {
           Button('默认')
             .fontSize(this.msp(14)).height(this.mdp(34)).margin({ right: this.mdp(6), bottom: this.mdp(6) })
-            .backgroundColor(this.radioCurrent(group) === '' ? '#C49646' : '#3A2A1A')
-            .fontColor(this.radioCurrent(group) === '' ? '#281010' : '#F0E4C8')
+            .backgroundColor(this.radioCurrent($$.group) === '' ? '#C49646' : '#3A2A1A')
+            .fontColor(this.radioCurrent($$.group) === '' ? '#281010' : '#F0E4C8')
             .borderRadius(this.mdp(2))
-            .onClick(() => { this.pickRadio(group, ''); this.openRow = ''; })
-          ForEach(items, (it: FlagItem) => {
+            .onClick(() => { this.pickRadio($$.group, ''); this.openRow = ''; })
+          ForEach($$.items, (it: FlagItem) => {
             Button(it.label)
               .fontSize(this.msp(14)).height(this.mdp(34)).margin({ right: this.mdp(6), bottom: this.mdp(6) })
-              .backgroundColor(this.radioCurrent(group) === it.key ? '#C49646' : '#3A2A1A')
-              .fontColor(this.radioCurrent(group) === it.key ? '#281010' : '#F0E4C8')
+              .backgroundColor(this.radioCurrent($$.group) === it.key ? '#C49646' : '#3A2A1A')
+              .fontColor(this.radioCurrent($$.group) === it.key ? '#281010' : '#F0E4C8')
               .borderRadius(this.mdp(2))
-              .onClick(() => { this.pickRadio(group, it.key); this.openRow = ''; })
+              .onClick(() => { this.pickRadio($$.group, it.key); this.openRow = ''; })
           }, (it: FlagItem) => it.key)
         }
         .width('100%').margin({ top: this.mdp(6) })
@@ -4736,31 +4744,31 @@ struct Index {
   @Builder
   // 同 RadioGroup：展开成按钮组而不是每点一次换一个值。
   @Builder
-  ChoiceRow(title: string, key: string, values: ChoiceVal[]) {
+  ChoiceRow($$: ChoiceRowRef) {
     Column() {
       Row() {
-        Text(title).fontSize(this.msp(16)).fontColor('#F0E4C8').layoutWeight(1)
-        Text(this.choiceLabel(key, values)).fontSize(this.msp(16)).fontColor('#E2B65C')
-        Text(this.openRow === 'c:' + key ? '⌃' : '⌄')
+        Text($$.title).fontSize(this.msp(16)).fontColor('#F0E4C8').layoutWeight(1)
+        Text(this.choiceLabel($$.key, $$.values)).fontSize(this.msp(16)).fontColor('#E2B65C')
+        Text(this.openRow === 'c:' + $$.key ? '⌃' : '⌄')
           .fontSize(this.msp(16)).fontColor('#E2B65C').margin({ left: this.mdp(6) })
         Text('?')
           .fontSize(this.msp(13)).fontColor('#E2B65C').fontWeight(FontWeight.Bold)
           .width(this.mdp(22)).height(this.mdp(22)).textAlign(TextAlign.Center)
           .borderRadius(this.mdp(11)).borderWidth(this.mdp(1)).borderColor('#C49646')
           .margin({ left: this.mdp(10) })
-          .onClick(() => { this.helpKey = this.helpKey === key ? '' : key; })
+          .onClick(() => { this.helpKey = this.helpKey === $$.key ? '' : $$.key; })
       }
       .width('100%')
-      .onClick(() => { this.openRow = this.openRow === 'c:' + key ? '' : 'c:' + key; })
-      if (this.openRow === 'c:' + key) {
+      .onClick(() => { this.openRow = this.openRow === 'c:' + $$.key ? '' : 'c:' + $$.key; })
+      if (this.openRow === 'c:' + $$.key) {
         Flex({ wrap: FlexWrap.Wrap }) {
-          ForEach(values, (c: ChoiceVal) => {
+          ForEach($$.values, (c: ChoiceVal) => {
             Button(c.label)
               .fontSize(this.msp(14)).height(this.mdp(34)).margin({ right: this.mdp(6), bottom: this.mdp(6) })
-              .backgroundColor(this.currentValue(key) === c.value ? '#C49646' : '#3A2A1A')
-              .fontColor(this.currentValue(key) === c.value ? '#281010' : '#F0E4C8')
+              .backgroundColor(this.currentValue($$.key) === c.value ? '#C49646' : '#3A2A1A')
+              .fontColor(this.currentValue($$.key) === c.value ? '#281010' : '#F0E4C8')
               .borderRadius(this.mdp(2))
-              .onClick(() => { this.setChoice(key, c.value); this.openRow = ''; })
+              .onClick(() => { this.setChoice($$.key, c.value); this.openRow = ''; })
           }, (c: ChoiceVal) => c.value)
         }
         .width('100%').margin({ top: this.mdp(6) })
@@ -4827,25 +4835,25 @@ struct Index {
   @Builder
   // 同上：展开成按钮组（带默认值版本）。
   @Builder
-  ChoiceRowDef(title: string, key: string, values: ChoiceVal[], defVal: string) {
+  ChoiceRowDef($$: ChoiceRowDefRef) {
     Column() {
       Row() {
-        Text(title).fontSize(this.msp(16)).fontColor('#F0E4C8').layoutWeight(1)
-        Text(this.choiceLabelDef(key, values, defVal)).fontSize(this.msp(16)).fontColor('#E2B65C')
-        Text(this.openRow === 'c:' + key ? '⌃' : '⌄')
+        Text($$.title).fontSize(this.msp(16)).fontColor('#F0E4C8').layoutWeight(1)
+        Text(this.choiceLabelDef($$.key, $$.values, $$.defVal)).fontSize(this.msp(16)).fontColor('#E2B65C')
+        Text(this.openRow === 'c:' + $$.key ? '⌃' : '⌄')
           .fontSize(this.msp(16)).fontColor('#E2B65C').margin({ left: this.mdp(6) })
       }
       .width('100%')
-      .onClick(() => { this.openRow = this.openRow === 'c:' + key ? '' : 'c:' + key; })
-      if (this.openRow === 'c:' + key) {
+      .onClick(() => { this.openRow = this.openRow === 'c:' + $$.key ? '' : 'c:' + $$.key; })
+      if (this.openRow === 'c:' + $$.key) {
         Flex({ wrap: FlexWrap.Wrap }) {
-          ForEach(values, (c: ChoiceVal) => {
+          ForEach($$.values, (c: ChoiceVal) => {
             Button(c.label)
               .fontSize(this.msp(14)).height(this.mdp(34)).margin({ right: this.mdp(6), bottom: this.mdp(6) })
-              .backgroundColor(this.choiceDefValue(key, defVal) === c.value ? '#C49646' : '#3A2A1A')
-              .fontColor(this.choiceDefValue(key, defVal) === c.value ? '#281010' : '#F0E4C8')
+              .backgroundColor(this.choiceDefValue($$.key, $$.defVal) === c.value ? '#C49646' : '#3A2A1A')
+              .fontColor(this.choiceDefValue($$.key, $$.defVal) === c.value ? '#281010' : '#F0E4C8')
               .borderRadius(this.mdp(2))
-              .onClick(() => { this.setChoice(key, c.value); this.openRow = ''; })
+              .onClick(() => { this.setChoice($$.key, c.value); this.openRow = ''; })
           }, (c: ChoiceVal) => c.value)
         }
         .width('100%').margin({ top: this.mdp(6) })
@@ -4879,27 +4887,27 @@ struct Index {
 
   // 安卓 number()：[-] 值 [+] 步进行（值行样式 + 圆形 ?）。
   @Builder
-  StepperRow(title: string, value: number, min: number, max: number, step: number, unit: string, which: string) {
+  StepperRow($$: StepperRef) {
     Row() {
-      Text(title).fontSize(this.msp(16)).fontColor('#F0E4C8').layoutWeight(1)
+      Text($$.title).fontSize(this.msp(16)).fontColor('#F0E4C8').layoutWeight(1)
       Text('−')
         .fontSize(this.msp(20)).fontColor('#E2B65C')
         .width(this.mdp(26)).height(this.mdp(26)).textAlign(TextAlign.Center)
         .borderRadius(this.mdp(2)).borderWidth(this.mdp(1)).borderColor('#C49646')
-        .onClick(() => { this.applyStep(which, value, min, max, step, -1); })
-      Text(value + ' ' + unit).fontSize(this.msp(16)).fontColor('#E2B65C')
+        .onClick(() => { this.applyStep($$.which, $$.value, $$.min, $$.max, $$.step, -1); })
+      Text($$.value + ' ' + $$.unit).fontSize(this.msp(16)).fontColor('#E2B65C')
         .width(this.mdp(64)).textAlign(TextAlign.Center)
       Text('＋')
         .fontSize(this.msp(20)).fontColor('#E2B65C')
         .width(this.mdp(26)).height(this.mdp(26)).textAlign(TextAlign.Center)
         .borderRadius(this.mdp(2)).borderWidth(this.mdp(1)).borderColor('#C49646')
-        .onClick(() => { this.applyStep(which, value, min, max, step, 1); })
+        .onClick(() => { this.applyStep($$.which, $$.value, $$.min, $$.max, $$.step, 1); })
       Text('?')
         .fontSize(this.msp(13)).fontColor('#E2B65C').fontWeight(FontWeight.Bold)
         .width(this.mdp(22)).height(this.mdp(22)).textAlign(TextAlign.Center)
         .borderRadius(this.mdp(11)).borderWidth(this.mdp(1)).borderColor('#C49646')
         .margin({ left: this.mdp(10) })
-        .onClick(() => { this.helpKey = this.helpKey === which ? '' : which; })
+        .onClick(() => { this.helpKey = this.helpKey === $$.which ? '' : $$.which; })
     }
     .width('100%')
     .padding({ left: this.mdp(14), right: this.mdp(8), top: this.mdp(8), bottom: this.mdp(8) })
@@ -5014,7 +5022,7 @@ struct Index {
           if (this.currentGroupIds().length > 1) {
             Flex({ wrap: FlexWrap.Wrap }) {
               ForEach(this.currentGroupIds(), (sid: number) => {
-                this.Chip(SECTION_NAMES[sid], this.settingsSection === sid, () => { this.openSection(sid); })
+                this.Chip({label: SECTION_NAMES[sid], on: this.settingsSection === sid, tap: () => { this.openSection(sid); }})
               }, (sid: number) => 'sub-' + sid)
             }.width('100%').padding({ left: this.mdp(12), right: this.mdp(12), top: this.mdp(8) })
           }
@@ -5049,28 +5057,27 @@ struct Index {
               .width('100%').margin({ top: this.mdp(4) })
               .backgroundColor('#FF2C1614').borderRadius(this.mdp(2))
               .borderWidth(this.mdp(1)).borderColor('#C49646')
-              this.StepperRow('菜单大小', this.menuScale, 60, 130, 5, '%', 'menuScale')
+              this.StepperRow({title: '菜单大小', value: this.menuScale, min: 60, max: 130, step: 5, unit: '%', which: 'menuScale'})
               Row({ space: 8 }) {
-                this.Chip(this.restoreAllArmed ? '再点一次恢复默认设置' : '恢复默认设置', this.restoreAllArmed,
-                  () => { this.restoreAllDefaults(); })
+                this.Chip({label: this.restoreAllArmed ? '再点一次恢复默认设置' : '恢复默认设置', on: this.restoreAllArmed, tap: () => { this.restoreAllDefaults(); }})
                 Text('重置图形、性能、调试及驱动变量。保留触控布局、组合键和按键映射。部分设置重启后生效。')
                   .fontSize(10).opacity(0.6).fontColor('#F0E4C8').layoutWeight(1)
               }.width('100%')
 
               this.SecTitle('分辨率')
               this.NoteRow('掌机模式原本以 960×540 绘制 3D 场景，再将 720p 输出缩放至屏幕。提高分辨率会让画面更清晰，也会增加 GPU 负载。', '')
-              this.RadioGroup('基础分辨率', 'res', this.groupItems('res'))
-              this.RadioGroup('宽高比', 'aspect', this.groupItems('aspect'))
-              this.ChoiceRow('虚拟手柄刷新率', 'touch_fps', TOUCH_FPS_VALUES)
+              this.RadioGroup({title: '基础分辨率', group: 'res', items: this.groupItems('res')})
+              this.RadioGroup({title: '宽高比', group: 'aspect', items: this.groupItems('aspect')})
+              this.ChoiceRow({title: '虚拟手柄刷新率', key: 'touch_fps', values: TOUCH_FPS_VALUES})
               this.NoteRow('V6.6 固定使用所选基础分辨率，不随负载降低。', '')
               ForEach(this.flagItems, (f: FlagItem) => {
                 if (f.key === 'xeg') { this.FlagRow(f) }
               }, (f: FlagItem) => f.key + (f.on ? '1' : '0'))
-              this.ChoiceRow('画面滤镜', 'filter', FILTER_VALUES)
-              this.ChoiceRow('滤镜强度', 'filter_strength', FILTER_STRENGTH)
+              this.ChoiceRow({title: '画面滤镜', key: 'filter', values: FILTER_VALUES})
+              this.ChoiceRow({title: '滤镜强度', key: 'filter_strength', values: FILTER_STRENGTH})
 
               this.SecTitle('图像')
-              this.RadioGroup('帧率上限', 'fpscap', this.groupItems('fpscap'))
+              this.RadioGroup({title: '帧率上限', group: 'fpscap', items: this.groupItems('fpscap')})
               ForEach(this.flagItems, (f: FlagItem) => {
                 if (f.key === 'no_fps') { this.FlagRow(f) }
               }, (f: FlagItem) => f.key + (f.on ? '1' : '0'))
@@ -5086,32 +5093,32 @@ struct Index {
                     || f.key === 'no_hud_heat') { this.FlagRow(f) }
                 }, (f: FlagItem) => f.key + (f.on ? '1' : '0'))
                 this.SecTitle('动态分辨率（OHOS 扩展）')
-                this.RadioGroup('动态分辨率', 'dynres', this.groupItems('dynres'))
+                this.RadioGroup({title: '动态分辨率', group: 'dynres', items: this.groupItems('dynres')})
               }
             } else if (this.settingsSection === 1) {
               this.SecTitle('画质')
               ForEach(this.flagItems, (f: FlagItem) => {
                 if (f.key === 'no_shadows') { this.FlagRow(f) }
               }, (f: FlagItem) => f.key + (f.on ? '1' : '0'))
-              this.RadioGroup('阴影质量', 'shadowq', this.groupItems('shadowq'))
+              this.RadioGroup({title: '阴影质量', group: 'shadowq', items: this.groupItems('shadowq')})
               ForEach(this.flagItems, (f: FlagItem) => {
                 if (f.key === 'no_dynamic_shadows') { this.FlagRow(f) }
               }, (f: FlagItem) => f.key + (f.on ? '1' : '0'))
-              this.RadioGroup('曲面细分', 'tess', this.groupItems('tess'))
-              this.RadioGroup('特效分辨率', 'effects', this.groupItems('effects'))
+              this.RadioGroup({title: '曲面细分', group: 'tess', items: this.groupItems('tess')})
+              this.RadioGroup({title: '特效分辨率', group: 'effects', items: this.groupItems('effects')})
               ForEach(this.flagItems, (f: FlagItem) => {
                 if (f.key === 'no_ao') { this.FlagRow(f) }
               }, (f: FlagItem) => f.key + (f.on ? '1' : '0'))
               this.SecTitle('细节与距离')
-              this.RadioGroup('模型细节', 'model', this.groupItems('model'))
-              this.RadioGroup('渲染距离', 'drawdist', this.groupItems('drawdist'))
+              this.RadioGroup({title: '模型细节', group: 'model', items: this.groupItems('model')})
+              this.RadioGroup({title: '渲染距离', group: 'drawdist', items: this.groupItems('drawdist')})
               ForEach(this.flagItems, (f: FlagItem) => {
                 if (f.key === 'no_af' || f.key === 'bc_astc') { this.FlagRow(f) }
               }, (f: FlagItem) => f.key + (f.on ? '1' : '0'))
               this.ActionRow('清除 ASTC 缓存', '清除', '删除应用内已编码的纹理（下次加载重新编码）。',
                 () => { this.clearAstcCache(); })
               this.SecTitle('多人')
-              this.RadioGroup('其他玩家猎人／随从显示', 'otherhunters', this.groupItems('otherhunters'))
+              this.RadioGroup({title: '其他玩家猎人／随从显示', group: 'otherhunters', items: this.groupItems('otherhunters')})
             } else if (this.settingsSection === 2) {
               this.SecTitle('帧生成')
               this.NoteRow('华为 GraphicsAccelerateKit 官方超帧（内插模式 + 游戏送显）：在相邻两帧之间生成中间帧，例如将 30 帧提升至 60 帧。默认开启。', '')
@@ -5138,15 +5145,15 @@ struct Index {
               Divider().color('#55C49646')
               this.SecTitle('预设')
               Row({ space: 6 }) {
-                this.Chip('流畅 (480p+低特效+半阴影)', false, () => { this.applyPreset(true); })
-                this.Chip('还原画质', false, () => { this.applyPreset(false); })
+                this.Chip({label: '流畅 (480p+低特效+半阴影)', on: false, tap: () => { this.applyPreset(true); }})
+                this.Chip({label: '还原画质', on: false, tap: () => { this.applyPreset(false); }})
               }.width('100%')
               Divider().color('#55C49646')
               this.SecTitle('性能预设')
               Row({ space: 6 }) {
-                this.Chip('性能优先', false, () => { this.applyPerfPreset('perf'); })
-                this.Chip('均衡', false, () => { this.applyPerfPreset('balanced'); })
-                this.Chip('还原默认', false, () => { this.applyPerfPreset('reset'); })
+                this.Chip({label: '性能优先', on: false, tap: () => { this.applyPerfPreset('perf'); }})
+                this.Chip({label: '均衡', on: false, tap: () => { this.applyPerfPreset('balanced'); }})
+                this.Chip({label: '还原默认', on: false, tap: () => { this.applyPerfPreset('reset'); }})
               }.width('100%')
               if (this.perfPresetMsg.length > 0) {
                 Text(this.perfPresetMsg)
@@ -5154,9 +5161,9 @@ struct Index {
               }
               // Android 性能页的模块注入项（cfg.optional().settings(page=4)）
               this.SecTitle('性能悬浮窗')
-              this.ChoiceRowDef('性能悬浮窗位置', 'hud_pos', HUD_POS_VALUES, '0')
-              this.ChoiceRowDef('性能悬浮窗字号', 'hud_size', HUD_SIZE_VALUES, '1')
-              this.StepperRow('性能悬浮窗背景透明度', this.hudOpacity, 0, 100, 5, '%', 'hudOpacity')
+              this.ChoiceRowDef({title: '性能悬浮窗位置', key: 'hud_pos', values: HUD_POS_VALUES, defVal: '0'})
+              this.ChoiceRowDef({title: '性能悬浮窗字号', key: 'hud_size', values: HUD_SIZE_VALUES, defVal: '1'})
+              this.StepperRow({title: '性能悬浮窗背景透明度', value: this.hudOpacity, min: 0, max: 100, step: 5, unit: '%', which: 'hudOpacity'})
               ForEach(this.flagItems, (f: FlagItem) => {
                 if (f.key === 'no_hud_power' || f.key === 'no_hud_heat') { this.FlagRow(f) }
               }, (f: FlagItem) => f.key + (f.on ? '1' : '0'))
@@ -5232,9 +5239,9 @@ struct Index {
                 if (f.key === 'keep_dead_functions' || f.key === 'int_attribs'
                   || f.key === 'no_spirv_opt_brx' || f.key === 'no_safe_translation') { this.FlagRow(f) }
               }, (f: FlagItem) => f.key + (f.on ? '1' : '0'))
-              this.RadioGroup('GPU 遮挡剔除', 'gpuocc', this.groupItems('gpuocc'))
-              this.RadioGroup('精确绘制计数（旧驱动）', 'countc', this.groupItems('countc'))
-              this.RadioGroup('小于 32 的子组', 'subgroups', this.groupItems('subgroups'))
+              this.RadioGroup({title: 'GPU 遮挡剔除', group: 'gpuocc', items: this.groupItems('gpuocc')})
+              this.RadioGroup({title: '精确绘制计数（旧驱动）', group: 'countc', items: this.groupItems('countc')})
+              this.RadioGroup({title: '小于 32 的子组', group: 'subgroups', items: this.groupItems('subgroups')})
 
               this.SecTitle('驱动兼容选项')
               this.NoteRow('用于排查 Turnip 分块渲染时的闪烁等驱动问题。仅 Adreno 生效。', '')
@@ -5251,26 +5258,24 @@ struct Index {
                 TextInput({ text: this.envValue, placeholder: 'value' })
                   .fontSize(12).height(34).layoutWeight(1)
                   .onChange((v: string) => { this.envValue = v; })
-                this.Chip('添加', false, () => {
+                this.Chip({label: '添加', on: false, tap: () => {
                   this.addEnvVar(this.envName, this.envValue);
                   this.envName = '';
                   this.envValue = '';
-                })
+                }})
               }.width('100%')
               Row({ space: 6 }) {
-                this.Chip('TU_DEBUG=nolrz', this.hasEnvToken('TU_DEBUG', 'nolrz'), () => { this.toggleEnvToken('TU_DEBUG', 'nolrz'); })
-                this.Chip('TU_DEBUG=sysmem', this.hasEnvToken('TU_DEBUG', 'sysmem'), () => { this.toggleEnvToken('TU_DEBUG', 'sysmem'); })
-                this.Chip('TU_DEBUG=noubwc', this.hasEnvToken('TU_DEBUG', 'noubwc'), () => { this.toggleEnvToken('TU_DEBUG', 'noubwc'); })
+                this.Chip({label: 'TU_DEBUG=nolrz', on: this.hasEnvToken('TU_DEBUG', 'nolrz'), tap: () => { this.toggleEnvToken('TU_DEBUG', 'nolrz'); }})
+                this.Chip({label: 'TU_DEBUG=sysmem', on: this.hasEnvToken('TU_DEBUG', 'sysmem'), tap: () => { this.toggleEnvToken('TU_DEBUG', 'sysmem'); }})
+                this.Chip({label: 'TU_DEBUG=noubwc', on: this.hasEnvToken('TU_DEBUG', 'noubwc'), tap: () => { this.toggleEnvToken('TU_DEBUG', 'noubwc'); }})
               }.width('100%')
               Row({ space: 6 }) {
-                this.Chip('FD_DEV_FEATURES=enable_tp_ubwc_flag_hint=1',
-                  this.hasEnvToken('FD_DEV_FEATURES', 'enable_tp_ubwc_flag_hint=1'),
-                  () => { this.toggleEnvToken('FD_DEV_FEATURES', 'enable_tp_ubwc_flag_hint=1'); })
+                this.Chip({label: 'FD_DEV_FEATURES=enable_tp_ubwc_flag_hint=1', on: this.hasEnvToken('FD_DEV_FEATURES', 'enable_tp_ubwc_flag_hint=1'), tap: () => { this.toggleEnvToken('FD_DEV_FEATURES', 'enable_tp_ubwc_flag_hint=1'); }})
               }.width('100%')
               ForEach(this.envKeys, (n: string, idx: number) => {
                 Row({ space: 6 }) {
                   Text(n + '=' + this.envCurrent(n)).fontSize(11).fontColor('#F0E4C8').layoutWeight(1).maxLines(1)
-                  this.Chip('删', false, () => { this.removeEnvVar(idx); })
+                  this.Chip({label: '删', on: false, tap: () => { this.removeEnvVar(idx); }})
                 }.width('100%')
               }, (n: string, idx: number) => idx + ':' + n + '=' + this.envCurrent(n))
 
@@ -5298,7 +5303,7 @@ struct Index {
                   .fontSize(12).height(34).layoutWeight(1)
                   .onChange((v: string) => { this.hubKey = v; })
                   .onSubmit(() => { this.saveHubKey(); })
-                this.Chip('保存密钥', false, () => { this.saveHubKey(); })
+                this.Chip({label: '保存密钥', on: false, tap: () => { this.saveHubKey(); }})
               }.width('100%')
 
               this.SecTitle('集会区域服务器')
@@ -5310,18 +5315,18 @@ struct Index {
                 Row({ space: 6 }) {
                   Text(sv).fontSize(11).fontColor(sv.indexOf('#') === 0 ? '#88F0E4C8' : '#F0E4C8')
                     .layoutWeight(1).maxLines(1)
-                  this.Chip(sv.indexOf('#') === 0 ? '启用' : '停用', false, () => { this.toggleHubServer(idx); })
-                  this.Chip('移除', false, () => { this.removeHubServer(idx); })
+                  this.Chip({label: sv.indexOf('#') === 0 ? '启用' : '停用', on: false, tap: () => { this.toggleHubServer(idx); }})
+                  this.Chip({label: '移除', on: false, tap: () => { this.removeHubServer(idx); }})
                 }.width('100%')
               }, (sv: string, idx: number) => idx + ':' + sv)
               Row({ space: 6 }) {
                 TextInput({ text: this.newServer, placeholder: '主机或主机:端口' })
                   .fontSize(12).height(34).layoutWeight(1)
                   .onChange((v: string) => { this.newServer = v; })
-                this.Chip('添加集会区域服务器', false, () => { this.addHubServer(); })
+                this.Chip({label: '添加集会区域服务器', on: false, tap: () => { this.addHubServer(); }})
               }.width('100%')
               Row({ space: 6 }) {
-                this.Chip('恢复默认服务器', false, () => { this.resetHubServers(); })
+                this.Chip({label: '恢复默认服务器', on: false, tap: () => { this.resetHubServers(); }})
                 Text('恢复预置服务器列表。')
                   .fontSize(10).opacity(0.6).fontColor('#F0E4C8').layoutWeight(1)
               }.width('100%')
@@ -5331,28 +5336,28 @@ struct Index {
               ForEach(this.hubHosts, (h: string, idx: number) => {
                 Row({ space: 6 }) {
                   Text(h).fontSize(11).fontColor('#F0E4C8').layoutWeight(1).maxLines(1)
-                  this.Chip('移除', false, () => { this.removeHubHost(idx); })
+                  this.Chip({label: '移除', on: false, tap: () => { this.removeHubHost(idx); }})
                 }.width('100%')
               }, (h: string, idx: number) => idx + ':' + h)
               Row({ space: 6 }) {
                 TextInput({ text: this.newHost, placeholder: 'IP 或 IP:端口' })
                   .fontSize(12).height(34).layoutWeight(1)
                   .onChange((v: string) => { this.newHost = v; })
-                this.Chip('添加搜索主机', false, () => { this.addHubHost(); })
+                this.Chip({label: '添加搜索主机', on: false, tap: () => { this.addHubHost(); }})
               }.width('100%')
               Row({ space: 6 }) {
                 Text('端口').fontSize(this.msp(16)).fontColor('#F0E4C8').width(this.mdp(84))
                 TextInput({ text: this.hubPort, placeholder: '0 表示关闭' })
                   .fontSize(12).height(34).layoutWeight(1)
                   .onChange((v: string) => { this.hubPort = v; })
-                this.Chip('保存端口', false, () => { this.saveHubPort(); })
+                this.Chip({label: '保存端口', on: false, tap: () => { this.saveHubPort(); }})
               }.width('100%')
               this.NoteRow('直连时本机集会区域监听的 TCP 端口，0 表示关闭。使用集会区域服务器时无需设置。', '')
 
             } else if (this.settingsSection === 6) {
               this.SecTitle('MOD')
               this.ActionRow('MOD 界面', '打开', '打开 MOD 脚本的控制界面。', () => { this.openModUi('scripts'); })
-              this.StepperRow('MOD 界面不透明度', this.modUiOpacity, 30, 100, 5, '%', 'modUiOpacity')
+              this.StepperRow({title: 'MOD 界面不透明度', value: this.modUiOpacity, min: 30, max: 100, step: 5, unit: '%', which: 'modUiOpacity'})
               Row({ space: 6 }) {
                 Text('MOD 界面手柄快捷键').fontSize(13).fontColor('#F0E4C8').layoutWeight(1)
                 TextInput({ text: this.modUiHotkey, placeholder: '空=L3+R3（键码用 + 连接）' })
@@ -5363,8 +5368,7 @@ struct Index {
                 this.NoteRow('请先选择游戏目录。', '')
               }
               Row({ space: 8 }) {
-                this.Chip(this.restoreArmed === 'restart' ? '再点一次确认重启' : '重启以应用更改', this.restoreArmed === 'restart',
-                  () => { this.restartRuntime(); })
+                this.Chip({label: this.restoreArmed === 'restart' ? '再点一次确认重启' : '重启以应用更改', on: this.restoreArmed === 'restart', tap: () => { this.restartRuntime(); }})
                 Text('已添加、移除或启停含游戏资源的 MOD，这些资源在游戏启动时加载。')
                   .fontSize(10).opacity(0.6).fontColor('#F0E4C8').layoutWeight(1)
               }.width('100%')
@@ -5383,8 +5387,8 @@ struct Index {
                   Text(this.modEnabled(m) ? m : m.substring(1) + '（已停用）')
                     .fontSize(12).fontColor(this.modEnabled(m) ? '#F0E4C8' : '#88F0E4C8')
                     .layoutWeight(1).maxLines(1)
-                  this.Chip(this.modEnabled(m) ? '停用' : '启用', false, () => { this.toggleMod(m); })
-                  this.Chip(this.restoreArmed === 'mod:' + m ? '再点确认' : '移除 MOD', false, () => { this.deleteMod(m); })
+                  this.Chip({label: this.modEnabled(m) ? '停用' : '启用', on: false, tap: () => { this.toggleMod(m); }})
+                  this.Chip({label: this.restoreArmed === 'mod:' + m ? '再点确认' : '移除 MOD', on: false, tap: () => { this.deleteMod(m); }})
                 }.width('100%')
               }, (m: string) => m)
 
@@ -5405,7 +5409,7 @@ struct Index {
                         Row({ space: 6 }) {
                           Text('[' + q.id + '] ' + q.name + (q.on ? '' : '（已停用）'))
                             .fontSize(12).fontColor(q.on ? '#F0E4C8' : '#88F0E4C8').layoutWeight(1).maxLines(1)
-                          this.Chip(q.on ? '开' : '关', q.on, () => { this.questToggleQuest(pk.dir, q.file); })
+                          this.Chip({label: q.on ? '开' : '关', on: q.on, tap: () => { this.questToggleQuest(pk.dir, q.file); }})
                         }.width('100%')
                       }, (q: QuestInfo) => q.file)
                     }
@@ -5424,8 +5428,8 @@ struct Index {
                       Text(pk.name + '（' + pk.quests.length + ' 任务 / ' + pk.spawns + ' 刷怪点）')
                         .fontSize(12).fontColor(pk.on ? '#F0E4C8' : '#88F0E4C8').layoutWeight(1).maxLines(1)
                         .onClick(() => { this.questPackName = pk.name; })
-                      this.Chip(pk.on ? '开' : '关', pk.on, () => { this.questTogglePack(pk.dir); })
-                      this.Chip('查看', false, () => { this.questPackName = pk.name; })
+                      this.Chip({label: pk.on ? '开' : '关', on: pk.on, tap: () => { this.questTogglePack(pk.dir); }})
+                      this.Chip({label: '查看', on: false, tap: () => { this.questPackName = pk.name; }})
                     }.width('100%')
                   }, (pk: QuestPackInfo) => pk.dir)
                   this.ActionRow('添加任务', '选择', '导入任务包 ZIP（内含任务/刷怪点 JSON）。', () => { void this.importQuestZip(); })
@@ -5446,7 +5450,7 @@ struct Index {
               ForEach(this.cheatFiles, (c: CheatFile) => {
                 Row({ space: 6 }) {
                   Text(c.mod + ' / ' + c.file).fontSize(12).fontColor('#F0E4C8').layoutWeight(1).maxLines(1)
-                  this.Chip(c.off ? '关' : '开', !c.off, () => { this.toggleCheat(c); })
+                  this.Chip({label: c.off ? '关' : '开', on: !c.off, tap: () => { this.toggleCheat(c); }})
                 }.width('100%')
               }, (c: CheatFile) => c.dir + '/' + c.file)
             } else if (this.settingsSection === 7) {
@@ -5485,7 +5489,7 @@ struct Index {
                 '选择 Switch 存档 ZIP 替换当前存档；导入前自动备份当前存档。',
                 () => { void this.importSaveZip(); })
               Row({ space: 6 }) {
-                this.Chip('立即备份', false, () => { this.backupNow(); })
+                this.Chip({label: '立即备份', on: false, tap: () => { this.backupNow(); }})
                 Text('备份保存在 config/backups/')
                   .fontSize(10).opacity(0.6).fontColor('#F0E4C8').layoutWeight(1)
               }.width('100%')
@@ -5495,8 +5499,8 @@ struct Index {
               ForEach(this.backups, (b: string) => {
                 Row({ space: 6 }) {
                   Text(b).fontSize(12).fontColor('#F0E4C8').layoutWeight(1).maxLines(1)
-                  this.Chip(this.restoreArmed === 'bak:' + b ? '再点确认恢复' : '恢复备份', false, () => { this.restoreBackup(b); })
-                  this.Chip(this.restoreArmed === 'del:' + b ? '再点确认删' : '删', false, () => { this.deleteBackup(b); })
+                  this.Chip({label: this.restoreArmed === 'bak:' + b ? '再点确认恢复' : '恢复备份', on: false, tap: () => { this.restoreBackup(b); }})
+                  this.Chip({label: this.restoreArmed === 'del:' + b ? '再点确认删' : '删', on: false, tap: () => { this.deleteBackup(b); }})
                 }.width('100%')
               }, (b: string) => b)
               this.ActionRow('恢复备份', '说明', '恢复备份前会先确认；备份列表见上方。',
@@ -5512,18 +5516,18 @@ struct Index {
               Row({ space: 6 }) {
                 Text('触控按键显示/隐藏').fontSize(13).fontColor('#F0E4C8').layoutWeight(1)
                 ForEach(PAD_SHOW_OPTS, (c: ChoiceVal) => {
-                  this.Chip(c.label, this.padShowMode === c.value, () => { this.setPadShowMode(c.value); })
+                  this.Chip({label: c.label, on: this.padShowMode === c.value, tap: () => { this.setPadShowMode(c.value); }})
                 }, (c: ChoiceVal) => c.value)
               }.width('100%').height(34)
-              this.StepperRow('不透明度', this.padOpacity, 20, 100, 5, '%', 'padOpacity')
-              this.StepperRow('大小', this.padScale, 60, 160, 5, '%', 'padScale')
+              this.StepperRow({title: '不透明度', value: this.padOpacity, min: 20, max: 100, step: 5, unit: '%', which: 'padOpacity'})
+              this.StepperRow({title: '大小', value: this.padScale, min: 60, max: 160, step: 5, unit: '%', which: 'padScale'})
               Row({ space: 6 }) {
                 Text('振动').fontSize(13).fontColor('#F0E4C8').layoutWeight(1)
                 ForEach(VIB_OPTS, (c: ChoiceVal) => {
-                  this.Chip(c.label, this.vibLevel.toString() === c.value, () => {
+                  this.Chip({label: c.label, on: this.vibLevel.toString() === c.value, tap: () => {
                     this.vibLevel = Number(c.value);
                     this.padPref('vibracion', c.value);
-                  })
+                  }})
                 }, (c: ChoiceVal) => c.value)
               }.width('100%').height(34)
               // 翔虫组合键（Controls.java:48 WIREBUG_A/X/B/XA）：安卓由可选模块开关，默认开
@@ -5532,28 +5536,28 @@ struct Index {
               Row({ space: 6 }) {
                 Text('按键划动').fontSize(13).fontColor('#F0E4C8').layoutWeight(1)
                 ForEach(BUTTON_DRAG_OPTS, (c: ChoiceVal) => {
-                  this.Chip(c.label, this.touchButtonDrag === c.value, () => {
+                  this.Chip({label: c.label, on: this.touchButtonDrag === c.value, tap: () => {
                     this.touchButtonDrag = c.value;
                     this.pushTouchIniValue('touch_button_drag', c.value);
-                  })
+                  }})
                 }, (c: ChoiceVal) => c.value)
               }.width('100%').height(34)
               Row({ space: 6 }) {
                 Text('组合输入宽限时间').fontSize(13).fontColor('#F0E4C8').layoutWeight(1)
                 ForEach(COMBO_WINDOW_OPTS, (c: ChoiceVal) => {
-                  this.Chip(c.label, this.comboWindow === c.value, () => {
+                  this.Chip({label: c.label, on: this.comboWindow === c.value, tap: () => {
                     this.comboWindow = c.value;
                     this.pushTouchIniValue('touch_combo_window', c.value);
-                  })
+                  }})
                 }, (c: ChoiceVal) => c.value)
               }.width('100%').height(34)
               Row({ space: 6 }) {
                 Text('触控按键图标').fontSize(13).fontColor('#F0E4C8').layoutWeight(1)
                 ForEach(BUTTON_ICON_OPTS, (c: ChoiceVal) => {
-                  this.Chip(c.label, this.buttonIcons === c.value, () => {
+                  this.Chip({label: c.label, on: this.buttonIcons === c.value, tap: () => {
                     this.buttonIcons = c.value;
                     this.pushTouchIniValue('touch_button_icons', c.value);
-                  })
+                  }})
                 }, (c: ChoiceVal) => c.value)
               }.width('100%').height(34)
               Row() {
@@ -5565,10 +5569,10 @@ struct Index {
               Row({ space: 6 }) {
                 Text('超范围划动蓝圈样式').fontSize(13).fontColor('#F0E4C8').layoutWeight(1)
                 ForEach(COMBO_RING_OPTS, (c: ChoiceVal) => {
-                  this.Chip(c.label, this.comboRing === c.value, () => {
+                  this.Chip({label: c.label, on: this.comboRing === c.value, tap: () => {
                     this.comboRing = c.value;
                     this.pushTouchIniValue('touch_combo_ring', c.value);
-                  })
+                  }})
                 }, (c: ChoiceVal) => c.value)
               }.width('100%').height(34)
               Row() {
@@ -5603,20 +5607,20 @@ struct Index {
               Row({ space: 6 }) {
                 Text('点击屏幕触发 L 切视角').fontSize(13).fontColor('#F0E4C8').layoutWeight(1)
                 ForEach(CAMERA_TAP_L_OPTS, (c: ChoiceVal) => {
-                  this.Chip(c.label, this.cameraTapL === c.value, () => {
+                  this.Chip({label: c.label, on: this.cameraTapL === c.value, tap: () => {
                     this.cameraTapL = c.value;
                     this.pushTouchIniValue('camera_tap_l', c.value);
-                  })
+                  }})
                 }, (c: ChoiceVal) => c.value)
               }.width('100%').height(34)
               this.SecTitle('道具栏')
               Row({ space: 6 }) {
                 Text('长按摇杆联动').fontSize(13).fontColor('#F0E4C8').layoutWeight(1)
                 ForEach(ITEM_BAR_MODE_VALUES, (c: ChoiceVal) => {
-                  this.Chip(c.label, this.itemBarSwipeMode === c.value, () => {
+                  this.Chip({label: c.label, on: this.itemBarSwipeMode === c.value, tap: () => {
                     this.itemBarSwipeMode = c.value;
                     this.padPref('item_bar_touch_mode', c.value);
-                  })
+                  }})
                 }, (c: ChoiceVal) => c.value)
               }.width('100%').height(34)
               Row() {
@@ -5633,10 +5637,10 @@ struct Index {
                   .onChange((v: boolean) => { this.sceneLayoutOn = v; this.padPref('module_scene_layout', v ? '1' : '0'); })
               }.width('100%').height(34)
               this.SecTitle('参数')
-              this.StepperRow('触控视角速度', this.swipeSpeed, 25, 500, 25, '%', 'swipeSpeed')
-              this.StepperRow('翔虫组合键 ZL 提前量', this.wireLead, 0, 180, 10, 'ms', 'wireLead')
+              this.StepperRow({title: '触控视角速度', value: this.swipeSpeed, min: 25, max: 500, step: 25, unit: '%', which: 'swipeSpeed'})
+              this.StepperRow({title: '翔虫组合键 ZL 提前量', value: this.wireLead, min: 0, max: 180, step: 10, unit: 'ms', which: 'wireLead'})
               this.SecTitle('摇杆')
-              this.StepperRow('摇杆死区', this.padDead, 0, 30, 1, '%', 'padDead')
+              this.StepperRow({title: '摇杆死区', value: this.padDead, min: 0, max: 30, step: 1, unit: '%', which: 'padDead'})
               Row() {
                 Text('拉满摇杆自动跑步（收刀）').fontSize(13).fontColor('#F0E4C8').layoutWeight(1)
                 Toggle({ type: ToggleType.Switch, isOn: this.sprintOn })
@@ -5672,11 +5676,11 @@ struct Index {
                 ForEach(HUD_PARTS, (hp: HudPartDef) => {
                   Row({ space: 4 }) {
                     Text(hp.label).fontSize(12).fontColor('#F0E4C8').layoutWeight(1).maxLines(1)
-                    this.Chip('←', false, () => { this.moveHudPart(hp, -1, 0); })
-                    this.Chip('→', false, () => { this.moveHudPart(hp, 1, 0); })
-                    this.Chip('↑', false, () => { this.moveHudPart(hp, 0, -1); })
-                    this.Chip('↓', false, () => { this.moveHudPart(hp, 0, 1); })
-                    this.Chip('归位', false, () => { this.resetHudPart(hp); })
+                    this.Chip({label: '←', on: false, tap: () => { this.moveHudPart(hp, -1, 0); }})
+                    this.Chip({label: '→', on: false, tap: () => { this.moveHudPart(hp, 1, 0); }})
+                    this.Chip({label: '↑', on: false, tap: () => { this.moveHudPart(hp, 0, -1); }})
+                    this.Chip({label: '↓', on: false, tap: () => { this.moveHudPart(hp, 0, 1); }})
+                    this.Chip({label: '归位', on: false, tap: () => { this.resetHudPart(hp); }})
                   }.width('100%')
                 }, (hp: HudPartDef) => '' + hp.idx)
               }
@@ -5685,16 +5689,16 @@ struct Index {
               if (this.presetOpen) {
                 Column({ space: 4 }) {
                   Row({ space: 6 }) {
-                    this.Chip('保存', false, () => { void this.saveLayoutPreset(0); })
-                    this.Chip('导出布局', false, () => { this.exportLayout(); })
-                    this.Chip('导入布局', false, () => { this.importLayout(); })
+                    this.Chip({label: '保存', on: false, tap: () => { void this.saveLayoutPreset(0); }})
+                    this.Chip({label: '导出布局', on: false, tap: () => { this.exportLayout(); }})
+                    this.Chip({label: '导入布局', on: false, tap: () => { this.importLayout(); }})
                   }.width('100%')
                   ForEach(PRESET_SLOTS, (i: number) => {
                     Row({ space: 6 }) {
                       Text('预设 ' + (i + 1)).fontSize(12).fontColor('#F0E4C8').layoutWeight(1)
-                      this.Chip('保存', false, () => { void this.saveLayoutPreset(i); })
-                      this.Chip('应用', false, () => { void this.applyLayoutPreset(i); })
-                      this.Chip('删除', false, () => { void this.deleteLayoutPreset(i); })
+                      this.Chip({label: '保存', on: false, tap: () => { void this.saveLayoutPreset(i); }})
+                      this.Chip({label: '应用', on: false, tap: () => { void this.applyLayoutPreset(i); }})
+                      this.Chip({label: '删除', on: false, tap: () => { void this.deleteLayoutPreset(i); }})
                     }.width('100%')
                   }, (i: number) => '' + i)
                 }.width('100%')
@@ -5711,16 +5715,16 @@ struct Index {
               this.SecTitle('滑动组合（8 向 · 扇形区域）')
               this.NoteRow('按住原键：8 个方向各占一个 45° 扇形（按键上会显示彩色扇形区域与动效），滑入某扇形即触发该组合；或滑到另一个屏上按键直接组成组合键。默认组合键1先按，lead 毫秒后组合键2加入，再按住 hold 毫秒。', '')
               Row({ space: 6 }) {
-                this.Chip('◀', false, () => { this.swSelectProfile(-1); })
+                this.Chip({label: '◀', on: false, tap: () => { this.swSelectProfile(-1); }})
                 Text(this.swipeProfiles.length > 0 && this.swipeProfile < this.swipeProfiles.length
                   ? '方案 ' + (this.swipeProfile + 1) + ' · ' + this.swipeProfiles[this.swipeProfile].name : '方案')
                   .fontSize(15).fontColor('#E2B65C').layoutWeight(1).textAlign(TextAlign.Center)
-                this.Chip('▶', false, () => { this.swSelectProfile(1); })
+                this.Chip({label: '▶', on: false, tap: () => { this.swSelectProfile(1); }})
               }.width('100%')
               Flex({ wrap: FlexWrap.Wrap }) {
-                this.Chip('新建（复制当前）', false, () => { this.swAddProfile(); })
-                this.Chip('加一套默认', false, () => { this.swAddDefaultProfile(); })
-                this.Chip('删除当前', false, () => { this.swDeleteProfile(); })
+                this.Chip({label: '新建（复制当前）', on: false, tap: () => { this.swAddProfile(); }})
+                this.Chip({label: '加一套默认', on: false, tap: () => { this.swAddDefaultProfile(); }})
+                this.Chip({label: '删除当前', on: false, tap: () => { this.swDeleteProfile(); }})
               }.width('100%')
               if (this.swMsg.length > 0) {
                 Text(this.swMsg).fontSize(11).fontColor('#E2B65C').width('100%')
@@ -5731,7 +5735,7 @@ struct Index {
                     this.swKeyLabel(b.k1) + (b.k2 === 'none' ? '' : '+' + this.swKeyLabel(b.k2)) +
                     '  lead ' + b.lead + ' / hold ' + b.hold + (b.keep ? ' / 原键保持' : ''))
                     .fontSize(13).fontColor('#F0E4C8').layoutWeight(1)
-                  this.Chip('删', false, () => { this.swDeleteBinding(idx); })
+                  this.Chip({label: '删', on: false, tap: () => { this.swDeleteBinding(idx); }})
                 }.width('100%')
               }, (b: SwipeBinding, idx: number) => b.src + ':' + b.dir + ':' + idx)
               Divider().color('#55C49646')
@@ -5739,29 +5743,29 @@ struct Index {
               Text('源键（从哪个键起滑）').fontSize(11).fontColor('#B09C84').width('100%')
               Flex({ wrap: FlexWrap.Wrap }) {
                 ForEach(SWIPE_KEYS, (k: SwipeKeyDef) => {
-                  this.Chip(k.label, this.swSrc === k.key, () => { this.swSrc = k.key; })
+                  this.Chip({label: k.label, on: this.swSrc === k.key, tap: () => { this.swSrc = k.key; }})
                 }, (k: SwipeKeyDef) => k.key)
               }.width('100%')
               Text('方向').fontSize(11).fontColor('#B09C84').width('100%')
               Flex({ wrap: FlexWrap.Wrap }) {
                 ForEach(SWIPE_DIR_IDX, (d: number) => {
-                  this.Chip(SWIPE_DIRS[d], this.swDir === d, () => { this.swDir = d; })
+                  this.Chip({label: SWIPE_DIRS[d], on: this.swDir === d, tap: () => { this.swDir = d; }})
                 }, (d: number) => '' + d)
               }.width('100%')
               Text('组合键 1（先按）').fontSize(11).fontColor('#B09C84').width('100%')
               Flex({ wrap: FlexWrap.Wrap }) {
                 ForEach(SWIPE_KEYS, (k: SwipeKeyDef) => {
-                  this.Chip(k.label, this.swK1 === k.key, () => { this.swK1 = k.key; })
+                  this.Chip({label: k.label, on: this.swK1 === k.key, tap: () => { this.swK1 = k.key; }})
                 }, (k: SwipeKeyDef) => 'k1-' + k.key)
               }.width('100%')
               Text('组合键 2（可选，lead 后加入）').fontSize(11).fontColor('#B09C84').width('100%')
               Flex({ wrap: FlexWrap.Wrap }) {
                 ForEach(SWIPE_TARGET_KEYS, (k: SwipeKeyDef) => {
-                  this.Chip(k.label, this.swK2 === k.key, () => { this.swK2 = k.key; })
+                  this.Chip({label: k.label, on: this.swK2 === k.key, tap: () => { this.swK2 = k.key; }})
                 }, (k: SwipeKeyDef) => 'k2-' + k.key)
               }.width('100%')
-              this.StepperRow('组合引线（按键2延迟）', this.swLead, 0, 300, 10, 'ms', 'swipeLead')
-              this.StepperRow('组合按住时长', this.swHold, 40, 400, 20, 'ms', 'swipeHold')
+              this.StepperRow({title: '组合引线（按键2延迟）', value: this.swLead, min: 0, max: 300, step: 10, unit: 'ms', which: 'swipeLead'})
+              this.StepperRow({title: '组合按住时长', value: this.swHold, min: 40, max: 400, step: 20, unit: 'ms', which: 'swipeHold'})
               Row() {
                 Text('触发后保持源键按住').fontSize(13).fontColor('#F0E4C8').layoutWeight(1)
                 Toggle({ type: ToggleType.Switch, isOn: this.swKeep })
@@ -5771,8 +5775,8 @@ struct Index {
               this.ActionRow('添加 / 更新绑定', '保存', '同一源键 + 方向会替换旧绑定。', () => { this.swAddBinding(); })
             } else if (this.settingsSection === 9) {
               this.SecTitle('实体手柄')
-              this.StepperRow('死区', this.padDeadzone, 0, 40, 1, '%', 'padDeadzone')
-              this.StepperRow('模拟扳机', this.trigger, 10, 90, 5, '%', 'trigger')
+              this.StepperRow({title: '死区', value: this.padDeadzone, min: 0, max: 40, step: 1, unit: '%', which: 'padDeadzone'})
+              this.StepperRow({title: '模拟扳机', value: this.trigger, min: 10, max: 90, step: 5, unit: '%', which: 'trigger'})
               Column() {
                 Row() {
                   Text('右摇杆').fontSize(this.msp(16)).fontColor('#F0E4C8').layoutWeight(1)
@@ -5814,8 +5818,7 @@ struct Index {
               ForEach(MAP_PHYS, (p: MapTarget, idx: number) => {
                 Row({ space: 6 }) {
                   Text(p.label).fontSize(12).fontColor('#F0E4C8').layoutWeight(1).maxLines(1)
-                  this.Chip(this.mapTargetLabel(this.mapValues[idx] === undefined ? '' : this.mapValues[idx]),
-                    (this.mapValues[idx] === undefined ? '' : this.mapValues[idx]) !== '', () => { this.cycleMap(idx); })
+                  this.Chip({label: this.mapTargetLabel(this.mapValues[idx] === undefined ? '' : this.mapValues[idx]), on: (this.mapValues[idx] === undefined ? '' : this.mapValues[idx]) !== '', tap: () => { this.cycleMap(idx); }})
                 }.width('100%')
               }, (p: MapTarget) => p.v)
               this.ActionRow('重置映射', '执行', '恢复所有实体手柄按键的默认映射。', () => {
@@ -5834,8 +5837,8 @@ struct Index {
               ForEach([0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15], (slot: number) => {
                 Row({ space: 4 }) {
                   Text('绑定 ' + (slot + 1)).fontSize(12).fontColor('#F0E4C8').width(this.mdp(56))
-                  this.Chip(this.bindingOutLabel(slot), false, () => { this.cycleBindingOutput(slot); })
-                  this.Chip('清空', false, () => { this.clearBinding(slot); })
+                  this.Chip({label: this.bindingOutLabel(slot), on: false, tap: () => { this.cycleBindingOutput(slot); }})
+                  this.Chip({label: '清空', on: false, tap: () => { this.clearBinding(slot); }})
                 }.width('100%')
               }, (slot: number) => '' + slot)
               Row() {
@@ -5844,25 +5847,25 @@ struct Index {
                   .selectedColor('#C49646')
                   .onChange((v: boolean) => { this.gameRumbleOn = v; this.padPref('game_rumble', v ? '1' : '0'); })
               }.width('100%').height(34)
-              this.StepperRow('游戏震动强度', this.gameRumbleStrength, 50, 200, 10, '%', 'gameRumbleStrength')
+              this.StepperRow({title: '游戏震动强度', value: this.gameRumbleStrength, min: 50, max: 200, step: 10, unit: '%', which: 'gameRumbleStrength'})
               Row() {
                 Text('陀螺仪镜头（体感转镜头）').fontSize(13).fontColor('#F0E4C8').layoutWeight(1)
                 Toggle({ type: ToggleType.Switch, isOn: this.gyroOn })
                   .selectedColor('#C49646')
                   .onChange((v: boolean) => { this.gyroOn = v; this.padPref('gyro', v ? '1' : '0'); })
               }.width('100%').height(34)
-              this.StepperRow('陀螺仪灵敏度', this.gyroSensitivity, 100, 1000, 25, '%', 'gyroSensitivity')
-              this.StepperRow('陀螺仪死区', this.gyroDeadzone, 0, 100, 5, '%', 'gyroDeadzone')
-              this.StepperRow('陀螺仪平滑', this.gyroSmoothing, 0, 100, 5, '%', 'gyroSmoothing')
+              this.StepperRow({title: '陀螺仪灵敏度', value: this.gyroSensitivity, min: 100, max: 1000, step: 25, unit: '%', which: 'gyroSensitivity'})
+              this.StepperRow({title: '陀螺仪死区', value: this.gyroDeadzone, min: 0, max: 100, step: 5, unit: '%', which: 'gyroDeadzone'})
+              this.StepperRow({title: '陀螺仪平滑', value: this.gyroSmoothing, min: 0, max: 100, step: 5, unit: '%', which: 'gyroSmoothing'})
             } else if (this.settingsSection === 10) {
               this.SecTitle('自定义栏')
               Text('每套触控布局内有 1 个基础栏和 20 个自定义栏；每栏分别保存按键位置和组合键。')
                 .fontSize(11).opacity(0.7).fontColor('#C49646').width('100%')
               Row({ space: 6 }) {
                 Text('当前栏').fontSize(13).fontColor('#F0E4C8').layoutWeight(1)
-                this.Chip(this.actionBarLabel(this.activeActionBar) + ' ▾', false, () => {
+                this.Chip({label: this.actionBarLabel(this.activeActionBar) + ' ▾', on: false, tap: () => {
                   void this.switchActionBar((this.activeActionBar + 1) % ACTION_BAR_SLOTS);
-                })
+                }})
               }.width('100%').height(34)
               Row({ space: 6 }) {
                 TextInput({ text: this.actionBarNames[this.activeActionBar] || '', placeholder: '重命名当前栏（留空=默认）' })
@@ -5871,7 +5874,7 @@ struct Index {
               }.width('100%')
               Flex({ wrap: FlexWrap.Wrap }) {
                 ForEach(ACTION_BAR_IDX, (i: number) => {
-                  this.Chip(this.actionBarLabel(i), this.activeActionBar === i, () => { void this.switchActionBar(i); })
+                  this.Chip({label: this.actionBarLabel(i), on: this.activeActionBar === i, tap: () => { void this.switchActionBar(i); }})
                 }, (i: number) => '' + i)
               }.width('100%')
               this.ActionRow('重命名当前栏', '说明',
@@ -5890,24 +5893,24 @@ struct Index {
                     Text(this.comboAbbr(i) + (this.combos[i].trigger === '' ? '' : ' ← ' + this.combos[i].trigger))
                       .fontSize(12).opacity(0.85).fontColor('#C49646').layoutWeight(1)
                       .maxLines(1)
-                    this.Chip(this.comboOpen === i ? '收起' : '编辑', this.comboOpen === i, () => {
+                    this.Chip({label: this.comboOpen === i ? '收起' : '编辑', on: this.comboOpen === i, tap: () => {
                       this.comboOpen = this.comboOpen === i ? -1 : i;
-                    })
+                    }})
                   }.width('100%')
                   if (this.comboOpen === i) {
                     Flex({ wrap: FlexWrap.Wrap }) {
                       ForEach(COMBO_TARGETS, (t: ComboTarget) => {
-                        this.Chip(t.label, this.combos[i].bits.indexOf(t.bit) >= 0, () => {
+                        this.Chip({label: t.label, on: this.combos[i].bits.indexOf(t.bit) >= 0, tap: () => {
                           this.comboToggleBit(i, t.bit);
-                        })
+                        }})
                       }, (t: ComboTarget) => '' + t.bit)
                     }.width('100%')
                     Row({ space: 6 }) {
                       Text('触发键').fontSize(12).fontColor('#F0E4C8')
                       ForEach(COMBO_TRIGS, (t: string) => {
-                        this.Chip(t, this.combos[i].trigger === t, () => {
+                        this.Chip({label: t, on: this.combos[i].trigger === t, tap: () => {
                           this.comboSetTrig(i, this.combos[i].trigger === t ? '' : t);
-                        })
+                        }})
                       }, (t: string) => t)
                     }.width('100%')
                   }
@@ -5984,8 +5987,8 @@ struct Index {
               }, (msg: string) => msg)
             }
             Row({ space: 8 }) {
-              this.Chip('重新加载脚本', false, () => { this.reloadLuaScripts(); })
-              this.Chip('刷新', false, () => { this.refreshLuaState(); })
+              this.Chip({label: '重新加载脚本', on: false, tap: () => { this.reloadLuaScripts(); }})
+              this.Chip({label: '刷新', on: false, tap: () => { this.refreshLuaState(); }})
             }.width('100%').margin({ top: this.mdp(8) })
           }
         }
@@ -6208,7 +6211,7 @@ struct Index {
 
   private pushTouchIniValue(name: string, value: string): void {
     if (name.length === 0) return;
-    try { mhrise.setIni(name, value); } catch (e) { /* older runtime */ }
+    try { mhrise.setIni(name, value); this.iniRev = this.iniRev + 1; } catch (e) { /* older runtime */ }
   }
 
   private syncTouchIni(): void {
@@ -6807,6 +6810,7 @@ struct Index {
   private itemJoyX: number = 0;
   private itemJoyY: number = 0;
   private itemJoyR: number = 0;
+  private itemJoyResetTimer: number = -1;
   private sceneActive: number = -1;   // scene_layout：0 村庄 1 任务 -1 未知
   @State private gperfLine: string = '';   // 游戏服务返回的 CPU/GPU/温度等级（无库时为空）
   private sceneSnap: string[] = ['', ''];  // 两场景的布局+组合键快照（JSON）
@@ -6985,13 +6989,24 @@ struct Index {
     this.itemBarDpadBit = want;
   }
 
-  private itemBarReleaseJoy(): void {
-    try { mhrise.setStick(1, 0, 0); } catch (e) { /* native not loaded */ }
+  private itemBarReleaseJoy(immediate: boolean = false): void {
     if (this.itemBarDpadBit !== 0) {
       this.release(this.itemBarDpadBit);
       this.itemBarDpadBit = 0;
     }
-    this.release(NPAD_L);
+    if (immediate) {
+      try { mhrise.setStick(1, 0, 0); } catch (e) { /* native not loaded */ }
+      this.release(NPAD_L);
+    } else {
+      // Release L FIRST, while the right stick is still deflected: the game uses the wheel item that the
+      // stick is pointing at when L is released. Centring the stick before L would clear the selection.
+      this.release(NPAD_L);
+      if (this.itemJoyResetTimer >= 0) clearTimeout(this.itemJoyResetTimer);
+      this.itemJoyResetTimer = setTimeout(() => {
+        this.itemJoyResetTimer = -1;
+        try { mhrise.setStick(1, 0, 0); } catch (e) { /* native not loaded */ }
+      }, 140);
+    }
     this.itemJoyOn = false;
   }
 
@@ -7014,7 +7029,7 @@ struct Index {
     const g: ItemBarTouchState | null = this.itemBarTouch;
     if (g !== null && g.timer >= 0) clearTimeout(g.timer);
     this.itemBarTouch = null;
-    this.itemBarReleaseJoy();
+    this.itemBarReleaseJoy(true);
   }
 
   private drawItemJoy(): void {
