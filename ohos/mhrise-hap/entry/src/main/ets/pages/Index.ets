@@ -45,7 +45,7 @@ const NPAD_DLEFT: number = 12;
 const NPAD_DUP: number = 13;
 const NPAD_DRIGHT: number = 14;
 const NPAD_DDOWN: number = 15;
-const BUILD_TAG: string = 'u102';   // 显示在设置标题旁，确认装的到底是哪一版
+const BUILD_TAG: string = 'u103';   // 显示在设置标题旁，确认装的到底是哪一版
 
 interface Opt {
   tag: string;
@@ -97,6 +97,7 @@ interface StepperRef { title: string; value: number; min: number; max: number; s
 interface ChoiceRowRef { title: string; key: string; values: ChoiceVal[]; }
 interface ChoiceRowDefRef { title: string; key: string; values: ChoiceVal[]; defVal: string; }
 interface RadioGroupRef { title: string; group: string; items: FlagItem[]; }
+interface HelpRef { hk: string; }
 // 滑动镜头触点采样（对齐安卓 TouchPad.Finger 的 camera 分支）
 interface CameraFinger {
   lastX: number;
@@ -121,9 +122,61 @@ interface SectionGroup { label: string; ids: number[]; }
 const SECTION_GROUPS: SectionGroup[] = [
   { label: '滑动组合', ids: [11] },
   { label: '操作', ids: [8, 9] },
-  { label: '画面', ids: [0, 1, 2, 3] },
+  { label: '显示', ids: [0] },
+  { label: '图形', ids: [1] },
+  { label: '帧生成', ids: [2] },
+  { label: '性能', ids: [3] },
   { label: '其它', ids: [5, 7, 6, 4] },
 ];
+// 单选组/下拉行的 ? 说明（helpKey 传的是 group / key 名）
+const GROUP_HELP: Record<string, string> = {
+  'res': '游戏内部渲染的基础分辨率：240p~720p，越低 GPU 负载越小、画面越糊；720p 直接以 1280×720 绘制场景。底座模式按基础分辨率同比例调整。立即生效。',
+  'aspect': '画面宽高比：4:3 / 16:10 / 21:9 会让游戏按所选比例渲染出更宽或更高的画面；「铺满」直接把 16:9 画面拉伸铺满屏幕。',
+  'fpscap': '帧率上限：30（游戏默认）或 60。限制帧率可降低功耗与发热。',
+  'dynres': '动态分辨率：负载高时自动降低渲染分辨率来稳住帧率；选择「关闭」则固定使用基础分辨率。',
+  'shadowq': '阴影质量档位：越高阴影越细腻，GPU 负载也越高。',
+  'tess': '曲面细分：让地形、物体表面更平滑的细分效果，关闭可省性能。',
+  'effects': '特效分辨率：粒子、光效等的渲染清晰度，越低越省性能。',
+  'model': '模型细节（LOD）：场景与怪物的模型精细度，越低越省性能。',
+  'drawdist': '渲染距离：场景物体与植被的绘制距离百分比，越低越省 GPU。',
+  'otherhunters': '多人游戏中其他玩家猎人和随从的显示方式：简化显示可减少绘制量、提升帧率。',
+  'hud_pos': '性能悬浮窗（帧率/CPU/GPU/温度等）在屏幕上的位置。',
+  'hud_size': '性能悬浮窗的文字大小。',
+  'gpuocc': 'GPU 遮挡剔除：跳过被遮挡物体的绘制以提升帧率；若画面出现异常可关闭。',
+  'countc': '精确绘制计数（旧驱动）：用更精确的方式统计绘制调用，旧驱动上更快或更稳。',
+  'subgroups': '小于 32 通道的子组：在低于 32 的子组上使用子组操作。自动模式对 PanVK 启用、ARM 驱动关闭。',
+  'texture': '贴图质量/纹理偏置：调整贴图采样精度与显存占用。',
+  'bindless': 'bindless 数组：允许着色器无限制地索引贴图数组，可提速但部分驱动不支持。',
+  'model_detail': '模型细节级别：调节模型多边形的取舍级别。',
+};
+// 触控/组合键等内联行（Row 直接写 Toggle/Chip）的说明
+const INLINE_HELP: Record<string, string> = {
+  'r:MOD 界面手柄快捷键': '在 MOD 界面（REFramework ImGui）中用实体手柄操作时的按键提示。',
+  'r:触控按键显示/隐藏': '显示/隐藏屏幕虚拟触控按键；「自动」为连接实体手柄时隐藏。',
+  'r:振动': '按键与摇杆操作时的手机振动强度（关/弱/中/强）。',
+  'r:按键划动': '按住触屏按键后滑动：超范围划动组合键（滑到别的键/方向生成组合键）、拖动转镜头、或关闭。',
+  'r:组合输入宽限时间': '多键组合的判定宽限：严格 250ms / 标准 300ms / 宽松 400ms。',
+  'r:触控按键图标': '虚拟按键上的图标显示方式：图形或字母。',
+  'r:组合键同时输入': '开启后组合键同时按下（忽略先后引线）；关闭则先按按键1，lead 毫秒后加入按键2。',
+  'r:超范围划动蓝圈样式': '按住带滑动的按键时显示范围蓝圈和扇形方向提示。',
+  'r:左侧滑按键（L）': '在屏幕左边缘向内滑动，触发 L 键。',
+  'r:右侧滑按键（R）': '在屏幕右边缘向内滑动，触发 R 键。',
+  'r:显示十字键': '显示屏幕上的十字方向键（D-pad）。',
+  'r:浮动左摇杆': '在左下空白区域按下时，手指处生成浮动的左摇杆。',
+  'r:滑动转动视角': '在屏幕空白处拖动来转动镜头。',
+  'r:点击屏幕触发 L 切视角': '点击空白屏幕触发 L 键（切换目标视角），可选单击或双击。',
+  'r:长按摇杆联动': '长按道具栏后手指变成摇杆时，由右摇杆还是十字键控制道具轮盘。',
+  'r:单击使用当前道具': '在道具栏上单击（不滑动）时按 Y 使用当前选中的道具。',
+  'r:村庄 / 任务自动切换布局': '进入村庄或任务时自动切换到对应的触控布局档。',
+  'r:拉满摇杆自动跑步（收刀）': '左摇杆推到底且武器收鞘时，自动按住 R 奔跑。',
+  'r:轻点摇杆触发 L3 / R3': '轻点左右摇杆区域时，模拟按下 L3 / R3。',
+  'r:ZL 引线组合（A/X/B 一键组合技）': '按住 A/X/B 时自动先按 ZL 再按该键，一键触发翔虫/组合技。',
+  'r:触发后保持源键按住': '滑动组合触发后，起滑的源键继续保持按住。',
+  'r:连接手柄时隐藏触控按键': '检测到实体手柄连接时隐藏屏幕虚拟按键。',
+  'r:游戏震动（战斗/受击马达反馈）': '让游戏自身的震动驱动手机马达反馈。',
+  'r:陀螺仪镜头（体感转镜头）': '开启陀螺仪体感来转动镜头/瞄准。',
+  'r:当前栏': '当前快捷栏档位（v1 仅基础栏）。',
+};
 // 显示顺序对齐安卓 SettingsMenu：显示 图形 帧生成 性能 触控 组合键 实体手柄 多人 存档 MOD 调试
 
 // 语义对齐安卓 SettingsMenu：inverted=true 即 no_* 族（键存在=关闭）。
@@ -131,9 +184,9 @@ const SECTION_GROUPS: SectionGroup[] = [
 const ALL_FLAGS: FlagDef[] = [
   // 显示（0）
   { key: 'no_fps', help: '在屏幕角落显示帧率。', label: '帧率计数器', section: 0, group: '', inverted: true },
-  { key: 'no_hud_frametime', help: '', label: '帧时间', section: 0, group: '', inverted: true },
+  { key: 'no_hud_frametime', help: '在帧率计数器旁显示每帧耗时与 1% Low 帧。', label: '帧时间', section: 0, group: '', inverted: true },
   { key: 'no_hud_cpu', help: '游戏使用的 CPU 比例，合计所有核心。', label: 'CPU 占用率', section: 0, group: '', inverted: true },
-  { key: 'no_hud_gpu', help: '', label: 'GPU 占用率', section: 0, group: '', inverted: true },
+  { key: 'no_hud_gpu', help: '显示 GPU 占用百分比（部分手机无法读取时显示 N/A）。', label: 'GPU 占用率', section: 0, group: '', inverted: true },
   { key: 'no_hud_ram', help: '显示游戏内存，以及设备已用和总内存。', label: '内存', section: 0, group: '', inverted: true },
   { key: 'no_hud_shaders', help: '仅在后台构建管线时显示其数量：表示正在准备新区域或特效，此时可能出现短暂停顿。', label: '正在编译着色器', section: 0, group: '', inverted: true },
   { key: 'no_hud_power', help: 'EST 为电池端整机估算功耗，单位 W。插电显示 PWR PLUG，读数缺失显示 PWR N/A。', label: '整机功耗', section: 0, group: '', inverted: true },
@@ -176,24 +229,24 @@ const ALL_FLAGS: FlagDef[] = [
   { key: 'texture_bias_1', help: '跳过最高的若干级纹理。较小的纹理在近处更模糊，但可节省内存和带宽。加载纹理时生效。', label: '缩小一级', section: 1, group: 'texture', inverted: false },
   { key: 'texture_bias_2', help: '', label: '缩小两级', section: 1, group: 'texture', inverted: false },
   { key: 'bindless_arrays', help: '独立于阴影开关。自动模式使用驱动兼容策略；开、关可分别测试设备表现。重启游戏生效。', label: '开', section: 1, group: 'bindless', inverted: false },
-  { key: 'no_bindless_arrays', help: '', label: '关', section: 1, group: 'bindless', inverted: false },
+  { key: 'no_bindless_arrays', help: '关闭 bindless 数组：使用普通绑定而非无限制数组索引（兼容性优先）。', label: '关', section: 1, group: 'bindless', inverted: false },
   { key: 'short_subgroups', help: '在小于 32 通道的子组上使用子组操作。自动模式对 PanVK 启用；ARM 驱动上关闭。', label: '开', section: 4, group: 'subgroups', inverted: false },
   { key: 'no_short_subgroups', help: '关闭子组操作（自动模式之外手动选择）。', label: '关', section: 4, group: 'subgroups', inverted: false },
-  { key: 'precise_trig', help: '', label: '精确三角函数', section: 1, group: '', inverted: false },
-  { key: 'finite_colors', help: '', label: '有限浮点颜色', section: 1, group: '', inverted: false },
-  { key: 'pack_half_fix', help: '', label: '半精度打包修复', section: 1, group: '', inverted: false },
+  { key: 'precise_trig', help: '精确三角函数：着色器里的 sin/cos 用高精度实现，更准但略慢。', label: '精确三角函数', section: 1, group: '', inverted: false },
+  { key: 'finite_colors', help: '有限浮点颜色：按 GPU 支持限制颜色输出范围，避免颜色异常。', label: '有限浮点颜色', section: 1, group: '', inverted: false },
+  { key: 'pack_half_fix', help: '半精度打包修复：修正部分着色器的 half 打包错误。', label: '半精度打包修复', section: 1, group: '', inverted: false },
   { key: 'other_hunters_no_effects', help: '完整：保持原状；关闭特效：仅关闭其他玩家及其随从特效；简化：使用彩色猎人／猫／狗标记与可读取的玩家名。保留自己的猎人和随从。实时生效。', label: '关闭特效', section: 1, group: 'otherhunters', inverted: false },
   { key: 'other_hunters_hidden', help: '', label: '简化', section: 1, group: 'otherhunters', inverted: false },
   { key: 'widescreen_menu_map_disabled', help: '按游戏窗口已校验生效的比例适配加载画面、对话框、地图、结算背景及过场滤镜；16:9 保持原状。与显示→屏幕比例一起在下次启动游戏时生效。', label: '宽屏菜单／地图修正', section: 1, group: '', inverted: true },
   { key: 'hud_stretch', help: '让 HUD 和菜单整体随画面拉伸。更改后需完全退出并重新启动游戏。', label: '拉伸 HUD', section: 1, group: '', inverted: false },
-  { key: 'demote_reorder', help: '', label: '着色器降级重排', section: 1, group: '', inverted: false },
+  { key: 'demote_reorder', help: '着色器降级重排：允许把降级的 pass 重新排序以提升性能。', label: '着色器降级重排', section: 1, group: '', inverted: false },
   { key: 'bc_astc', help: '把游戏的 BC 压缩纹理在加载时转成 ASTC 4x4（本机 GPU 只认 ASTC，不认 BC）。默认开启：省一半以上显存、加载更快。关闭后改为解压成未压缩 RGBA8，显存翻 4-8 倍，可能更慢。启动时生效。', label: '使用 ASTC 纹理', section: 1, group: '', inverted: false, defaultOn: true },
   { key: 'draw_distance_75', help: '降低远处物体的绘制距离，减少远景几何处理；100% 恢复游戏原值。实时生效。', label: '75%', section: 1, group: 'drawdist', inverted: false },
   { key: 'draw_distance_50', help: '', label: '50%', section: 1, group: 'drawdist', inverted: false },
   { key: 'draw_distance_33', help: '', label: '33%', section: 1, group: 'drawdist', inverted: false },
   { key: 'draw_distance_25', help: '', label: '25%', section: 1, group: 'drawdist', inverted: false },
-  { key: 'dynamic_state', help: '', label: '扩展动态状态', section: 1, group: '', inverted: false },
-  { key: 'vertex_input_state', help: '', label: '动态顶点输入', section: 1, group: '', inverted: false },
+  { key: 'dynamic_state', help: '扩展动态状态：允许运行时动态设置管线状态；部分驱动不支持，可能导致异常。', label: '扩展动态状态', section: 1, group: '', inverted: false },
+  { key: 'vertex_input_state', help: '动态顶点输入：运行时动态调整顶点输入布局，可减少状态切换开销。', label: '动态顶点输入', section: 1, group: '', inverted: false },
   // 帧生成（2）
   { key: 'framegen', help: '华为 GraphicsAccelerateKit 官方超帧（内插模式 + 游戏送显，仅 HarmonyOS 可用）：由系统算法在两帧真实画面之间生成中间帧。默认开启。', label: '官方超帧（华为）', section: 2, group: '', inverted: false, defaultOn: true },
   // 性能（3）
@@ -215,13 +268,13 @@ const ALL_FLAGS: FlagDef[] = [
   { key: 'no_compute_skip', help: '连续计算调度时跳过兼容的无绑定描述符集重绑。', label: '计算绑定复用', section: 3, group: '', inverted: true },
   { key: 'no_mirror_memo', help: '复用已校验的 CPU 缓冲副本；若数据异常陈旧可关闭。', label: '缓冲镜像复用', section: 3, group: '', inverted: true },
   { key: 'single_thread_pipelines', help: '关闭后台编译及预热，可能增加卡顿，适用于并行编译会崩溃的驱动。下次启动生效。', label: '单线程管线编译', section: 3, group: '', inverted: false },
-  { key: 'fast_pipeline_save', help: '', label: '管线缓存快速保存', section: 3, group: '', inverted: false },
+  { key: 'fast_pipeline_save', help: '管线缓存快速保存：用更快的方式写入管线缓存文件，减少退出/切换时的等待。', label: '管线缓存快速保存', section: 3, group: '', inverted: false },
   // 调试（4）
   { key: 'no_audio', help: '把游戏自身音频流音量置 0（只影响本应用，不动系统音量），用于夜间/测试。立即生效。', label: '静音游戏音频', section: 4, group: '', inverted: false },
   { key: 'verbose_log', help: '将每次绘制的状态、纹理等写入 log.txt，会降低性能。仅建议在收集报告时开启。', label: '详细日志', section: 4, group: '', inverted: false },
   { key: 'perf_stats', help: '每 10 秒将 CPU 耗时分布写入日志，开启后游玩一分钟再保存报告即可。', label: '性能统计', section: 4, group: '', inverted: false },
   { key: 'no_pipeline_skip', help: '忽略 pipeline_skip.txt 里的“驱动崩溃保护名单”，重新编译被跳过的管线。名单里的 8 个管线目前被永久跳过，对应材质（如随从/武器）会一直不加载；开启后重试，若驱动真崩溃会重新记入名单。', label: '重试被跳过的管线', section: 4, group: '', inverted: false },
-  { key: 'breadcrumbs', help: '', label: 'GPU 执行标记', section: 4, group: '', inverted: false },
+  { key: 'breadcrumbs', help: 'GPU 执行标记：写入 GPU 执行进度标记，便于定位驱动卡死的位置。', label: 'GPU 执行标记', section: 4, group: '', inverted: false },
   { key: 'keep_dead_functions', help: '在交给驱动前移除未调用的着色器代码。部分高通驱动曾因这些代码拒绝角色管线，导致角色变黑。', label: '移除未使用的着色器函数', section: 4, group: '', inverted: true },
   { key: 'no_spirv_opt_brx', help: '优化包含 switch（BRX）的着色器，解决部分驱动的编译问题。', label: '对含 switch 的着色器运行 spirv-opt', section: 4, group: '', inverted: true },
   { key: 'no_safe_translation', help: '驱动拒绝管线时，使用更保守的选项重新翻译着色器。', label: '重试被拒绝的管线', section: 4, group: '', inverted: true },
@@ -230,9 +283,9 @@ const ALL_FLAGS: FlagDef[] = [
   { key: 'no_gpu_occlusion', help: '', label: '关', section: 4, group: 'gpuocc', inverted: false },
   { key: 'count_check', help: '在缺少 draw-indirect-count 的驱动上，由顶点着色器丢弃超出实际计数的绘制。', label: '开', section: 4, group: 'countc', inverted: false },
   { key: 'no_count_check', help: '关闭计数校验（自动模式之外手动选择）。', label: '关', section: 4, group: 'countc', inverted: false },
-  { key: 'upload_v1', help: '', label: '旧版贴图上传路径', section: 4, group: '', inverted: false },
-  { key: 'return_by_value', help: '', label: '按值返回（调试）', section: 4, group: '', inverted: false },
-  { key: 'log_lines', help: '', label: '日志逐行刷新 (启动生效)', section: 4, group: '', inverted: false },
+  { key: 'upload_v1', help: '旧版贴图上传路径：改用旧的上传路径，若贴图异常可尝试。', label: '旧版贴图上传路径', section: 4, group: '', inverted: false },
+  { key: 'return_by_value', help: '按值返回（调试）：调试用，一般不需要开启。', label: '按值返回（调试）', section: 4, group: '', inverted: false },
+  { key: 'log_lines', help: '日志逐行刷新（启动生效）：每行日志立即刷出，便于调试；常开会略微降低性能。', label: '日志逐行刷新 (启动生效)', section: 4, group: '', inverted: false },
   { key: 'no_quest_loader_ui', help: '在 MOD 界面重新加载和开关任务，并导出游戏任务。下次启动生效。', label: 'MOD 界面中的 Quest Loader', section: 6, group: '', inverted: true },
   { key: 'capture_button', help: '屏幕上显示一个悬浮圆形按钮；点按即可捕获当前帧。', label: '悬浮捕获按钮', section: 4, group: '', inverted: false },
   { key: 'object_explorer', help: '在 MOD 界面加入 REFramework 对象浏览器（本版未启用）。', label: '对象浏览器', section: 4, group: '', inverted: false },
@@ -4433,7 +4486,11 @@ struct Index {
       if (f.key === key) return f.help;
     }
     if (key === 'menu_language') return '首次设置和齿轮菜单使用的语言。';
-    if (key === 'touch_fps') return '摇杆移动时触控界面每秒重绘的次数，不影响输入即时发送。较低刷新率可减少触控界面的 CPU/GPU 占用。默认 15，立即生效。';
+    if (key === 'touch_fps') return '虚拟手柄（触控 overlay）界面每秒重绘的次数，不影响输入即时发送。较低刷新率可减少触控界面的 CPU/GPU 占用。默认 15，立即生效。';
+    const gh: string = GROUP_HELP[key];
+    if (gh !== undefined) return gh;
+    const rh: string = INLINE_HELP[key];
+    if (rh !== undefined) return rh;
     return '';
   }
 
@@ -4590,6 +4647,25 @@ struct Index {
   }
 
   // 安卓 row(title,value)：左标签 16sp 奶油、右值 16sp 金、行尾圆形 ? 按钮；点行切换。
+  @Builder
+  HelpDot($$: HelpRef) {
+    Text('?')
+      .fontSize(this.msp(13)).fontColor('#E2B65C').fontWeight(FontWeight.Bold)
+      .width(this.mdp(22)).height(this.mdp(22)).textAlign(TextAlign.Center)
+      .borderRadius(this.mdp(11)).borderWidth(this.mdp(1)).borderColor('#C49646')
+      .margin({ left: this.mdp(4), right: this.mdp(2) })
+      .onClick(() => { this.helpKey = this.helpKey === $$.hk ? '' : $$.hk; })
+  }
+
+  @Builder
+  InlineHelp($$: HelpRef) {
+    if (this.helpKey === $$.hk) {
+      Text(this.helpFor($$.hk))
+        .fontSize(this.msp(13)).fontColor('#B09C84').width('100%')
+        .padding({ left: this.mdp(14), right: this.mdp(14), top: this.mdp(2), bottom: this.mdp(6) })
+    }
+  }
+
   @Builder
   FlagRow(item: FlagItem) {
     Column() {
@@ -5361,6 +5437,7 @@ struct Index {
               this.StepperRow({title: 'MOD 界面不透明度', value: this.modUiOpacity, min: 30, max: 100, step: 5, unit: '%', which: 'modUiOpacity'})
               Row({ space: 6 }) {
                 Text('MOD 界面手柄快捷键').fontSize(13).fontColor('#F0E4C8').layoutWeight(1)
+                this.HelpDot({hk: 'r:MOD 界面手柄快捷键'})
                 TextInput({ text: this.modUiHotkey, placeholder: '空=L3+R3（键码用 + 连接）' })
                   .fontSize(12).height(34).layoutWeight(1)
                   .onChange((v: string) => { this.modUiHotkey = v; this.setIniValue('mod_ui_hotkey', v); })
@@ -5516,14 +5593,17 @@ struct Index {
               this.SecTitle('触控 · 外观')
               Row({ space: 6 }) {
                 Text('触控按键显示/隐藏').fontSize(13).fontColor('#F0E4C8').layoutWeight(1)
+                this.HelpDot({hk: 'r:触控按键显示/隐藏'})
                 ForEach(PAD_SHOW_OPTS, (c: ChoiceVal) => {
                   this.Chip({label: c.label, on: this.padShowMode === c.value, tap: () => { this.setPadShowMode(c.value); }})
                 }, (c: ChoiceVal) => c.value)
               }.width('100%').height(34)
+                this.InlineHelp({hk: 'r:触控按键显示/隐藏'})
               this.StepperRow({title: '不透明度', value: this.padOpacity, min: 20, max: 100, step: 5, unit: '%', which: 'padOpacity'})
               this.StepperRow({title: '大小', value: this.padScale, min: 60, max: 160, step: 5, unit: '%', which: 'padScale'})
               Row({ space: 6 }) {
                 Text('振动').fontSize(13).fontColor('#F0E4C8').layoutWeight(1)
+                this.HelpDot({hk: 'r:振动'})
                 ForEach(VIB_OPTS, (c: ChoiceVal) => {
                   this.Chip({label: c.label, on: this.vibLevel.toString() === c.value, tap: () => {
                     this.vibLevel = Number(c.value);
@@ -5531,11 +5611,13 @@ struct Index {
                   }})
                 }, (c: ChoiceVal) => c.value)
               }.width('100%').height(34)
+                this.InlineHelp({hk: 'r:振动'})
               // 翔虫组合键（Controls.java:48 WIREBUG_A/X/B/XA）：安卓由可选模块开关，默认开
               Row() {
               this.SecTitle('手势')
               Row({ space: 6 }) {
                 Text('按键划动').fontSize(13).fontColor('#F0E4C8').layoutWeight(1)
+                this.HelpDot({hk: 'r:按键划动'})
                 ForEach(BUTTON_DRAG_OPTS, (c: ChoiceVal) => {
                   this.Chip({label: c.label, on: this.touchButtonDrag === c.value, tap: () => {
                     this.touchButtonDrag = c.value;
@@ -5543,8 +5625,10 @@ struct Index {
                   }})
                 }, (c: ChoiceVal) => c.value)
               }.width('100%').height(34)
+                this.InlineHelp({hk: 'r:按键划动'})
               Row({ space: 6 }) {
                 Text('组合输入宽限时间').fontSize(13).fontColor('#F0E4C8').layoutWeight(1)
+                this.HelpDot({hk: 'r:组合输入宽限时间'})
                 ForEach(COMBO_WINDOW_OPTS, (c: ChoiceVal) => {
                   this.Chip({label: c.label, on: this.comboWindow === c.value, tap: () => {
                     this.comboWindow = c.value;
@@ -5552,8 +5636,10 @@ struct Index {
                   }})
                 }, (c: ChoiceVal) => c.value)
               }.width('100%').height(34)
+                this.InlineHelp({hk: 'r:组合输入宽限时间'})
               Row({ space: 6 }) {
                 Text('触控按键图标').fontSize(13).fontColor('#F0E4C8').layoutWeight(1)
+                this.HelpDot({hk: 'r:触控按键图标'})
                 ForEach(BUTTON_ICON_OPTS, (c: ChoiceVal) => {
                   this.Chip({label: c.label, on: this.buttonIcons === c.value, tap: () => {
                     this.buttonIcons = c.value;
@@ -5561,14 +5647,18 @@ struct Index {
                   }})
                 }, (c: ChoiceVal) => c.value)
               }.width('100%').height(34)
+                this.InlineHelp({hk: 'r:触控按键图标'})
               Row() {
                 Text('组合键同时输入').fontSize(13).fontColor('#F0E4C8').layoutWeight(1)
+                this.HelpDot({hk: 'r:组合键同时输入'})
                 Toggle({ type: ToggleType.Switch, isOn: this.comboSimultaneous })
                   .selectedColor('#C49646')
                   .onChange((v: boolean) => { this.comboSimultaneous = v; this.pushTouchIniValue('touch_combo_simultaneous', v ? '1' : '0'); })
               }.width('100%').height(34)
+                this.InlineHelp({hk: 'r:组合键同时输入'})
               Row({ space: 6 }) {
                 Text('超范围划动蓝圈样式').fontSize(13).fontColor('#F0E4C8').layoutWeight(1)
+                this.HelpDot({hk: 'r:超范围划动蓝圈样式'})
                 ForEach(COMBO_RING_OPTS, (c: ChoiceVal) => {
                   this.Chip({label: c.label, on: this.comboRing === c.value, tap: () => {
                     this.comboRing = c.value;
@@ -5576,37 +5666,49 @@ struct Index {
                   }})
                 }, (c: ChoiceVal) => c.value)
               }.width('100%').height(34)
+                this.InlineHelp({hk: 'r:超范围划动蓝圈样式'})
               Row() {
                 Text('左侧滑按键（L）').fontSize(13).fontColor('#F0E4C8').layoutWeight(1)
+                this.HelpDot({hk: 'r:左侧滑按键（L）'})
                 Toggle({ type: ToggleType.Switch, isOn: this.leftEdgeOn })
                   .selectedColor('#C49646')
                   .onChange((v: boolean) => { this.leftEdgeOn = v; this.pushTouchIniValue('touch_left_edge', v ? '1' : '0'); })
               }.width('100%').height(34)
+                this.InlineHelp({hk: 'r:左侧滑按键（L）'})
               Row() {
                 Text('右侧滑按键（R）').fontSize(13).fontColor('#F0E4C8').layoutWeight(1)
+                this.HelpDot({hk: 'r:右侧滑按键（R）'})
                 Toggle({ type: ToggleType.Switch, isOn: this.rightEdgeOn })
                   .selectedColor('#C49646')
                   .onChange((v: boolean) => { this.rightEdgeOn = v; this.pushTouchIniValue('touch_right_edge', v ? '1' : '0'); })
               }.width('100%').height(34)
+                this.InlineHelp({hk: 'r:右侧滑按键（R）'})
                 Text('显示十字键').fontSize(13).fontColor('#F0E4C8').layoutWeight(1)
+                this.HelpDot({hk: 'r:显示十字键'})
                 Toggle({ type: ToggleType.Switch, isOn: this.showDpad })
                   .selectedColor('#C49646')
                   .onChange((v: boolean) => { this.showDpad = v; this.padPref('show_dpad', v ? '1' : '0'); })
               }.width('100%').height(34)
+                this.InlineHelp({hk: 'r:显示十字键'})
               Row() {
                 Text('浮动左摇杆').fontSize(13).fontColor('#F0E4C8').layoutWeight(1)
+                this.HelpDot({hk: 'r:浮动左摇杆'})
                 Toggle({ type: ToggleType.Switch, isOn: this.floatingStickOn })
                   .selectedColor('#C49646')
                   .onChange((v: boolean) => { this.floatingStickOn = v; this.padPref('floating_left_stick', v ? '1' : '0'); })
               }.width('100%').height(34)
+                this.InlineHelp({hk: 'r:浮动左摇杆'})
               Row() {
                 Text('滑动转动视角').fontSize(13).fontColor('#F0E4C8').layoutWeight(1)
+                this.HelpDot({hk: 'r:滑动转动视角'})
                 Toggle({ type: ToggleType.Switch, isOn: this.cameraSwipeOn })
                   .selectedColor('#C49646')
                   .onChange((v: boolean) => { this.cameraSwipeOn = v; this.padPref('camera_swipe', v ? '1' : '0'); })
               }.width('100%').height(34)
+                this.InlineHelp({hk: 'r:滑动转动视角'})
               Row({ space: 6 }) {
                 Text('点击屏幕触发 L 切视角').fontSize(13).fontColor('#F0E4C8').layoutWeight(1)
+                this.HelpDot({hk: 'r:点击屏幕触发 L 切视角'})
                 ForEach(CAMERA_TAP_L_OPTS, (c: ChoiceVal) => {
                   this.Chip({label: c.label, on: this.cameraTapL === c.value, tap: () => {
                     this.cameraTapL = c.value;
@@ -5614,9 +5716,11 @@ struct Index {
                   }})
                 }, (c: ChoiceVal) => c.value)
               }.width('100%').height(34)
+                this.InlineHelp({hk: 'r:点击屏幕触发 L 切视角'})
               this.SecTitle('道具栏')
               Row({ space: 6 }) {
                 Text('长按摇杆联动').fontSize(13).fontColor('#F0E4C8').layoutWeight(1)
+                this.HelpDot({hk: 'r:长按摇杆联动'})
                 ForEach(ITEM_BAR_MODE_VALUES, (c: ChoiceVal) => {
                   this.Chip({label: c.label, on: this.itemBarSwipeMode === c.value, tap: () => {
                     this.itemBarSwipeMode = c.value;
@@ -5624,19 +5728,24 @@ struct Index {
                   }})
                 }, (c: ChoiceVal) => c.value)
               }.width('100%').height(34)
+                this.InlineHelp({hk: 'r:长按摇杆联动'})
               Row() {
                 Text('单击使用当前道具').fontSize(13).fontColor('#F0E4C8').layoutWeight(1)
+                this.HelpDot({hk: 'r:单击使用当前道具'})
                 Toggle({ type: ToggleType.Switch, isOn: this.itemBarTapUse })
                   .selectedColor('#C49646')
                   .onChange((v: boolean) => { this.itemBarTapUse = v; this.padPref('item_bar_touch_tap_use', v ? '1' : '0'); })
               }.width('100%').height(34)
+                this.InlineHelp({hk: 'r:单击使用当前道具'})
               this.SecTitle('布局')
               Row() {
                 Text('村庄 / 任务自动切换布局').fontSize(13).fontColor('#F0E4C8').layoutWeight(1)
+                this.HelpDot({hk: 'r:村庄 / 任务自动切换布局'})
                 Toggle({ type: ToggleType.Switch, isOn: this.sceneLayoutOn })
                   .selectedColor('#C49646')
                   .onChange((v: boolean) => { this.sceneLayoutOn = v; this.padPref('module_scene_layout', v ? '1' : '0'); })
               }.width('100%').height(34)
+                this.InlineHelp({hk: 'r:村庄 / 任务自动切换布局'})
               this.SecTitle('参数')
               this.StepperRow({title: '触控视角速度', value: this.swipeSpeed, min: 25, max: 500, step: 25, unit: '%', which: 'swipeSpeed'})
               this.StepperRow({title: '翔虫组合键 ZL 提前量', value: this.wireLead, min: 0, max: 180, step: 10, unit: 'ms', which: 'wireLead'})
@@ -5644,24 +5753,30 @@ struct Index {
               this.StepperRow({title: '摇杆死区', value: this.padDead, min: 0, max: 30, step: 1, unit: '%', which: 'padDead'})
               Row() {
                 Text('拉满摇杆自动跑步（收刀）').fontSize(13).fontColor('#F0E4C8').layoutWeight(1)
+                this.HelpDot({hk: 'r:拉满摇杆自动跑步（收刀）'})
                 Toggle({ type: ToggleType.Switch, isOn: this.sprintOn })
                   .selectedColor('#C49646')
                   .onChange((v: boolean) => { this.sprintOn = v; this.padPref('touch_sprint', v ? '1' : '0'); })
               }.width('100%').height(34)
+                this.InlineHelp({hk: 'r:拉满摇杆自动跑步（收刀）'})
               Row() {
                 Text('轻点摇杆触发 L3 / R3').fontSize(13).fontColor('#F0E4C8').layoutWeight(1)
+                this.HelpDot({hk: 'r:轻点摇杆触发 L3 / R3'})
                 Toggle({ type: ToggleType.Switch, isOn: this.stickTapOn })
                   .selectedColor('#C49646')
                   .onChange((v: boolean) => { this.stickTapOn = v; this.padPref('toque_stick', v ? '1' : '0'); })
               }.width('100%').height(34)
+                this.InlineHelp({hk: 'r:轻点摇杆触发 L3 / R3'})
 
               // 以下为扩展手势（安卓无对应行）
               Row() {
                 Text('ZL 引线组合（A/X/B 一键组合技）').fontSize(13).fontColor('#F0E4C8').layoutWeight(1)
+                this.HelpDot({hk: 'r:ZL 引线组合（A/X/B 一键组合技）'})
                 Toggle({ type: ToggleType.Switch, isOn: this.wireOn })
                   .selectedColor('#C49646')
                   .onChange((v: boolean) => { this.wireOn = v; this.padPref('touch_wire', v ? '1' : '0'); })
               }.width('100%').height(34)
+                this.InlineHelp({hk: 'r:ZL 引线组合（A/X/B 一键组合技）'})
 
               this.ActionRow('自定义触控按键', '打开',
                 '在游戏画面里直接拖动触屏按键、调大小、显隐；长按齿轮同样可进入。',
@@ -5769,10 +5884,12 @@ struct Index {
               this.StepperRow({title: '组合按住时长', value: this.swHold, min: 40, max: 400, step: 20, unit: 'ms', which: 'swipeHold'})
               Row() {
                 Text('触发后保持源键按住').fontSize(13).fontColor('#F0E4C8').layoutWeight(1)
+                this.HelpDot({hk: 'r:触发后保持源键按住'})
                 Toggle({ type: ToggleType.Switch, isOn: this.swKeep })
                   .selectedColor('#C49646')
                   .onChange((v: boolean) => { this.swKeep = v; })
               }.width('100%').height(34)
+                this.InlineHelp({hk: 'r:触发后保持源键按住'})
               this.ActionRow('添加 / 更新绑定', '保存', '同一源键 + 方向会替换旧绑定。', () => { this.swAddBinding(); })
             } else if (this.settingsSection === 9) {
               this.SecTitle('实体手柄')
@@ -5807,10 +5924,12 @@ struct Index {
               .borderWidth(this.mdp(1)).borderColor('#C49646')
               Row() {
                 Text('连接手柄时隐藏触控按键').fontSize(13).fontColor('#F0E4C8').layoutWeight(1)
+                this.HelpDot({hk: 'r:连接手柄时隐藏触控按键'})
                 Toggle({ type: ToggleType.Switch, isOn: this.hideOnPad })
                   .selectedColor('#C49646')
                   .onChange((v: boolean) => { this.hideOnPad = v; this.padPref('hide_on_pad', v ? '1' : '0'); })
               }.width('100%').height(34)
+                this.InlineHelp({hk: 'r:连接手柄时隐藏触控按键'})
               Text('当前已连接：' + this.padStatusText())
                 .fontSize(11).opacity(0.7).fontColor('#C49646').width('100%')
 
@@ -5844,17 +5963,21 @@ struct Index {
               }, (slot: number) => '' + slot)
               Row() {
                 Text('游戏震动（战斗/受击马达反馈）').fontSize(13).fontColor('#F0E4C8').layoutWeight(1)
+                this.HelpDot({hk: 'r:游戏震动（战斗/受击马达反馈）'})
                 Toggle({ type: ToggleType.Switch, isOn: this.gameRumbleOn })
                   .selectedColor('#C49646')
                   .onChange((v: boolean) => { this.gameRumbleOn = v; this.padPref('game_rumble', v ? '1' : '0'); })
               }.width('100%').height(34)
+                this.InlineHelp({hk: 'r:游戏震动（战斗/受击马达反馈）'})
               this.StepperRow({title: '游戏震动强度', value: this.gameRumbleStrength, min: 50, max: 200, step: 10, unit: '%', which: 'gameRumbleStrength'})
               Row() {
                 Text('陀螺仪镜头（体感转镜头）').fontSize(13).fontColor('#F0E4C8').layoutWeight(1)
+                this.HelpDot({hk: 'r:陀螺仪镜头（体感转镜头）'})
                 Toggle({ type: ToggleType.Switch, isOn: this.gyroOn })
                   .selectedColor('#C49646')
                   .onChange((v: boolean) => { this.gyroOn = v; this.padPref('gyro', v ? '1' : '0'); })
               }.width('100%').height(34)
+                this.InlineHelp({hk: 'r:陀螺仪镜头（体感转镜头）'})
               this.StepperRow({title: '陀螺仪灵敏度', value: this.gyroSensitivity, min: 100, max: 1000, step: 25, unit: '%', which: 'gyroSensitivity'})
               this.StepperRow({title: '陀螺仪死区', value: this.gyroDeadzone, min: 0, max: 100, step: 5, unit: '%', which: 'gyroDeadzone'})
               this.StepperRow({title: '陀螺仪平滑', value: this.gyroSmoothing, min: 0, max: 100, step: 5, unit: '%', which: 'gyroSmoothing'})
@@ -5864,10 +5987,12 @@ struct Index {
                 .fontSize(11).opacity(0.7).fontColor('#C49646').width('100%')
               Row({ space: 6 }) {
                 Text('当前栏').fontSize(13).fontColor('#F0E4C8').layoutWeight(1)
+                this.HelpDot({hk: 'r:当前栏'})
                 this.Chip({label: this.actionBarLabel(this.activeActionBar) + ' ▾', on: false, tap: () => {
                   void this.switchActionBar((this.activeActionBar + 1) % ACTION_BAR_SLOTS);
                 }})
               }.width('100%').height(34)
+                this.InlineHelp({hk: 'r:当前栏'})
               Row({ space: 6 }) {
                 TextInput({ text: this.actionBarNames[this.activeActionBar] || '', placeholder: '重命名当前栏（留空=默认）' })
                   .fontSize(12).height(34).layoutWeight(1)
