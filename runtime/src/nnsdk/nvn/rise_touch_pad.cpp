@@ -1541,7 +1541,7 @@ bool finger(int32_t id, float x, float y, int state) {
             if (!f) return true;
             int part = 0;
             const int c = hit(g_pad.layout, px, py, w, h, &part, true);
-            if (c < 0) return false;
+            if (c < 0) { *f = Finger{}; return true; }   // blank space while editing: nothing else reacts
             g_pad.sel = c;
             g_pad.drag = c;
             const Geo g = place(g_pad.layout, c, w, h);
@@ -1586,6 +1586,14 @@ bool finger(int32_t id, float x, float y, int state) {
             f->fcx = px;
             f->fcy = py;
         }
+        if (c < 0) {
+            // No control here: the finger is the shell's again (it hit-tests the item bar and the camera swipe,
+            // or hands the touch to the game). Returning true here claimed every touch and the shell's own
+            // touch features never saw one.
+            *f = Finger{};
+            nnsdk::diag::touchpad::finger(false, -1, x, y, state);
+            return false;
+        }
         f->ctl = c;
         f->part = part;
         f->sx = px;
@@ -1625,7 +1633,7 @@ bool finger(int32_t id, float x, float y, int state) {
         }
         recompute_locked();
     } else if (state == 3) {
-        if (!f || f->ctl < 0) return false;
+        if (!f || f->ctl < 0) return false;   // not ours: the shell's touch handler follows this finger
         f->px = px;
         f->py = py;
         // ---- XTH-style button drag (MHGU-Xth 0.2.9): hold a button and drag turns the camera while
@@ -1737,6 +1745,7 @@ bool finger(int32_t id, float x, float y, int state) {
         }
         recompute_locked();
     } else if (state == 0 || state == 2) {
+        const bool claimed = f && f->ctl >= 0;   // an unclaimed finger belongs to the shell (item bar, swipe)
         if (f && f->ctl == C_SETTINGS && f->t0 > 0) {
             if (ms_now() - f->t0 >= 800) g_edit_request.store(1);
             else g_settings_request.store(1);
@@ -1757,6 +1766,7 @@ bool finger(int32_t id, float x, float y, int state) {
         }
         if (f) *f = Finger{};
         recompute_locked();
+        return claimed;
     }
     return true;
 }
