@@ -37,6 +37,7 @@ local function find_deep(obj, name, depth)
     return nil
 end
 local function finite(v) return type(v) == "number" and v == v and math.abs(v) < math.huge end
+local dumped = nil
 local function gui_view()
     local sm = sdk.get_native_singleton("via.SceneManager")
     local smt = sdk.find_type_definition("via.SceneManager")
@@ -48,7 +49,7 @@ local function gui_view()
     for _, g in ipairs(comps:get_elements()) do
         local go = call(g, "get_GameObject")
         local nm = tostring(call(go, "get_Name") or "")
-        if nm:find("hud", 1, true) or nm:find("short", 1, true) or nm:find("wheel", 1, true) then
+        if nm:find("hud", 1, true) or nm:find("short", 1, true) or nm:find("wheel", 1, true) or nm:find("item", 1, true) then
             names[#names + 1] = nm
         end
         if nm == "hud_circleshortcut" then found = call(g, "get_View") end
@@ -98,7 +99,7 @@ local function leaves_center(root)
     if box.n < 1 then return nil end
     return (box[1] + box[3]) * 0.5, (box[2] + box[4]) * 0.5, box[3] - box[1], box[4] - box[2]
 end
-local view, panel, baseCx, baseCy, scanAge, ticks, dumped = nil, nil, nil, nil, 0, 0, nil
+local view, panel, baseCx, baseCy, scanAge, ticks, errTicks = nil, nil, nil, nil, 0, 0, 0
 local function find_target()
     scanAge = scanAge + 1
     if panel and scanAge < 120 then return view, panel end
@@ -142,6 +143,10 @@ return function(dx, dy)
         return active
     end)
     if ok then return res end
+    errTicks = errTicks + 1
+    if errTicks == 1 or errTicks % 600 == 0 then
+        pcall(function() write_probe_file('item_follow.txt', "wheel script error: " .. tostring(res) .. "\n") end)
+    end
     return false
 end
 )lua"

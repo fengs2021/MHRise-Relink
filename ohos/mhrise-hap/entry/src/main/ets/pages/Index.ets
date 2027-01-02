@@ -45,6 +45,7 @@ const NPAD_DLEFT: number = 12;
 const NPAD_DUP: number = 13;
 const NPAD_DRIGHT: number = 14;
 const NPAD_DDOWN: number = 15;
+const BUILD_TAG: string = 'u99';   // 显示在设置标题旁，确认装的到底是哪一版
 
 interface Opt {
   tag: string;
@@ -4975,7 +4976,7 @@ struct Index {
       Row() {
         Text('设置').fontSize(this.msp(22)).fontWeight(FontWeight.Bold).fontColor('#E2B65C')
         // 版本号就在标题旁：装的是哪一版，一眼能看到，不用去翻 app.json5。
-        Text('v' + this.appVersion).fontSize(this.msp(13)).fontColor('#B89A6A').margin({ left: this.mdp(8) })
+        Text('v' + this.appVersion + ' · ' + BUILD_TAG).fontSize(this.msp(13)).fontColor('#B89A6A').margin({ left: this.mdp(8) })
         Text('◆ ' + SECTION_NAMES[this.settingsSection])
           .fontSize(this.msp(17)).fontColor('#F0E4C8').layoutWeight(1).margin({ left: this.mdp(8) })
         Text('✕').fontSize(this.msp(22)).fontColor('#F0E4C8')
