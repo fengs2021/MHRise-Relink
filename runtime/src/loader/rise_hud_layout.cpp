@@ -184,7 +184,7 @@ void update(const Module &main, rise::Tdb &db, uintptr_t context, uintptr_t mana
                 const char *e = lua_tostring(L, -1);
                 std::string msg = std::string("ITEM_BAR_PROBE_ERROR: ") + (e ? e : "non-string");
                 lua_pushcfunction(L, write_probe_file);
-                lua_pushstring(L, "item_bar_tree.txt");
+                lua_pushstring(L, "item_probe.txt");
                 lua_pushlstring(L, msg.data(), msg.size());
                 lua_pcall(L, 2, 0, 0);
                 mod_lua::log_message(5, msg.c_str());
@@ -192,8 +192,14 @@ void update(const Module &main, rise::Tdb &db, uintptr_t context, uintptr_t mana
                 size_t sz = 0;
                 const char *txt = lua_tolstring(L, -1, &sz);
                 lua_pushcfunction(L, write_probe_file);
-                lua_pushstring(L, "item_bar_tree.txt");
+                lua_pushstring(L, "item_probe.txt");
                 lua_pushlstring(L, txt, sz);
+                lua_pcall(L, 2, 0, 0);
+                char hb[64];
+                int n = snprintf(hb, sizeof hb, "ok %lld %zu\n", (long long)now, sz);
+                lua_pushcfunction(L, write_probe_file);
+                lua_pushstring(L, "item_probe_status.txt");
+                lua_pushlstring(L, hb, (size_t)(n > 0 ? n : 0));
                 lua_pcall(L, 2, 0, 0);
             }
             lua_pop(L, 1);

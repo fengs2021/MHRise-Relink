@@ -1,13 +1,12 @@
 R"lua(
--- Item-bar introspection probe. Runs inside the HUD-layout Lua state each second and returns a text dump
--- (the C++ side writes it to <data>/item_bar_tree.txt). Everything is pcall-wrapped so a missing game field
--- can never break the HUD layout scripts.
-local function safe_call(obj, method, ...)
+-- Item-bar introspection probe (runs inside the HUD-layout Lua state, ~1/s). Returns a text dump that the C++
+-- side writes to <data>/item_probe.txt. Every game call is pcall-wrapped.
+local function sc(obj, method, ...)
     if not obj then return nil end
     local ok, v = pcall(obj.call, obj, method, ...)
     if ok then return v end
 end
-local function safe_field(obj, name)
+local function sf(obj, name)
     if not obj then return nil end
     local ok, v = pcall(obj.get_field, obj, name)
     if ok then return v end
@@ -28,17 +27,17 @@ local function tname(v)
 end
 local function addr(v)
     local ok, a = pcall(function() return v:get_address() end)
-    if ok and a then return tostring(a) end
+    if ok and a then return string.format("%x", a) end
     return "?"
 end
 local function valstr(v)
     if v == nil then return "nil" end
     local t = type(v)
-    if t == "number" or t == "boolean" or t == "string" then
-        if type(v) == "number" and math.type(v) == "float" then return string.format("%.3f", v) end
+    if t == "number" then
+        if math.type(v) == "float" then return string.format("%.3f", v) end
         return tostring(v)
     end
-    -- vector-ish userdata: read .x/.y/.z/.w
+    if t == "boolean" or t == "string" then return tostring(v) end
     local parts = {}
     for _, axis in ipairs({"x", "y", "z", "w"}) do
         local ok, c = pcall(function() return v[axis] end)
@@ -58,7 +57,7 @@ end
 local function collect_fields(td)
     local out = {}
     local level = td
-    for _ = 1, 14 do
+    for _ = 1, 16 do
         if not level then break end
         local ok, fs = pcall(function() return level:get_fields() end)
         if ok and fs then
@@ -69,11 +68,12 @@ local function collect_fields(td)
     end
     return out
 end
-local function dump_fields(obj, label, depth, out, budget)
+local function dump_fields(obj, label, depth, out, budget, maxdepth)
     if not obj or budget.n <= 0 then return end
     local ok, td = pcall(function() return obj:get_type_definition() end)
     if not ok or not td then return end
     out[#out + 1] = label .. " :: " .. tname(obj) .. "@" .. addr(obj)
+    maxdepth = maxdepth or 2
     local fields = collect_fields(td)
     local seen = {}
     for _, f in ipairs(fields) do
@@ -90,14 +90,25 @@ local function dump_fields(obj, label, depth, out, budget)
                     local okfn, fn = pcall(function() return ft:get_full_name() end)
                     if okfn and fn then ftyname = tostring(fn) end
                 end
-                local v = safe_field(obj, name)
-                out[#out + 1] = string.format("%s  %s : %s = %s", string.rep("  ", depth), tostring(name), ftyname, valstr(v))
+                local v = sf(obj, name)
+                out[#out + 1] = string.format("%s%s : %s = %s", string.rep("  ", depth), tostring(name), ftyname, valstr(v))
                 budget.n = budget.n - 1
-                if depth < 2 and is_managed(v) and budget.n > 0 then
+                if depth < maxdepth and is_managed(v) and budget.n > 0 then
                     local tn = tname(v)
-                    -- recurse only into snow.* game objects, not into arrays/strings
-                    if tn:sub(1, 5) == "snow." then
-                        dump_fields(v, string.rep("  ", depth) .. "  -> " .. name, depth + 1, out, budget)
+                    if tn:sub(1, 5) == "snow." or tn:sub(1, 4) == "via." then
+                        dump_fields(v, string.rep("  ", depth) .. "  -> " .. tostring(name), depth + 1, out, budget, maxdepth)
+                    elseif tn:find("System.Array") then
+                        local okl, len = pcall(function() return v:get_Length() end)
+                        if okl and type(len) == "number" then
+                            out[#out + 1] = string.format("%s  [array length %d]", string.rep("  ", depth), len)
+                            for i = 0, math.min(len, 24) - 1 do
+                                if budget.n <= 0 then break end
+                                local oke, e = pcall(function() return v[i] end)
+                                if not oke then break end
+                                out[#out + 1] = string.format("%s  [%d] %s : %s", string.rep("  ", depth), i, valstr(e), tname(e))
+                                budget.n = budget.n - 1
+                            end
+                        end
                     end
                 end
             end
@@ -105,27 +116,36 @@ local function dump_fields(obj, label, depth, out, budget)
     end
 end
 
+local leaf_fields = {
+    tex_ItemIcon = true, txt_ItemName = true, txt_Number = true, txt_Button = true,
+    txt_ActionName = true, pnl_ButtonBehavior = true, tex_Button = true,
+}
+local leaf_seen = {}
+
 local function walk(node, depth, out, budget)
     if not node or budget.n <= 0 then return end
-    local name = safe_call(node, "get_Name")
-    local okty, td = pcall(function() return node:get_type_definition() end)
-    local tn = (okty and td) and tname(node) or type(node)
-    local pos = safe_call(node, "get_Position")
+    local name = sc(node, "get_Name")
+    local tn = tname(node)
+    local pos = sc(node, "get_Position")
     local line = string.rep("  ", depth) .. tostring(name) .. " [" .. tn .. "]"
     if pos then line = line .. " pos=" .. valstr(pos) end
     local okc, comp = pcall(function() return node:get_Component() end)
     if okc and comp then
-        local view2 = safe_call(comp, "get_View")
+        local view2 = sc(comp, "get_View")
         if view2 then
-            local sz = safe_call(view2, "get_ScreenSize")
+            local sz = sc(view2, "get_ScreenSize")
             if sz then line = line .. " size=" .. valstr(sz) end
         end
     end
     out[#out + 1] = line
     budget.n = budget.n - 1
-    local c, guard = nil, 0
+    if name and leaf_fields[name] and not leaf_seen[name] and budget.n > 8 then
+        leaf_seen[name] = true
+        dump_fields(node, string.rep("  ", depth + 1) .. "FIELDS " .. tostring(name), depth + 2, out, budget, 1)
+    end
     local okcc, cc = pcall(function() return node:get_Child() end)
-    if okcc then c = cc end
+    local c = okcc and cc or nil
+    local guard = 0
     while c and guard < 256 and budget.n > 0 do
         walk(c, depth + 1, out, budget)
         local okn, nx = pcall(function() return c:get_Next() end)
@@ -136,45 +156,32 @@ end
 
 return function()
     local out = {}
-    local budget = {n = 700}
-    out[#out + 1] = "=== item bar probe ==="
+    local budget = {n = 2500}
+    leaf_seen = {}
+    out[#out + 1] = "=== item probe v2 ==="
     local okg, gm = pcall(function() return sdk.get_managed_singleton('snow.gui.GuiManager') end)
     out[#out + 1] = "GuiManager = " .. valstr(okg and gm or nil)
     if not (okg and gm) then return table.concat(out, "\n") end
-    local obj = safe_field(gm, 'guiHudItemActionSliderUIObject')
+    local obj = sf(gm, 'guiHudItemActionSliderUIObject')
     out[#out + 1] = "guiHudItemActionSliderUIObject = " .. valstr(obj)
     if not obj then return table.concat(out, "\n") end
     local okc, hud = pcall(function() return obj:call('getComponent(System.Type)', sdk.typeof('snow.gui.GuiHud_ItemActionSlider')) end)
     out[#out + 1] = "component = " .. valstr(okc and hud or nil)
     if okc and hud then
-        dump_fields(hud, "GuiHud_ItemActionSlider", 0, out, budget)
-        local panel = safe_field(hud, '_ItemPanel')
+        out[#out + 1] = "----- GuiHud_ItemActionSlider fields -----"
+        dump_fields(hud, "GuiHud_ItemActionSlider", 0, out, budget, 2)
+        local panel = sf(hud, '_ItemPanel')
         if panel then
-            dump_fields(panel, "_ItemPanel", 1, out, budget)
+            out[#out + 1] = "----- _ItemPanel fields -----"
+            dump_fields(panel, "_ItemPanel", 0, out, budget, 1)
             local okp, comp = pcall(function() return panel:call('get_Component()') end)
             if okp and comp then
-                local view = safe_call(comp, "get_View")
+                local view = sc(comp, "get_View")
                 if view then
-                    out[#out + 1] = "--- view tree ---"
+                    local sz = sc(view, "get_ScreenSize")
+                    out[#out + 1] = "view ScreenSize = " .. valstr(sz)
+                    out[#out + 1] = "----- view tree -----"
                     walk(view, 0, out, budget)
-                end
-            end
-        end
-    end
-    -- also try the GUI scene tree the HUD layout script uses
-    out[#out + 1] = "--- scene gui hud_itemactionslider ---"
-    local okn, sm = pcall(function() return sdk.get_native_singleton("via.SceneManager") end)
-    local oknt, smt = pcall(function() return sdk.find_type_definition("via.SceneManager") end)
-    if okn and sm and oknt and smt then
-        local scene = sdk.call_native_func(sm, smt, "get_CurrentScene")
-        local comps = scene and scene:call("findComponents(System.Type)", sdk.typeof("via.gui.GUI"))
-        if comps then
-            for _, gu in ipairs(comps:get_elements()) do
-                local go = safe_call(gu, "get_GameObject")
-                local nm = go and safe_call(go, "get_Name")
-                if nm == "hud_itemactionslider" then
-                    local view = safe_call(gu, "get_View")
-                    if view then walk(view, 0, out, budget) end
                 end
             end
         end
