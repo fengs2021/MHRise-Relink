@@ -22,6 +22,5 @@ int nnsdk_touch_poll_vibrate(void);
 void nnsdk_touch_set_game_state(unsigned state);
 void nnsdk_touch_set_hud_offset(float dx, float dy);
 int nnsdk_touch_poll_hud_offset(float* dx, float* dy);
-void nnsdk_touch_set_canvas(float width, float height);
 int nnsdk_touch_item_rect(float* out4);
 }

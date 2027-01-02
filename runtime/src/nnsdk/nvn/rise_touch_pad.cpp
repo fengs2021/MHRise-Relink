@@ -174,7 +174,13 @@ struct PadState {
     float drag_dx = 0, drag_dy = 0;
     bool weapon_menu = false;  // the W: button's list of Town + 14 weapon profiles is open
     bool hud_drag = false;     // the editor's ITEM BAR box is being dragged
-    float hud_gx = 0, hud_gy = 0;
+    float hud_gx = 0, hud_gy = 0;              // where inside the box the finger took it (px)
+    float hud_px = 0, hud_py = 0;              // the finger now
+    float hud_box[4] = {0, 0, 0, 0};           // the box (px) when the drag started
+    float hud_cx0 = 0, hud_cy0 = 0;            // its centre then
+    float hud_dx0 = 0, hud_dy0 = 0;            // the HUD offset then
+    float hud_cw = 0, hud_ch = 0, hud_s = 1;   // the HUD canvas size and window px per canvas px
+    float hud_off0[2] = {0, 0};                // the HUD offset when the editor opened (Cancel goes back to it)
 };
 PadState g_pad;
 int g_layout_weapon = 0;        // 0 = common/town layout, 1..14 = weapon type+1 (Lua state bits 20..24)
@@ -207,18 +213,66 @@ struct Geo {
 };
 
 float g_w = 0, g_h = 0;  // the last drawn extent
-// The game's HUD canvas (1920x1080 at 16:9) is fitted into the window (pillarboxed / letterboxed, centred), so
-// canvas coordinates are not window pixels: the editor's ITEM BAR box and the shell's hit rect go through fit().
-std::atomic<float> g_canvas_w{1920.f}, g_canvas_h{1080.f};
-// The item slider's centre in canvas units with no HUD offset, measured from the game's own layout (the five item
-// icons sit at x 1660/1705/1770/1835/1880, y 972; checked on screen against two different HUD offsets).
-constexpr float kItemBaseX = 1770.f, kItemBaseY = 972.f, kItemHalfW = 150.f, kItemHalfH = 60.f;
-struct Fit { float scale, off_x, off_y; };
-Fit fit() {
-    const float w = g_w, h = g_h, cw = g_canvas_w.load(), ch = g_canvas_h.load();
-    if (w <= 0 || h <= 0 || cw <= 0 || ch <= 0) return {1.f, 0.f, 0.f};
-    const float s = std::min(w / cw, h / ch);
-    return {s, (w - cw * s) * .5f, (h - ch * s) * .5f};
+// ---- The item bar's position: recorded, not computed ------------------------------------------------------------
+// The HUD-layout Lua reads the item slider where the game draws it (canvas units, canvas = the HUD's own size)
+// and rewrites <data>/item_bar_pos.txt about four times a second. The editor's ITEM BAR box, its drag and the
+// rect the shell hit-tests all go by that record; nothing here knows where the bar is by itself.
+std::atomic<float> g_item_x0{0}, g_item_y0{0}, g_item_x1{0}, g_item_y1{0}, g_item_cw{0}, g_item_ch{0};
+std::atomic<int64_t> g_item_at{0};    // ms of the last successful read
+std::atomic<int64_t> g_item_read{0};  // ms of the last read attempt
+int64_t wall_ms() {
+    timespec ts{};
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return static_cast<int64_t>(ts.tv_sec) * 1000 + ts.tv_nsec / 1000000;
+}
+void refresh_item_box() {
+    const int64_t now = wall_ms();
+    if (now - g_item_read.load() < 100) return;
+    g_item_read.store(now);
+    const char* dir = getenv("NIER_INTERNO");
+    if (!dir || !*dir) dir = getenv("NIER_DATA");
+    if (!dir || !*dir) return;
+    const std::string path = std::string(dir) + "/item_bar_pos.txt";
+    FILE* f = fopen(path.c_str(), "r");
+    if (!f) return;
+    char line[160];
+    if (fgets(line, sizeof line, f) && strncmp(line, "v1", 2) == 0) {
+        float x0, y0, x1, y1, cw, ch;
+        if (sscanf(line + 2, "%f %f %f %f %f %f", &x0, &y0, &x1, &y1, &cw, &ch) == 6 &&
+            x1 > x0 && y1 > y0 && cw > 0 && ch > 0) {
+            g_item_x0.store(x0); g_item_y0.store(y0); g_item_x1.store(x1); g_item_y1.store(y1);
+            g_item_cw.store(cw); g_item_ch.store(ch);
+            g_item_at.store(now);
+        }
+    }
+    fclose(f);
+}
+// The record mapped into the window: normalized to the window (0..1), or false while the HUD is not being drawn.
+// cw/ch/s optionally return the HUD canvas size and the window pixels per canvas pixel (the drag's units).
+bool item_rect_locked(float out[4], float* cw_out = nullptr, float* ch_out = nullptr, float* s_out = nullptr) {
+    if (!out || g_w <= 0 || g_h <= 0) return false;
+    if (g_pad.hud_drag) {  // while the finger owns the box it rides the finger, not the record
+        const float sx = g_pad.hud_px - g_pad.hud_gx - g_pad.hud_cx0;
+        const float sy = g_pad.hud_py - g_pad.hud_gy - g_pad.hud_cy0;
+        out[0] = (g_pad.hud_box[0] + sx) / g_w; out[1] = (g_pad.hud_box[1] + sy) / g_h;
+        out[2] = (g_pad.hud_box[2] + sx) / g_w; out[3] = (g_pad.hud_box[3] + sy) / g_h;
+        if (cw_out) *cw_out = g_pad.hud_cw;
+        if (ch_out) *ch_out = g_pad.hud_ch;
+        if (s_out) *s_out = g_pad.hud_s;
+        return true;
+    }
+    refresh_item_box();
+    if (wall_ms() - g_item_at.load() > 3000) return false;  // no fresh record: menus, loading, HUD hidden
+    const float cw = g_item_cw.load(), ch = g_item_ch.load();
+    if (cw <= 0 || ch <= 0) return false;
+    const float sc = std::min(g_w / cw, g_h / ch);
+    const float ox = (g_w - cw * sc) * .5f, oy = (g_h - ch * sc) * .5f;
+    out[0] = (ox + g_item_x0.load() * sc) / g_w; out[1] = (oy + g_item_y0.load() * sc) / g_h;
+    out[2] = (ox + g_item_x1.load() * sc) / g_w; out[3] = (oy + g_item_y1.load() * sc) / g_h;
+    if (cw_out) *cw_out = cw;
+    if (ch_out) *ch_out = ch;
+    if (s_out) *s_out = sc;
+    return true;
 }
 float g_h_ref() { return g_h; }  // swipe reach uses the canvas height (24vp unit)
 
@@ -1049,6 +1103,12 @@ void edit_button_apply(int b) {
         break;
     case E_CANCEL:
         load_layout_locked();  // discard the drags since the last save
+        if (g_pad.hud_drag || g_hud_dx.load() != g_pad.hud_off0[0] || g_hud_dy.load() != g_pad.hud_off0[1]) {
+            g_pad.hud_drag = false;
+            g_hud_dx.store(g_pad.hud_off0[0]);
+            g_hud_dy.store(g_pad.hud_off0[1]);
+            g_hud_dirty.store(true);  // the shell applies it to the game again
+        }
         g_pad.editing = false;
         g_pad.drag = -1;
         g_pad.weapon_menu = false;
@@ -1336,9 +1396,9 @@ void draw(float w, float h) {
     if (g_pad.editing) {
         g_alpha = 1.f;
         {
-            // The box sits on the game's real item slider (canvas -> window through fit()): WYSIWYG.
+            // The box sits on the recorded item bar position (item_bar_pos.txt): WYSIWYG, nothing assumed.
             float r[4] = {0, 0, 0, 0};
-            if (item_rect(r)) {
+            if (item_rect_locked(r)) {
                 const ImVec2 a(r[0] * w, r[1] * h), b(r[2] * w, r[3] * h);
                 const ImVec2 c((a.x + b.x) * .5f, (a.y + b.y) * .5f);
                 dl->AddRectFilled(a, b, IM_COL32(86, 224, 255, 36));
@@ -1419,7 +1479,8 @@ bool finger(int32_t id, float x, float y, int state) {
     if (g_pad.editing) {  // the editor owns the fingers while it is open
         {
             float r[4] = {0, 0, 0, 0};
-            const bool have = item_rect(r);
+            float cw = 0, ch = 0, sc = 1;
+            const bool have = item_rect_locked(r, &cw, &ch, &sc);
             const ImVec2 a(r[0] * w, r[1] * h), b(r[2] * w, r[3] * h);
             const float cx = (a.x + b.x) * .5f, cy = (a.y + b.y) * .5f;
             const bool in_box = have && px >= a.x && px <= b.x && py >= a.y && py <= b.y;
@@ -1427,18 +1488,29 @@ bool finger(int32_t id, float x, float y, int state) {
                 g_pad.hud_drag = true;
                 g_pad.hud_gx = px - cx;
                 g_pad.hud_gy = py - cy;
+                g_pad.hud_px = px;
+                g_pad.hud_py = py;
+                g_pad.hud_box[0] = a.x; g_pad.hud_box[1] = a.y;
+                g_pad.hud_box[2] = b.x; g_pad.hud_box[3] = b.y;
+                g_pad.hud_cx0 = cx;
+                g_pad.hud_cy0 = cy;
+                g_pad.hud_dx0 = g_hud_dx.load();
+                g_pad.hud_dy0 = g_hud_dy.load();
+                g_pad.hud_cw = cw;
+                g_pad.hud_ch = ch;
+                g_pad.hud_s = sc;
                 Finger* hf2 = finger_slot(id, true);
                 if (hf2) hf2->ctl = -2;
                 return true;
             }
             if (g_pad.hud_drag && state == 3) {
-                // window pixels -> canvas-normalized HUD offset: centre = off + (base + d * canvas) * scale
-                const Fit f = fit();
+                // The box rides the finger; the game's bar rides the box, because the HUD offset moves it by
+                // offset * canvas. So the drag, in canvas units, is the offset's change from where it started.
+                g_pad.hud_px = px;
+                g_pad.hud_py = py;
                 const float ncx = px - g_pad.hud_gx, ncy = py - g_pad.hud_gy;
-                const float dx = ((ncx - f.off_x) / f.scale - kItemBaseX) / g_canvas_w.load();
-                const float dy = ((ncy - f.off_y) / f.scale - kItemBaseY) / g_canvas_h.load();
-                g_hud_dx.store(std::clamp(dx, -1.f, 1.f));
-                g_hud_dy.store(std::clamp(dy, -1.f, 1.f));
+                g_hud_dx.store(std::clamp(g_pad.hud_dx0 + (ncx - g_pad.hud_cx0) / (sc * cw), -1.f, 1.f));
+                g_hud_dy.store(std::clamp(g_pad.hud_dy0 + (ncy - g_pad.hud_cy0) / (sc * ch), -1.f, 1.f));
                 g_hud_dirty.store(true);
                 return true;
             }
@@ -1807,20 +1879,11 @@ void set_hud_offset(float dx, float dy) {
     g_hud_dy.store(std::clamp(dy, -1.f, 1.f));
 }
 
-void set_canvas(float width, float height) {
-    if (width > 0 && height > 0) { g_canvas_w.store(width); g_canvas_h.store(height); }
-}
-
-// The item slider's rect normalized to the window (0..1), where the game really draws it.
+// The item bar's rect normalized to the window (0..1) as recorded in <data>/item_bar_pos.txt; false while the
+// game is not drawing the bar (no fresh record).
 bool item_rect(float out[4]) {
-    if (g_w <= 0 || g_h <= 0 || !out) return false;
-    const Fit f = fit();
-    const float cx = f.off_x + (kItemBaseX + g_hud_dx.load() * g_canvas_w.load()) * f.scale;
-    const float cy = f.off_y + (kItemBaseY + g_hud_dy.load() * g_canvas_h.load()) * f.scale;
-    const float hw = kItemHalfW * f.scale, hh = kItemHalfH * f.scale;
-    out[0] = (cx - hw) / g_w; out[1] = (cy - hh) / g_h;
-    out[2] = (cx + hw) / g_w; out[3] = (cy + hh) / g_h;
-    return true;
+    std::lock_guard lock(g_mu);
+    return item_rect_locked(out);
 }
 
 bool poll_hud_offset(float* dx, float* dy) {
@@ -1859,6 +1922,9 @@ bool editing() {
 void edit_begin() {
     std::lock_guard lock(g_mu);
     if (!g_pad.loaded) load_layout_locked();
+    g_pad.hud_drag = false;
+    g_pad.hud_off0[0] = g_hud_dx.load();
+    g_pad.hud_off0[1] = g_hud_dy.load();
     g_pad.editing = true;
     g_pad.sel = -1;
     g_pad.drag = -1;

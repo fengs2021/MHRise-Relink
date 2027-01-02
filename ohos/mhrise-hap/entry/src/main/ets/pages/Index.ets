@@ -6894,7 +6894,7 @@ struct Index {
   }
 
   private itemBarWindowBox(): number[] {
-    // 运行时算好的道具栏矩形（画布坐标经 pillarbox 映射到窗口后归一化），与游戏实际绘制位置一致。
+    // 道具栏的位置是运行时记录下来的（<设置文件夹>/item_bar_pos.txt，游戏画在哪就记在哪），这里只读记录。
     if (this.surfW <= 0 || this.surfH <= 0) return [];
     try {
       const r: number[] = mhrise.touchItemRect() as number[];
@@ -6902,15 +6902,7 @@ struct Index {
         return [r[0] * this.surfW, r[1] * this.surfH, r[2] * this.surfW, r[3] * this.surfH];
       }
     } catch (e) { /* older runtime */ }
-    // 兜底：画布中心 (1770, 972) + hud_adjust 偏移，按 16:9 画布等比居中映射到窗口。
-    const cw: number = 1920;
-    const ch: number = 1080;
-    const sc: number = Math.min(this.surfW / cw, this.surfH / ch);
-    const ox: number = (this.surfW - cw * sc) / 2;
-    const oy: number = (this.surfH - ch * sc) / 2;
-    const cx: number = ox + (1770 + (this.hudPartPos[2] || 0) * cw) * sc;
-    const cy: number = oy + (972 + (this.hudPartPos[3] || 0) * ch) * sc;
-    return [cx - 150 * sc, cy - 60 * sc, cx + 150 * sc, cy + 60 * sc];
+    return [];   // 没有记录（菜单/加载中/游戏没在画道具栏）：不拦截触点
   }
 
   // ---- 道具栏触摸（纯游戏按键）：单击 = 按 Y 使用当前道具；长按 = 按住 L（游戏展开原生道具栏 + 快捷栏轮盘），

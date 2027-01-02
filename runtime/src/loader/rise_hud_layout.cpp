@@ -136,7 +136,8 @@ void update(const Module &main, rise::Tdb &db, uintptr_t context, uintptr_t mana
     const auto now = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now().time_since_epoch()).count();
     const bool follow_map = positions[0].load() &&
         (rise_touch::state() & (rise_touch::HuntHud | rise_touch::Menu | rise_touch::ItemPouch | rise_touch::Loading)) == rise_touch::HuntHud;
-    // The shortcut wheel (part 5) follows the item bar, so it is re-applied every frame, not only every 250 ms.
+    // The item part (1) measures where the game draws the item bar and the shortcut wheel (5) follows it, so both
+    // run every frame, not only every 250 ms.
     const bool follow_shortcut = true;
     if (!follow_map && !follow_shortcut && now < next_check.load() && revision.load() == applied_revision.load()) return;
     std::unique_lock lock(mod_lua::lua_mutex(), std::try_to_lock);
@@ -158,8 +159,8 @@ void update(const Module &main, rise::Tdb &db, uintptr_t context, uintptr_t mana
         r.frame.context = context; r.frame.manager = manager;
         auto *L = r.vm.get();
         for (int i = 0; i < part_count; ++i) {
-            if (!regular_update && i != 0 && i != 5) continue;
-            if (!requested[i] && !r.active[i] && i != 5) continue;
+            if (!regular_update && i != 0 && i != 1 && i != 5) continue;
+            if (!requested[i] && !r.active[i] && i != 1 && i != 5) continue;   // 1 records the item bar, 5 follows it
             const auto pair = std::bit_cast<std::array<float, 2>>(requested[i]);
             lua_rawgeti(L, LUA_REGISTRYINDEX, r.functions[i]);
             lua_pushnumber(L, pair[0]); lua_pushnumber(L, pair[1]);

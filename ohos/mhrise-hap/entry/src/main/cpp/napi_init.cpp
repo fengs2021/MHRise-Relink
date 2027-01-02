@@ -147,10 +147,6 @@ bool query_gpu(int* level, int* khz) __attribute__((weak));
 namespace rise_hud_layout {
 void position(int part, float x, float y) __attribute__((weak));
 }
-// The window patch's canvas shape (0 = it stayed 16:9), from runtime loader game_window.cpp.
-namespace game_window {
-double shape() __attribute__((weak));
-}
 namespace rise_menu_pointer {
 void point(int action, float x, float y, void (*confirm)(bool)) __attribute__((weak));
 void item_pouch_point(int action, float x, float y, void (*confirm)(bool)) __attribute__((weak));
@@ -225,9 +221,7 @@ using HudOffFn = void (*)(float, float);
 using HudPollFn = int (*)(float*, float*);
 HudOffFn g_touch_set_hud = nullptr;
 HudPollFn g_touch_poll_hud = nullptr;
-using CanvasFn = void (*)(float, float);
 using ItemRectFn = int (*)(float*);
-CanvasFn g_touch_set_canvas = nullptr;
 ItemRectFn g_touch_item_rect = nullptr;
 static std::atomic<int> g_touch_show_mode{0};  // 0 auto (hide w/ controller), 1 always on, 2 off
 using ThermalSetFn = void (*)(int32_t, int32_t);
@@ -250,7 +244,6 @@ void ResolveTouchControls() {
     g_touch_edit_begin = reinterpret_cast<TouchFlagFn>(dlsym(lib, "nnsdk_touch_edit_begin"));
     g_touch_set_hud = reinterpret_cast<HudOffFn>(dlsym(lib, "nnsdk_touch_set_hud_offset"));
     g_touch_poll_hud = reinterpret_cast<HudPollFn>(dlsym(lib, "nnsdk_touch_poll_hud_offset"));
-    g_touch_set_canvas = reinterpret_cast<CanvasFn>(dlsym(lib, "nnsdk_touch_set_canvas"));
     g_touch_item_rect = reinterpret_cast<ItemRectFn>(dlsym(lib, "nnsdk_touch_item_rect"));
     g_touch_editing = reinterpret_cast<TouchGetFn>(dlsym(lib, "nnsdk_touch_editing"));
     g_touch_set_state = reinterpret_cast<TouchStateFn>(dlsym(lib, "nnsdk_touch_set_game_state"));
@@ -1253,24 +1246,10 @@ napi_value TouchHudSet(napi_env env, napi_callback_info info) {
     return out;
 }
 
-// The game's HUD canvas (1920x1080 at 16:9) as the window patch built it, pushed once to the touch overlay so the
-// item bar's rect is computed where the game really draws it (the canvas is fitted and centred in the window).
-static bool g_canvas_pushed = false;
-static void PushCanvasOnce() {
-    if (g_canvas_pushed) return;
-    g_canvas_pushed = true;
-    double shape = 0;
-    if (&game_window::shape != nullptr) shape = game_window::shape();
-    double cw = 1920, ch = 1080;
-    if (shape > 16.0 / 9.0) { cw = 1080 * shape; ch = 1080; }
-    else if (shape > 0 && shape < 16.0 / 9.0) { cw = 1920; ch = 1920 / shape; }
-    if (g_touch_set_canvas) g_touch_set_canvas(static_cast<float>(cw), static_cast<float>(ch));
-}
-
-// touchItemRect(): [x0, y0, x1, y1] of the item slider normalized to the surface, or [] when unknown.
+// touchItemRect(): [x0, y0, x1, y1] of the item bar normalized to the surface, as recorded in
+// <data>/item_bar_pos.txt by the HUD-layout Lua; [] while the game is not drawing the bar.
 napi_value TouchItemRect(napi_env env, napi_callback_info /*info*/) {
     ResolveTouchControls();
-    PushCanvasOnce();
     napi_value out = nullptr;
     napi_create_array(env, &out);
     if (!g_touch_item_rect) return out;
