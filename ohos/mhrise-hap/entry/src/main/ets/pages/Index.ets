@@ -45,7 +45,7 @@ const NPAD_DLEFT: number = 12;
 const NPAD_DUP: number = 13;
 const NPAD_DRIGHT: number = 14;
 const NPAD_DDOWN: number = 15;
-const BUILD_TAG: string = 'u99';   // 显示在设置标题旁，确认装的到底是哪一版
+const BUILD_TAG: string = 'u100';   // 显示在设置标题旁，确认装的到底是哪一版
 
 interface Opt {
   tag: string;
@@ -6995,18 +6995,19 @@ struct Index {
       this.release(this.itemBarDpadBit);
       this.itemBarDpadBit = 0;
     }
+    // 1) release the right stick first (it stops steering the item wheel)
+    try { mhrise.setStick(1, 0, 0); } catch (e) { /* native not loaded */ }
     if (immediate) {
-      try { mhrise.setStick(1, 0, 0); } catch (e) { /* native not loaded */ }
+      // cancelled: let go of L at once
+      if (this.itemJoyResetTimer >= 0) { clearTimeout(this.itemJoyResetTimer); this.itemJoyResetTimer = -1; }
       this.release(NPAD_L);
     } else {
-      // Release L FIRST, while the right stick is still deflected: the game uses the wheel item that the
-      // stick is pointing at when L is released. Centring the stick before L would clear the selection.
-      this.release(NPAD_L);
+      // 2) keep L held for 200 ms, then release it: the game uses the wheel item chosen by the stick
       if (this.itemJoyResetTimer >= 0) clearTimeout(this.itemJoyResetTimer);
       this.itemJoyResetTimer = setTimeout(() => {
         this.itemJoyResetTimer = -1;
-        try { mhrise.setStick(1, 0, 0); } catch (e) { /* native not loaded */ }
-      }, 140);
+        this.release(NPAD_L);
+      }, 200);
     }
     this.itemJoyOn = false;
   }
