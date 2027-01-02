@@ -45,7 +45,7 @@ const NPAD_DLEFT: number = 12;
 const NPAD_DUP: number = 13;
 const NPAD_DRIGHT: number = 14;
 const NPAD_DDOWN: number = 15;
-const BUILD_TAG: string = 'u100';   // 显示在设置标题旁，确认装的到底是哪一版
+const BUILD_TAG: string = 'u101';   // 显示在设置标题旁，确认装的到底是哪一版
 
 interface Opt {
   tag: string;
@@ -8704,20 +8704,37 @@ struct Index {
   // ---- HUD 调整（hud_adjustment / RiseHudEditor）：hudPosition NAPI 只推 dx/dy 相对默认 ------------
   private loadHudAdjust(): void {
     const arr: number[] = new Array<number>(14).fill(0);
+    let raw: string = '';
+    // Read <cfgDir>/mhr.ini directly: mhrise.getIni() resolves the runtime's data dir, which is not set yet on a
+    // fresh app launch when doEnterGame() runs, so it used to return "" and the saved position was replaced by
+    // the default every time the game was reopened.
     try {
-      const raw: string = mhrise.getIni('hud_adjust');
-      if (raw.length > 0) {
-        const parts: string[] = raw.split(',');
-        for (let i = 0; i < 14 && i < parts.length; i++) {
-          const n: number = Number(parts[i]);
-          arr[i] = Number.isNaN(n) ? 0 : n;
+      if (this.cfgDir.length > 0) {
+        const text: string = fs.readTextSync(this.cfgDir + '/mhr.ini');
+        const lines: string[] = text.split('\n');
+        for (const line of lines) {
+          const t: string = line.trim();
+          if (t.indexOf('hud_adjust') === 0) {
+            const eq: number = t.indexOf('=');
+            if (eq > 0) { raw = t.substring(eq + 1).trim(); break; }
+          }
         }
-      } else {
-        // 默认把游戏原生道具栏（HUD part 1）移到屏幕靠中间的位置：左移 0.25、上移 0.14（屏幕归一化偏移）。
-        arr[2] = -0.25;
-        arr[3] = -0.14;
       }
-    } catch (e) { /* ignore */ }
+    } catch (e0) { /* no file yet */ }
+    if (raw.length === 0) {
+      try { raw = mhrise.getIni('hud_adjust'); } catch (e1) { raw = ''; }
+    }
+    if (raw.length > 0) {
+      const parts: string[] = raw.split(',');
+      for (let i = 0; i < 14 && i < parts.length; i++) {
+        const n: number = Number(parts[i]);
+        arr[i] = Number.isNaN(n) ? 0 : n;
+      }
+    } else {
+      // 默认把游戏原生道具栏（HUD part 1）移到屏幕靠中间的位置：左移 0.25、上移 0.14（屏幕归一化偏移）。
+      arr[2] = -0.25;
+      arr[3] = -0.14;
+    }
     this.hudPartPos = arr;
     this.publishHudAdjust();
   }
